@@ -241,11 +241,11 @@ export function MpesaPanel({ amount, tillId, accounts = [], watchTill = false, i
           </div>
           {pendingExpected ? (
             <div className="space-y-3" data-testid="mpesa-pay-to">
-              <div className="grid min-w-0 grid-cols-2 gap-2 rounded-lg bg-emerald-50 p-3 text-emerald-950 dark:bg-emerald-900/30 dark:text-emerald-100">
+              {!qrCode && <div className="grid min-w-0 grid-cols-2 gap-2 rounded-lg bg-emerald-50 p-3 text-emerald-950 dark:bg-emerald-900/30 dark:text-emerald-100">
                 <div className="min-w-0 rounded-md bg-white/60 p-2 dark:bg-black/10"><div className="text-[11px] uppercase leading-tight opacity-70">{mine.payToType === 'till' ? 'Buy Goods till' : 'Paybill'}</div><div className="break-words text-lg font-semibold tabular-nums">{mine.shortCode}</div></div>
                 {mine.accountReference ? <div className="min-w-0 rounded-md bg-white/60 p-2 dark:bg-black/10"><div className="text-[11px] uppercase leading-tight opacity-70">{mine.payToType === 'till' ? 'Reference' : 'Account'}</div><div className="break-words text-lg font-semibold tracking-wide">{mine.accountReference}</div></div> : null}
                 <div className="min-w-0 rounded-md bg-white/60 p-2 dark:bg-black/10"><div className="text-[11px] uppercase leading-tight opacity-70">Amount</div><div className="break-words text-lg font-semibold tabular-nums">{money(mine.amountCents)}</div></div>
-              </div>
+              </div>}
               <div className="mpesa-payment-status">
                 <div className="space-y-2">
                   <MpesaWaiting compact title="Waiting for payment" />
