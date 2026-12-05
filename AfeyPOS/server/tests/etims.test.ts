@@ -41,6 +41,11 @@ describe('eTIMS device setup', () => {
   it('validates the configuration and initialises the device', async () => {
     expect((await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'eTIMS', settings: { tin: 'bad', bhfId: '00' } })).status).toBe(400);
     expect((await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'VSCU', settings: { tin: 'P051234567X', bhfId: '00' } })).status).toBe(400);
+    const vscu = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'VSCU', settings: { tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC-VSCU', baseUrl: 'http://192.168.1.20:8088' } });
+    expect(vscu.status).toBe(201);
+    const duplicateVscu = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'Duplicate VSCU', settings: { tin: 'p051234567x', bhfId: '00', dvcSrlNo: 'dvc-vscu', baseUrl: 'http://192.168.1.21:8088' } });
+    expect(duplicateVscu.status).toBe(409);
+    await t.client.patch(`/settings/integrations/${vscu.body.data.id}`, { enabled: false });
     const c = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'eTIMS (simulator)', settings: { tin: 'p051234567x', bhfId: '00', dvcSrlNo: 'DVC-001' } });
     expect(c.status).toBe(201);
     cfgId = c.body.data.id;
@@ -49,6 +54,9 @@ describe('eTIMS device setup', () => {
     expect(beforeInit.body.data.message).toContain('never contacts a fiscal device or KRA');
     const init = await t.client.post(`/settings/integrations/${cfgId}/etims/initialize`, {});
     expect(init.body.data).toMatchObject({ sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001' });
+    expect((await t.client.post(`/settings/integrations/${cfgId}/etims/initialize`, {})).status).toBe(409);
+    const identityChange = await t.client.patch(`/settings/integrations/${cfgId}`, { settings: { tin: 'P051234567X', bhfId: '01' } });
+    expect(identityChange.status).toBe(409);
     expect((await t.client.post(`/settings/integrations/${cfgId}/test`, {})).body.data.ok).toBe(true);
     const list = await t.client.get('/settings/integrations');
     expect(list.body.data.find((x: any) => x.id === cfgId).secretsSet).toContain('cmcKey');
@@ -60,10 +68,10 @@ describe('signing sales, credit notes and voids', () => {
   let saleId: string;
 
   it('registers products as eTIMS items', async () => {
-    product = await createProduct(t.client, { name: 'Sugar 1kg', sku: 'SUGAR1', prices: { retail: 23200 }, taxRateBp: 1600, barcodes: [{ code: '6161100100042', unitCode: 'pc' }], etims: { itemClsCd: '50161800' }, openingStock: [{ warehouseId: wh, qty: 20 }] });
+    product = await createProduct(t.client, { name: 'Sugar 1kg', sku: 'SUGAR1', prices: { retail: 23200 }, taxRateBp: 1600, barcodes: [{ code: '6161100100042', unitCode: 'pc' }], etims: { itemClsCd: '5059690800' }, openingStock: [{ warehouseId: wh, qty: 20 }] });
     await runJobs();
     const item = MockEtimsGateway.items.find((i) => i.itemNm === 'Sugar 1kg')!;
-    expect(item).toMatchObject({ itemClsCd: '50161800', taxTyCd: 'B', qtyUnitCd: 'U', bcd: '6161100100042', dftPrc: 232 });
+    expect(item).toMatchObject({ itemClsCd: '5059690800', taxTyCd: 'B', qtyUnitCd: 'U', bcd: '6161100100042', dftPrc: 232 });
     expect(item.itemCd).toMatch(/^KE2NTU\d{7}$/);
     const p = (await t.client.get(`/products/${product._id}`)).body.data;
     expect(p.etims.registeredAt).toBeTruthy();
@@ -100,14 +108,14 @@ describe('signing sales, credit notes and voids', () => {
     expect(ret.status).toBe(201);
     await runJobs();
     const note = MockEtimsGateway.sales.at(-1)!;
-    expect(note).toMatchObject({ rcptTyCd: 'R', invcNo: 2, orgInvcNo: 1, totAmt: 232, taxAmtB: 32 });
+    expect(note).toMatchObject({ rcptTyCd: 'R', invcNo: 2, orgInvcNo: 1, totAmt: 232, taxAmtB: 32, rfdRsnCd: '06' });
 
     const s2 = await t.client.post('/sales', { clientRequestId: rid(), tillId: till, lines: [{ productId: product._id, qty: 1 }], payments: [{ method: 'cash', amountCents: 23200 }] });
     await runJobs();
     const v = await t.client.post(`/sales/${s2.body.data._id}/void`, { clientRequestId: rid(), reason: 'Wrong item scanned' });
     expect(v.status).toBe(200);
     await runJobs();
-    expect(MockEtimsGateway.sales.at(-1)).toMatchObject({ rcptTyCd: 'R', orgInvcNo: 3, totAmt: 232, rfdRsnCd: '11' });
+    expect(MockEtimsGateway.sales.at(-1)).toMatchObject({ rcptTyCd: 'R', orgInvcNo: 3, totAmt: 232, rfdRsnCd: '13' });
   });
 
   it('keeps selling while KRA is unreachable and signs once it is back', async () => {
@@ -131,7 +139,7 @@ describe('signing sales, credit notes and voids', () => {
 
 describe('products excluded from KRA', () => {
   it('leaves "do not send" items off fiscal invoices and skips a sale made only of them', async () => {
-    const taxed = await createProduct(t.client, { name: 'Milk 500ml', sku: 'KMILK', prices: { retail: 6000 }, taxRateBp: 1600, etims: { itemClsCd: '50202200' }, openingStock: [{ warehouseId: wh, qty: 10 }] });
+    const taxed = await createProduct(t.client, { name: 'Milk 500ml', sku: 'KMILK', prices: { retail: 6000 }, taxRateBp: 1600, etims: { itemClsCd: '5059690800' }, openingStock: [{ warehouseId: wh, qty: 10 }] });
     const excluded = await createProduct(t.client, { name: 'Charity envelope', sku: 'KCHAR', prices: { retail: 5000 }, taxRateBp: 0, etims: { doNotSend: true }, openingStock: [{ warehouseId: wh, qty: 10 }] });
     await runJobs();
     // The excluded product is not registered as a KRA item.
@@ -150,6 +158,39 @@ describe('products excluded from KRA', () => {
     const sent = MockEtimsGateway.sales.at(-1)!;
     expect(sent.totItemCnt).toBe(1);
     expect(sent.itemList.map((i: any) => i.itemNm)).toEqual(['Milk 500ml']);
+  });
+});
+
+describe('VSCU invoice and receipt counters', () => {
+  it('starts after the counters returned during device initialization and keeps receipt numbers independent', async () => {
+    const config = await t.client.post('/settings/integrations', {
+      kind: 'etims', provider: 'mock', name: 'Counter baseline',
+      settings: { tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'COUNTERS' }, tillIds: [till],
+    });
+    expect(config.status).toBe(201);
+    try {
+      MockEtimsGateway.initializationCounters = { lastInvcNo: 42, lastSaleInvcNo: 41, lastSaleRcptNo: 8 };
+      await t.client.post(`/settings/integrations/${config.body.data.id}/etims/initialize`, {});
+      const item = await createProduct(t.client, {
+        name: 'Counter test item', sku: 'CNTITEM', prices: { retail: 10000 }, taxRateBp: 1600,
+        etims: { itemClsCd: '5059690800' }, openingStock: [{ warehouseId: wh, qty: 5 }],
+      });
+      await runJobs();
+      const created = await t.client.post('/sales', {
+        clientRequestId: rid(), tillId: till, etimsConfigId: config.body.data.id,
+        lines: [{ productId: item._id, qty: 1 }], payments: [{ method: 'cash', amountCents: 10000 }],
+      });
+      expect(created.status).toBe(201);
+      const sale = (await t.client.get(`/sales/${created.body.data._id}`)).body.data;
+      expect(sale.etims).toMatchObject({ invcNo: 43, rptNo: 9 });
+      await runJobs();
+      const submitted = MockEtimsGateway.sales.at(-1)!;
+      expect(submitted.invcNo).toBe(43);
+      expect(submitted.receipt.rptNo).toBe(9);
+    } finally {
+      MockEtimsGateway.initializationCounters = {};
+      await t.client.patch(`/settings/integrations/${config.body.data.id}`, { enabled: false });
+    }
   });
 });
 

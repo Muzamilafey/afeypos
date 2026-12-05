@@ -1,58 +1,89 @@
-/**
- * A simple searchable picker for a product's KRA eTIMS item classification code (itemClsCd).
- * Pick a common category to fill the code in one tap, or type any custom code by hand. The built-in
- * list is a convenience starting point grounded in UNSPSC categories — the hint reminds the cashier to
- * confirm the exact code against the business's live KRA eTIMS classification list.
- */
 import { useMemo, useState } from 'react';
-import { ETIMS_ITEM_CLASSES, etimsItemClass, searchEtimsItemClasses } from '@afeypos/shared';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { Field, Input } from './ui';
 
+interface KRAItemClass {
+  code: string;
+  name: string;
+  level?: number;
+  taxTyCd?: string;
+  source?: string;
+}
+
+interface KRAItemClassList {
+  classes: KRAItemClass[];
+  updatedAt?: string;
+}
+
+/** Choose an active 10-digit class from KRA's synchronized list, or enter a code confirmed with KRA. */
 export function EtimsItemClassPicker({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+  const { can } = useAuth();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const known = etimsItemClass(value);
-  const groups = useMemo(() => {
-    const matches = searchEtimsItemClasses(query);
-    const byGroup = new Map<string, typeof ETIMS_ITEM_CLASSES>();
-    for (const c of matches) {
-      const list = byGroup.get(c.group) ?? [];
-      list.push(c);
-      byGroup.set(c.group, list);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
+  const classes = useQuery({
+    queryKey: ['etims-item-classes'],
+    queryFn: () => api<{ data: KRAItemClassList }>('/etims/item-classes').then((r) => r.data),
+    enabled: open || Boolean(value),
+  });
+  const options = classes.data?.classes ?? [];
+  const known = options.find((item) => item.code === value);
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return options.filter((item) => !q || item.code.includes(q) || item.name.toLowerCase().includes(q));
+  }, [options, query]);
+
+  async function refresh() {
+    setRefreshing(true);
+    setRefreshError('');
+    try {
+      const result = await api<{ data: KRAItemClassList & { warnings?: string[] } }>('/etims/item-classes/refresh', { method: 'POST', body: {} });
+      await classes.refetch();
+      if (result.data.warnings?.length) setRefreshError(result.data.warnings.join('; '));
+    } catch (err: any) {
+      setRefreshError(String(err?.message ?? err));
+    } finally {
+      setRefreshing(false);
     }
-    return [...byGroup.entries()];
-  }, [query]);
+  }
 
   return (
-    <Field label="Item classification code" hint="KRA's code for this kind of item. Pick a category below, or type a code. Confirm it against your KRA eTIMS classification list.">
+    <Field label="KRA item classification" hint="Use an active 10-digit code from the KRA item-class list. The POS does not invent or pad classification codes.">
       <div className="space-y-2">
         <div className="flex gap-2">
-          <Input inputMode="numeric" value={value} placeholder="e.g. 50200000" onChange={(e) => onChange(e.target.value.replace(/\D/g, ''))} />
-          <button type="button" onClick={() => setOpen((o) => !o)}
+          <Input inputMode="numeric" maxLength={10} value={value} placeholder="10-digit KRA code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 10))} />
+          <button type="button" onClick={() => setOpen((current) => !current)}
             className="shrink-0 rounded-md border border-ink-200 px-3 text-sm font-semibold text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800">
             {open ? 'Close' : 'Choose'}
           </button>
         </div>
-        {known && !open && <div className="text-xs text-emerald-600">{known.name} · {known.group}</div>}
+        {known && !open && <div className="text-xs text-emerald-600">{known.name} · {known.code}</div>}
+        {value && !known && !open && <div className="text-xs text-amber-700">This code is not in the cached active KRA list. Confirm it before registering this product.</div>}
         {open && (
           <div className="rounded-lg border border-ink-100 bg-white p-2 dark:border-ink-800 dark:bg-ink-900">
-            <Input autoFocus value={query} placeholder="Search categories (e.g. soda, cement, dawa)…" onChange={(e) => setQuery(e.target.value)} />
+            <div className="flex gap-2">
+              <Input autoFocus value={query} placeholder="Search KRA code or description" onChange={(e) => setQuery(e.target.value)} />
+              {can('integrations.manage') && <button type="button" onClick={refresh} disabled={refreshing}
+                className="shrink-0 rounded-md border border-ink-200 px-3 text-xs font-semibold text-ink-700 disabled:opacity-50 dark:border-ink-700 dark:text-ink-200">
+                {refreshing ? 'Syncing…' : 'Sync from KRA'}
+              </button>}
+            </div>
+            {refreshError && <div className="mt-2 text-xs text-amber-700">{refreshError}</div>}
+            {classes.isLoading && <div className="px-2 py-3 text-sm text-ink-500">Loading cached KRA codes…</div>}
+            {!classes.isLoading && matches.length === 0 && <div className="px-2 py-3 text-sm text-ink-500">No cached code matches. A manager can sync the initialized eTIMS device, or enter a code confirmed with KRA.</div>}
             <div className="mt-2 max-h-64 overflow-y-auto">
-              {groups.length === 0 && <div className="px-2 py-3 text-sm text-ink-500">No matching category. Type the code by hand above.</div>}
-              {groups.map(([group, items]) => (
-                <div key={group} className="mb-1">
-                  <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-ink-400">{group}</div>
-                  {items.map((c) => (
-                    <button key={c.code} type="button"
-                      onClick={() => { onChange(c.code); setOpen(false); setQuery(''); }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-brand-50 dark:hover:bg-ink-800 ${value === c.code ? 'bg-brand-50 dark:bg-ink-800' : ''}`}>
-                      <span className="text-ink-700 dark:text-ink-200">{c.name}</span>
-                      <span className="shrink-0 font-mono text-xs text-ink-400">{c.code}</span>
-                    </button>
-                  ))}
-                </div>
+              {matches.map((item) => (
+                <button key={item.code} type="button" onClick={() => { onChange(item.code); setOpen(false); setQuery(''); }}
+                  className={`flex w-full items-start justify-between gap-3 rounded-md px-2 py-1.5 text-left text-sm hover:bg-brand-50 dark:hover:bg-ink-800 ${value === item.code ? 'bg-brand-50 dark:bg-ink-800' : ''}`}>
+                  <span className="text-ink-700 dark:text-ink-200">{item.name}</span>
+                  <span className="shrink-0 font-mono text-xs text-ink-400">{item.code}</span>
+                </button>
               ))}
             </div>
+            {classes.data?.updatedAt && <div className="mt-2 text-right text-[11px] text-ink-400">Last synced {new Date(classes.data.updatedAt).toLocaleString()}</div>}
           </div>
         )}
       </div>

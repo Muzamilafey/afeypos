@@ -7,6 +7,7 @@
  */
 import { httpJson, IntegrationError } from '../http.js';
 import { classifyTransportError, FiscalDisconnectedError, FiscalDuplicateError, FiscalUncertainError } from '../fiscal/adapter.js';
+import { isIP } from 'node:net';
 
 export interface EtimsConfig {
   mode: 'oscu' | 'vscu';
@@ -17,6 +18,9 @@ export interface EtimsConfig {
   bhfId: string;
   /** Device serial number used at initialisation. */
   dvcSrlNo?: string;
+  /** Control-unit identifiers returned by the last successful initialization. */
+  sdcId?: string;
+  mrcNo?: string;
   /** Communication key from initialisation. */
   cmcKey?: string;
   /** VSCU API generation discovered during initialization; absent means try the installation guide first. */
@@ -49,6 +53,14 @@ export interface EtimsItem {
   regrNm: string;
   modrId: string;
   modrNm: string;
+}
+
+export interface EtimsItemClassOption {
+  itemClsCd: string;
+  itemClsNm: string;
+  itemClsLvl?: number;
+  taxTyCd?: string | null;
+  useYn?: 'Y' | 'N';
 }
 
 export interface EtimsSaleLine {
@@ -112,10 +124,11 @@ export interface EtimsSignature {
 }
 
 export interface EtimsGateway {
-  initialize(): Promise<{ sdcId?: string; cuSerial?: string; mrcNo?: string; cmcKey?: string; bhfNm?: string; taxprNm?: string; vscuApiVersion?: 'legacy' | 'v2' }>;
+  initialize(): Promise<{ sdcId?: string; cuSerial?: string; mrcNo?: string; cmcKey?: string; bhfNm?: string; taxprNm?: string; vscuApiVersion?: 'legacy' | 'v2'; lastInvcNo?: number; lastSaleInvcNo?: number; lastSaleRcptNo?: number }>;
   testConnection(): Promise<string>;
   saveItem(item: EtimsItem): Promise<void>;
   saveSale(sale: EtimsSale): Promise<EtimsSignature>;
+  selectItemClasses?(lastReqDt: string): Promise<{ resultDt: string; itemClsList: EtimsItemClassOption[] }>;
   /**
    * Whether this invoice is already recorded (null: not recorded, safe to send). Only where the device or service
    * documents such a query; otherwise absent.
@@ -125,6 +138,20 @@ export interface EtimsGateway {
 
 const OK = '000';
 
+/** Reject VSCU endpoints outside the configured shop network before any taxpayer data is sent. */
+export function assertVscuAddress(value: string) {
+  let endpoint: URL;
+  try { endpoint = new URL(value); }
+  catch { throw new IntegrationError('Enter a valid VSCU HTTP or HTTPS address', undefined, undefined, false); }
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new IntegrationError('VSCU address must be an HTTP or HTTPS URL without credentials, query, or fragment', undefined, undefined, false);
+  }
+  if (!isLocalVscuHost(endpoint.hostname)) {
+    throw new IntegrationError('VSCU address must point to the shop network (a private IP, localhost, or a local host name)', undefined, undefined, false);
+  }
+  return `${endpoint.origin}${endpoint.pathname.replace(/\/$/, '')}`;
+}
+
 export class EtimsClient implements EtimsGateway {
   private vscuApiVersion: 'legacy' | 'v2' | undefined;
 
@@ -132,6 +159,7 @@ export class EtimsClient implements EtimsGateway {
 
   get baseUrl() {
     if (this.cfg.baseUrl) {
+      if (this.cfg.mode === 'vscu') return assertVscuAddress(this.cfg.baseUrl);
       let endpoint: URL;
       try { endpoint = new URL(this.cfg.baseUrl); }
       catch { throw new IntegrationError('Enter a valid VSCU HTTP or HTTPS address', undefined, undefined, false); }
@@ -148,6 +176,7 @@ export class EtimsClient implements EtimsGateway {
     const v2Paths: Record<string, string> = {
       '/selectInitOsdcInfo': '/initializer/selectInitInfo',
       '/saveItem': '/items/saveItems',
+      '/selectItemsClass': '/itemClass/selectItemsClass',
       '/saveTrnsSalesOsdc': '/trnsSales/saveSales',
     };
     return this.vscuApiVersion === 'v2' ? (v2Paths[path] ?? path) : path;
@@ -167,6 +196,8 @@ export class EtimsClient implements EtimsGateway {
         },
         body: JSON.stringify({ tin: this.cfg.tin, bhfId: this.cfg.bhfId, ...body }),
         timeoutMs: 20_000,
+        // A VSCU is a local service. Never follow its redirect to a different host with taxpayer data.
+        redirect: 'manual',
       });
     } catch (err) {
       // "Could not connect" (nothing sent) and "no answer after sending" are different fiscal states.
@@ -201,6 +232,7 @@ export class EtimsClient implements EtimsGateway {
     return ({
       '/selectInitOsdcInfo': '/initializer/selectInitInfo',
       '/saveItem': '/items/saveItems',
+      '/selectItemsClass': '/itemClass/selectItemsClass',
       '/saveTrnsSalesOsdc': '/trnsSales/saveSales',
     } as Record<string, string>)[path];
   }
@@ -215,7 +247,8 @@ export class EtimsClient implements EtimsGateway {
       const response = await fetch(`${address}/`, { method: 'GET', signal: controller.signal, redirect: 'manual' });
       if (response.status >= 500) throw new IntegrationError(`eTIMS service returned HTTP ${response.status}`, response.status, undefined, true);
       await response.arrayBuffer();
-      return `HTTP service at ${endpoint.host} responded with ${response.status}; no invoice was submitted.`;
+      const offlineNotice = this.cfg.mode === 'vscu' ? ' Keep the shop internet connected: VSCU stops issuing receipt numbers after 24 hours offline.' : '';
+      return `HTTP service at ${endpoint.host} responded with ${response.status}; no invoice was submitted.${offlineNotice}`;
     } catch (err: any) {
       if (err instanceof IntegrationError) throw err;
       const host = (() => { try { return new URL(address).host; } catch { return 'configured address'; } })();
@@ -229,8 +262,8 @@ export class EtimsClient implements EtimsGateway {
     const r = await this.post<{ info?: Record<string, string> }>('/selectInitOsdcInfo', { dvcSrlNo: this.cfg.dvcSrlNo }, { needKey: false });
     const info = r.data?.info ?? {};
     const returnedTin = String(info.tin ?? '').toUpperCase();
-    const returnedBranch = String(info.bhfId ?? '').padStart(2, '0');
-    if (!r.data?.info || (returnedTin && returnedTin !== this.cfg.tin.toUpperCase()) || (returnedBranch && returnedBranch !== this.cfg.bhfId)) {
+    const returnedBranch = info.bhfId == null ? '' : String(info.bhfId).padStart(2, '0');
+    if (!r.data?.info || returnedTin !== this.cfg.tin.toUpperCase() || returnedBranch !== this.cfg.bhfId) {
       throw new IntegrationError(
         'VSCU did not return initialization details for this KRA PIN and branch. Check that the local VSCU service is running, and that the PIN, branch ID, environment and KRA-issued device serial number match its registration.',
         undefined,
@@ -246,7 +279,39 @@ export class EtimsClient implements EtimsGateway {
         false,
       );
     }
-    return { sdcId: info.sdcId, mrcNo: info.mrcNo, cmcKey: info.cmcKey, bhfNm: info.bhfNm, taxprNm: info.taxprNm, ...(this.cfg.mode === 'vscu' ? { vscuApiVersion: this.vscuApiVersion ?? 'legacy' } : {}) };
+    if (this.cfg.mode === 'vscu' && (!info.sdcId || !info.mrcNo)) {
+      throw new IntegrationError('VSCU initialization did not return the SCU ID and MRC number required on KRA receipts.', undefined, r, false);
+    }
+    const counters = {
+      lastInvcNo: optionalCounter(info.lastInvcNo, 'lastInvcNo'),
+      lastSaleInvcNo: optionalCounter(info.lastSaleInvcNo, 'lastSaleInvcNo'),
+      lastSaleRcptNo: optionalCounter(info.lastSaleRcptNo, 'lastSaleRcptNo'),
+    };
+    if (this.cfg.mode === 'vscu' && Object.values(counters).some((counter) => counter === undefined)) {
+      throw new IntegrationError(
+        'VSCU initialization did not return its invoice and receipt counters. Afey POS cannot safely assign the next fiscal numbers; check the VSCU version and its KRA connection, then initialize again.',
+        undefined,
+        r,
+        false,
+      );
+    }
+    return {
+      sdcId: info.sdcId, mrcNo: info.mrcNo, cmcKey: info.cmcKey, bhfNm: info.bhfNm, taxprNm: info.taxprNm,
+      ...counters,
+      ...(this.cfg.mode === 'vscu' ? { vscuApiVersion: this.vscuApiVersion ?? 'legacy' } : {}),
+    };
+  }
+
+  /** Fetch changed KRA item classifications. `lastReqDt` is the last successful KRA result timestamp. */
+  async selectItemClasses(lastReqDt: string) {
+    if (!/^\d{14}$/.test(lastReqDt)) throw new IntegrationError('KRA item-class sync needs a 14-digit last request timestamp', undefined, undefined, false);
+    const r = await this.post<{ itemClsList?: EtimsItemClassOption[] }>('/selectItemsClass', { lastReqDt }, { allowCodes: ['001'] });
+    if (!/^\d{14}$/.test(String(r.resultDt ?? ''))) {
+      throw new IntegrationError('VSCU did not return the 14-digit result timestamp needed to sync KRA item classes', undefined, r, false);
+    }
+    const itemClsList = r.data?.itemClsList ?? [];
+    if (!Array.isArray(itemClsList)) throw new IntegrationError('VSCU returned an invalid KRA item-class list', undefined, r, false);
+    return { resultDt: r.resultDt!, itemClsList };
   }
 
   async saveItem(item: EtimsItem) {
@@ -255,7 +320,7 @@ export class EtimsClient implements EtimsGateway {
 
   async saveSale(sale: EtimsSale) {
     // PLU is local metadata for Tremol's device database, not a field in KRA's sale API.
-    const { itemList, ...header } = sale;
+    const { itemList, orgTrdInvcNo: _orgTrdInvcNo, orgCuInvoiceNo: _orgCuInvoiceNo, ...header } = sale as EtimsSale & { orgTrdInvcNo?: string; orgCuInvoiceNo?: string };
     const kraSale = { ...header, itemList: itemList.map(({ plu: _plu, ...item }) => item) };
     // 994 means overlapping data in KRA's API; surface it as a reconciliation case rather than blindly resending.
     const r = await this.post<Record<string, any>>('/saveTrnsSalesOsdc', kraSale as unknown as Record<string, unknown>, { allowCodes: ['994'] });
@@ -263,14 +328,37 @@ export class EtimsClient implements EtimsGateway {
       ...r.data,
       curRcptNo: r.data.curRcptNo ?? r.data.rcptNo,
       sdcDateTime: r.data.sdcDateTime ?? r.data.VSCURcptPbctDate,
+      sdcId: r.data.sdcId ?? this.cfg.sdcId,
+      mrcNo: r.data.mrcNo ?? this.cfg.mrcNo,
     } as EtimsSignature : undefined;
-    if (!sig?.rcptSign) {
+    const receiptNo = Number(sig?.curRcptNo);
+    const receiptCount = Number(sig?.totRcptNo);
+    if (!sig?.rcptSign || !sig.intrlData || !sig.sdcDateTime || !Number.isSafeInteger(receiptNo) || receiptNo < 0 || !Number.isSafeInteger(receiptCount) || receiptCount < receiptNo || !sig.sdcId || !sig.mrcNo) {
       // "Already recorded" without the signature: a person must look it up, Afey POS will not guess it.
       if (String(r.resultCd) === '994') throw new FiscalDuplicateError(`eTIMS ${r.resultCd}: ${r.resultMsg ?? 'invoice data overlaps an existing record'} (invoice ${sale.invcNo})`, r);
-      throw new FiscalUncertainError('eTIMS answered without a receipt signature', r);
+      throw new FiscalUncertainError('eTIMS answered without a complete receipt signature and counters', r);
     }
-    return sig;
+    return { ...sig, curRcptNo: receiptNo, totRcptNo: receiptCount };
   }
+}
+
+function optionalCounter(value: unknown, name: string): number | undefined {
+  if (value == null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0) throw new IntegrationError(`VSCU returned an invalid ${name}`, undefined, { [name]: value }, false);
+  return n;
+}
+
+function isLocalVscuHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || !host.includes('.')) return true;
+  const type = isIP(host);
+  if (type === 4) {
+    const [a, b] = host.split('.').map(Number);
+    return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b! >= 16 && b! <= 31 || a === 169 && b === 254;
+  }
+  if (type === 6) return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host.startsWith('::ffff:192.168.') || host.startsWith('::ffff:10.');
+  return false;
 }
 
 /** Offline eTIMS for training and tests: signs deterministically, never contacts KRA. */
@@ -284,13 +372,14 @@ export class MockEtimsGateway implements EtimsGateway {
    */
   static script: ('ok' | 'timeout' | 'disconnected' | 'reject' | 'duplicate')[] = [];
   static recorded = new Map<string, EtimsSignature>();
+  static initializationCounters: { lastInvcNo?: number; lastSaleInvcNo?: number; lastSaleRcptNo?: number } = {};
   /** scope: the configuration, so two simulated devices keep separate records. */
   constructor(private scope = '') {}
   private key(sale: EtimsSale) {
     return `${this.scope}:${sale.rcptTyCd}:${sale.trdInvcNo}`;
   }
   async initialize() {
-    return { sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001', cmcKey: 'MOCK-CMC-KEY', bhfNm: 'Simulated branch', taxprNm: 'Simulated taxpayer' };
+    return { sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001', cmcKey: 'MOCK-CMC-KEY', bhfNm: 'Simulated branch', taxprNm: 'Simulated taxpayer', ...MockEtimsGateway.initializationCounters };
   }
   async testConnection() { return 'Simulator ready; it never contacts a fiscal device or KRA.'; }
   async saveItem(item: EtimsItem) {

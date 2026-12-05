@@ -12,6 +12,8 @@ const etimsSubmissionSchema = new Schema(
     status: { type: String, enum: ['pending', 'processing', 'signed', 'rejected', 'failed', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation'], default: 'pending' },
     configId: ObjectId,
     invcNo: Number,
+    /** Client-generated receipt sequence; separate from the fiscal invoice number. */
+    rptNo: Number,
     orgInvcNo: Number,
     rcptNo: Number,
     totRcptNo: Number,

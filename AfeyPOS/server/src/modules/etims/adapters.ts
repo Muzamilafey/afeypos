@@ -77,7 +77,8 @@ export function etimsGateway(cfg: Cfg): EtimsGateway {
   }
   return new EtimsClient({
     mode: cfg.provider === 'vscu' ? 'vscu' : 'oscu', environment: cfg.environment as 'sandbox' | 'production',
-    tin: String(s.tin ?? ''), bhfId: String(s.bhfId ?? '00'), dvcSrlNo: s.dvcSrlNo, baseUrl: s.baseUrl, cmcKey: openSecrets(cfg).cmcKey, vscuApiVersion: s.vscuApiVersion,
+    tin: String(s.tin ?? ''), bhfId: String(s.bhfId ?? '00'), dvcSrlNo: s.dvcSrlNo, sdcId: s.sdcId, mrcNo: s.mrcNo,
+    baseUrl: s.baseUrl, cmcKey: openSecrets(cfg).cmcKey, vscuApiVersion: s.vscuApiVersion,
   });
 }
 
@@ -156,8 +157,8 @@ class ConfiguredAdapter implements FiscalAdapter {
       }
       case 'vscu': {
         if (!s.initializedAt) return { state: 'offline', message: 'Not initialised' };
-        const r = await reachable(String(s.baseUrl ?? ''));
-        return r.ok ? { state: 'online', message: `VSCU ${r.message}` } : { state: 'offline', message: `VSCU not reached (${r.message})` };
+        try { return { state: 'online', message: await this.gw.testConnection() }; }
+        catch (err: any) { return { state: 'offline', message: `VSCU not reached (${String(err?.message ?? err)})` }; }
       }
       case 'oscu':
         // KRA's API is not polled: its state comes from the invoices actually sent.

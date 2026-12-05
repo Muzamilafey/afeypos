@@ -19,8 +19,8 @@ Afey POS sends every sale, return and void to the Kenya Revenue Authority's elec
    - sandbox or production.
 
    On a multi-branch business, add one device per branch and select the branch it covers.
-3. Press **Initialise device**. KRA returns the SCU id, the MRC number and the communication key (`cmcKey`). The key is stored encrypted and is never sent to the browser. **Test** checks that the configured HTTP service responds; it does not initialize the device or submit an invoice.
-4. Give products a KRA **item classification code** and, if needed, a tax type under *Products → KRA eTIMS*. The tax type defaults from the VAT rate:
+3. Press **Initialise device** once. KRA returns the SCU id, the MRC number, and the device counters; OSCU also returns its communication key (`cmcKey`). The key is stored encrypted and is never sent to the browser. Afey POS prevents reinitializing a configured device sequence or enabling duplicate active configurations for the same KRA device. If device registration must be reset, resolve open invoices, disable the old integration, then create and initialize a replacement so its counters seed from KRA. **Test** checks that the configured HTTP service responds; it does not initialize the device or submit an invoice.
+4. From a product form, choose **Sync from KRA** in the item-class picker, then assign an active **10-digit KRA item classification code**. The picker only offers codes returned by KRA; it does not pad or invent UNSPSC values. The tax type defaults from the VAT rate:
 
    | VAT rate | Tax type |
    |---|---|
@@ -32,7 +32,7 @@ Afey POS sends every sale, return and void to the Kenya Revenue Authority's elec
 
 ## How signing works
 
-- At checkout the sale is completed first. The till never waits for KRA. Afey POS reserves the next eTIMS invoice number for that device in the same step, so numbers are gap-free and never reused.
+- At checkout the sale is completed first. The till never waits for KRA. Afey POS starts its invoice and receipt sequences from the counters returned at device initialization, then reserves the next numbers for that device in the same step. Invoice and receipt numbers are separate; retries reuse the assigned numbers.
 - A background job sends the invoice (`/saveTrnsSalesOsdc`). The receipt shows these details, plus a QR code linking to `.../indexEtimsReceiptData`:
   - the CU invoice number,
   - SCU id and MRC,
@@ -80,9 +80,11 @@ The client follows KRA's published OSCU/VSCU specification:
 - tax types A to E,
 - the invoice and credit-note fields.
 
+For VSCU, Afey POS uses the documented `/initializer/selectInitInfo`, `/items/saveItems`, `/itemClass/selectItemsClass`, and `/trnsSales/saveSales` routes. Initial counters are retained locally, successful receipts must include the returned signature, internal data, receipt counters, date, SCU id, and MRC number, and the local VSCU URL is restricted to a shop-network host. Keep shop internet available: KRA's VSCU specification says it stops issuing receipt numbers after 24 hours offline.
+
 Automated tests cover item registration, signing, credit notes, voids, offline retry and receipts using the simulator.
 
-Automated tests cover the KRA API payload builder and signing queue with the simulator. The local discovery action has not been verified with attached Tremol or Datecs hardware in this environment. The KRA client has not been certified against the KRA sandbox, local VSCU software, or production. Before going live, complete KRA's sandbox certification with your device serial number. Points to confirm there:
+Automated tests cover the KRA API payload builder, VSCU v2 paths/counters, and signing queue with simulators and mocked HTTP responses. The local discovery action has not been verified with attached Tremol or Datecs hardware in this environment. The KRA client has not been certified against the KRA sandbox, local VSCU software, or production. Before going live, complete KRA's sandbox certification with your device serial number. Points to confirm there:
 
 - the receipt QR link format,
 - the refund reason codes,

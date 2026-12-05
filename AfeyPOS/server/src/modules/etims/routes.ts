@@ -8,7 +8,7 @@ import { env } from '../../config/env.js';
 import { detectEtr } from './detect.js';
 import { audit } from '../../lib/audit.js';
 import { enqueue } from '../../jobs/queue.js';
-import { etimsDevicesForTill } from './service.js';
+import { etimsDevicesForTill, seedEtimsCounters } from './service.js';
 import { openSecrets, sealSecrets } from '../integrations/configs.js';
 import type { EtimsGateway } from '../../integrations/etims/client.js';
 import { etimsGateway, queueItemRegistration } from './service.js';
@@ -22,6 +22,16 @@ router.use(fiscalRoutes);
 router.post('/settings/integrations/:id/etims/initialize', requirePermission('integrations.manage'), async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'etims' });
   if (!cfg) throw notFound('eTIMS configuration');
+  if (cfg.settings?.initializedAt || cfg.settings?.sdcId || openSecrets(cfg).cmcKey) {
+    throw new AppError(409, 'ETIMS_ALREADY_INITIALIZED', 'This configuration already has an initialized fiscal device. Do not initialize it again because the device counters or KRA key may advance. Disable it and create a replacement integration if the device needs to be initialized again.');
+  }
+  const outstanding = await Promise.all([
+    Sale.countDocuments({ 'etims.configId': cfg._id, 'etims.status': { $in: FISCAL_OPEN } }),
+    SaleReturn.countDocuments({ 'etims.configId': cfg._id, 'etims.status': { $in: FISCAL_OPEN } }),
+  ]);
+  if (outstanding.some(Boolean)) {
+    throw new AppError(409, 'ETIMS_PENDING_BEFORE_INITIALIZE', 'Resolve or reconcile invoices already assigned to this device before initializing it. VSCU initialization can advance its invoice and receipt counters.');
+  }
   let info: Awaited<ReturnType<EtimsGateway['initialize']>>;
   try {
     info = await etimsGateway(cfg).initialize();
@@ -35,6 +45,7 @@ router.post('/settings/integrations/:id/etims/initialize', requirePermission('in
     }
     throw err;
   }
+  await seedEtimsCounters(cfg._id, info);
   cfg.settings = { ...(cfg.settings ?? {}), ...(info.sdcId ? { sdcId: info.sdcId } : {}), ...(info.cuSerial ? { cuSerial: info.cuSerial } : {}), ...(info.vscuApiVersion ? { vscuApiVersion: info.vscuApiVersion } : {}), mrcNo: info.mrcNo, registeredName: info.taxprNm, branchName: info.bhfNm, initializedAt: new Date().toISOString() };
   cfg.markModified('settings');
   if (info.cmcKey) cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), cmcKey: info.cmcKey });
@@ -64,6 +75,78 @@ router.get('/etims/devices', requirePermission('sales.create'), async (req, res)
       tin: c.settings?.tin ?? '', bhfId: c.settings?.bhfId ?? '00', serial: c.settings?.dvcSrlNo ?? c.settings?.cuSerial ?? '', initialised: Boolean(c.settings?.initializedAt || c.settings?.sdcId),
     })),
   });
+});
+
+/** Cached KRA classifications used by product forms; only live KRA codes are offered in the picker. */
+router.get('/etims/item-classes', requirePermission('products.read'), async (_req, res) => {
+  const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true }).lean();
+  const classes = new Map<string, any>();
+  let updatedAt: string | undefined;
+  for (const cfg of configs) {
+    const s: any = cfg.settings ?? {};
+    for (const item of s.kraItemClasses ?? []) {
+      if (item?.useYn === 'N' || !/^\d{10}$/.test(String(item?.itemClsCd ?? ''))) continue;
+      classes.set(item.itemClsCd, { code: item.itemClsCd, name: item.itemClsNm, level: item.itemClsLvl, taxTyCd: item.taxTyCd, source: cfg.name });
+    }
+    if (s.kraItemClassesUpdatedAt && (!updatedAt || String(s.kraItemClassesUpdatedAt) > updatedAt)) updatedAt = String(s.kraItemClassesUpdatedAt);
+  }
+  res.json({ data: { classes: [...classes.values()].sort((a, b) => a.code.localeCompare(b.code)), updatedAt } });
+});
+
+/** Manually refresh code lists from each initialized OSCU/VSCU using the VSCU spec's lastReqDt cursor. */
+router.post('/etims/item-classes/refresh', requirePermission('integrations.manage'), async (_req, res) => {
+  const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $in: ['oscu', 'vscu'] } });
+  const warnings: string[] = [];
+  let refreshed = 0;
+  for (const cfg of configs) {
+    const s: any = cfg.settings ?? {};
+    if (cfg.provider === 'vscu' && !s.initializedAt || cfg.provider === 'oscu' && !openSecrets(cfg).cmcKey) {
+      warnings.push(`${cfg.name}: initialize the device before syncing KRA item classifications`);
+      continue;
+    }
+    try {
+      const gw = etimsGateway(cfg);
+      if (!gw.selectItemClasses) {
+        warnings.push(`${cfg.name}: this provider cannot retrieve KRA item classifications`);
+        continue;
+      }
+      const since = /^\d{14}$/.test(String(s.kraItemClassesLastReqDt ?? '')) ? String(s.kraItemClassesLastReqDt) : '20000101000000';
+      const result = await gw.selectItemClasses(since);
+      const merged = new Map<string, any>((s.kraItemClasses ?? []).map((x: any) => [String(x.itemClsCd), x]));
+      for (const item of result.itemClsList) {
+        const code = String(item.itemClsCd ?? '');
+        const name = String(item.itemClsNm ?? '').trim();
+        if (!/^\d{10}$/.test(code) || !name) continue;
+        merged.set(code, {
+          itemClsCd: code, itemClsNm: name,
+          ...(Number.isFinite(Number(item.itemClsLvl)) ? { itemClsLvl: Number(item.itemClsLvl) } : {}),
+          ...(item.taxTyCd ? { taxTyCd: item.taxTyCd } : {}),
+          useYn: item.useYn === 'N' ? 'N' : 'Y',
+        });
+      }
+      s.kraItemClasses = [...merged.values()];
+      s.kraItemClassesLastReqDt = result.resultDt;
+      s.kraItemClassesUpdatedAt = new Date().toISOString();
+      cfg.settings = s;
+      cfg.markModified('settings');
+      await cfg.save();
+      refreshed += 1;
+    } catch (err: any) {
+      warnings.push(`${cfg.name}: ${String(err?.message ?? err).slice(0, 200)}`);
+    }
+  }
+  const all = await IntegrationConfig.find({ kind: 'etims', enabled: true }).lean();
+  const classes = new Map<string, any>();
+  let updatedAt: string | undefined;
+  for (const cfg of all) {
+    const s: any = cfg.settings ?? {};
+    for (const item of s.kraItemClasses ?? []) {
+      if (item?.useYn === 'N' || !/^\d{10}$/.test(String(item?.itemClsCd ?? ''))) continue;
+      classes.set(item.itemClsCd, { code: item.itemClsCd, name: item.itemClsNm, level: item.itemClsLvl, taxTyCd: item.taxTyCd, source: cfg.name });
+    }
+    if (s.kraItemClassesUpdatedAt && (!updatedAt || String(s.kraItemClassesUpdatedAt) > updatedAt)) updatedAt = String(s.kraItemClassesUpdatedAt);
+  }
+  res.json({ data: { refreshed, classes: [...classes.values()].sort((a, b) => a.code.localeCompare(b.code)), updatedAt, warnings } });
 });
 
 router.get('/etims/status', requirePermission('reports.financial'), async (_req, res) => {

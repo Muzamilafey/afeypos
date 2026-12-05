@@ -343,7 +343,14 @@ read / write access to the ETR program's folders.
 2. Add **KRA eTIMS → OSCU** (online) or **VSCU** (enter the VSCU address on the shop network).
 3. Press **Initialise device**. KRA returns the SCU id, the MRC number and the communication key; the key is kept
    sealed.
-4. Register products with **KRA eTIMS → Register all products**, then make a sandbox test sale.
+4. In each product form, sync the KRA item-class list and choose an active 10-digit classification code. Register
+   products with **KRA eTIMS → Register all products**, then make a sandbox test sale.
+
+VSCU initialization seeds the local invoice and receipt counters from KRA's returned values. Afey POS keeps these
+sequences separate, prevents a device sequence from being initialized twice, and refuses to change an initialized
+device's PIN, branch, environment, serial or address. If the device must be initialized again, resolve open invoices,
+disable the old integration, then add a replacement; active duplicate configurations for one KRA device are refused.
+An initialized VSCU also needs shop internet at least once every 24 hours or it stops issuing receipt numbers.
 
 ### Head office (online server)
 
@@ -382,6 +389,9 @@ A maker's protocol is added only from its published or supplied documentation, n
   lists duplicate numbers. Give each branch server its own configuration (its own KRA branch id or device).
 - **Health checks.** OSCU is not polled: its state comes from the invoices actually sent. Health checks of local
   devices only check that the program or folders answer.
+- **VSCU internet window.** A local VSCU answering on the shop network does not prove it can still obtain receipt
+  numbers from KRA. The KRA specification says VSCU stops issuing them after 24 hours without internet; check the
+  shop internet connection during daily opening checks.
 - **Not offered:** debit notes, cancellation, and reading the last receipt from a real device.
 
 ## 13. KRA certification checklist

@@ -10,7 +10,7 @@ describe('VSCU protocol compatibility', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       calls.push({ url: String(input), init });
-      return json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', sdcId: 'CU123', mrcNo: 'MRC123' } } });
+      return json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', sdcId: 'CU123', mrcNo: 'MRC123', lastInvcNo: 0, lastSaleInvcNo: 0, lastSaleRcptNo: 0 } } });
     });
     const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC123', baseUrl: 'http://127.0.0.1:8088' });
 
@@ -21,21 +21,35 @@ describe('VSCU protocol compatibility', () => {
     expect(JSON.parse(String(calls[0]!.init?.body))).toMatchObject({ tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC123' });
   });
 
+  it('refuses VSCU initialization without a complete counter baseline', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', sdcId: 'CU123', mrcNo: 'MRC123' } } }));
+    const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC123', baseUrl: 'http://127.0.0.1:8088' });
+
+    await expect(client.initialize()).rejects.toThrow(/did not return its invoice and receipt counters/);
+  });
+
+  it('requires the receipt identifiers returned by VSCU initialization', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', lastInvcNo: 0, lastSaleInvcNo: 0, lastSaleRcptNo: 0 } } }));
+    const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC123', baseUrl: 'http://127.0.0.1:8088' });
+
+    await expect(client.initialize()).rejects.toThrow(/SCU ID and MRC number/);
+  });
+
   it('falls back to the VSCU spec routes on HTTP 404 and maps the returned signature', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       calls.push({ url, init });
       if (url.endsWith('/selectInitOsdcInfo')) return new Response('', { status: 404 });
-      if (url.endsWith('/initializer/selectInitInfo')) return json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', sdcId: 'CU456', mrcNo: 'MRC456', cmcKey: null } } });
+      if (url.endsWith('/initializer/selectInitInfo')) return json({ resultCd: '000', data: { info: { tin: 'P051234567X', bhfId: '00', sdcId: 'CU456', mrcNo: 'MRC456', cmcKey: null, lastInvcNo: 42, lastSaleInvcNo: 41, lastSaleRcptNo: 8 } } });
       return json({ resultCd: '000', data: { rcptNo: 12, totRcptNo: 34, intrlData: 'INTERNAL', rcptSign: 'SIGNATURE', VSCURcptPbctDate: '20261127123045', sdcId: 'CU456', mrcNo: 'MRC456' } });
     });
     const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC456', baseUrl: 'http://127.0.0.1:8088' });
 
     const info = await client.initialize();
-    const signature = await client.saveSale({ invcNo: 1, itemList: [] } as unknown as EtimsSale);
+    const signature = await client.saveSale({ invcNo: 1, orgTrdInvcNo: 'SHOP-1', orgCuInvoiceNo: 'CU-OLD', itemList: [{ plu: '12345' }] } as unknown as EtimsSale);
 
-    expect(info.vscuApiVersion).toBe('v2');
+    expect(info).toMatchObject({ vscuApiVersion: 'v2', lastInvcNo: 42, lastSaleInvcNo: 41, lastSaleRcptNo: 8 });
     expect(calls.map((x) => x.url)).toEqual([
       'http://127.0.0.1:8088/selectInitOsdcInfo',
       'http://127.0.0.1:8088/initializer/selectInitInfo',
@@ -43,7 +57,35 @@ describe('VSCU protocol compatibility', () => {
     ]);
     expect(signature).toMatchObject({ curRcptNo: 12, totRcptNo: 34, intrlData: 'INTERNAL', rcptSign: 'SIGNATURE', sdcDateTime: '20261127123045' });
     expect((calls[2]!.init?.headers as Record<string, string>).tin).toBeUndefined();
-    expect(JSON.parse(String(calls[2]!.init?.body))).toMatchObject({ tin: 'P051234567X', bhfId: '00' });
+    const sent = JSON.parse(String(calls[2]!.init?.body));
+    expect(sent).toMatchObject({ tin: 'P051234567X', bhfId: '00' });
+    expect(sent).not.toHaveProperty('orgTrdInvcNo');
+    expect(sent).not.toHaveProperty('orgCuInvoiceNo');
+    expect(sent.itemList[0]).not.toHaveProperty('plu');
+  });
+
+  it('uses the documented v2 item-class route and timestamp cursor', async () => {
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === 'http://127.0.0.1:8088/selectItemsClass') return new Response('', { status: 404 });
+      return json({ resultCd: '000', resultDt: '20261205104000', data: { itemClsList: [{ itemClsCd: '5059690800', itemClsNm: 'Retail goods', itemClsLvl: 4, useYn: 'Y' }] } });
+    });
+    const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', baseUrl: 'http://127.0.0.1:8088' });
+
+    const result = await client.selectItemClasses('20000101000000');
+
+    expect(calls).toEqual([
+      'http://127.0.0.1:8088/selectItemsClass',
+      'http://127.0.0.1:8088/itemClass/selectItemsClass',
+    ]);
+    expect(result).toMatchObject({ resultDt: '20261205104000', itemClsList: [{ itemClsCd: '5059690800' }] });
+  });
+
+  it('refuses public VSCU endpoints', () => {
+    const client = new EtimsClient({ mode: 'vscu', environment: 'production', tin: 'P051234567X', bhfId: '00', baseUrl: 'https://example.com:8088' });
+    expect(() => client.baseUrl).toThrow(/shop network/);
   });
 
   it('does not treat KRA URL or validation errors as successful duplicate invoices', async () => {

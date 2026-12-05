@@ -14,7 +14,7 @@ import { IntegrationError } from '../../integrations/http.js';
 import { etimsDate, type EtimsSale, type EtimsSaleLine } from '../../integrations/etims/client.js';
 import type { EtrSignature } from '../../integrations/etims/etr.js';
 import { FISCAL_OPEN, statusForError, type FiscalSignature, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
-import { configsForTill, findActiveConfig } from '../integrations/configs.js';
+import { configsForTill, findActiveConfig, openSecrets } from '../integrations/configs.js';
 import { etimsGateway, fiscalAdapter } from './adapters.js';
 import { logFiscal, recordHealth, withDeviceLock } from './fiscal.js';
 
@@ -56,6 +56,12 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
   return configsForTill('etims', branchId, tillId);
 }
 
+function canReserveFiscalNumbers(cfg: Cfg) {
+  if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
+  if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
+  return true;
+}
+
 /** True if the sale has at least one line whose product is not excluded from eTIMS. */
 async function saleHasSendableLine(saleId: Types.ObjectId) {
   const sale = await Sale.findById(saleId, { lines: 1 }).lean();
@@ -70,17 +76,34 @@ async function nextInvoiceNo(configId: Types.ObjectId) {
   return c!.seq;
 }
 
+async function nextReceiptNo(configId: Types.ObjectId) {
+  const c = await Counter.findOneAndUpdate({ key: `etims:receipt:${configId}` }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+  return c!.seq;
+}
+
+/** Preserve VSCU's persisted invoice and receipt sequences before assigning new local numbers. */
+export async function seedEtimsCounters(configId: Types.ObjectId, info: { lastInvcNo?: number; lastSaleInvcNo?: number; lastSaleRcptNo?: number }) {
+  const invoice = Math.max(0, info.lastInvcNo ?? 0, info.lastSaleInvcNo ?? 0);
+  const receipt = Math.max(0, info.lastSaleRcptNo ?? 0);
+  await Promise.all([
+    Counter.updateOne({ key: `etims:invoice:${configId}` }, { $max: { seq: invoice } }, { upsert: true }),
+    Counter.updateOne({ key: `etims:receipt:${configId}` }, { $max: { seq: receipt } }, { upsert: true }),
+  ]);
+}
+
 /** Called inside the checkout transaction: reserve the eTIMS invoice number and queue the submission. */
 export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null } = {}) {
   if (!caps.modules.includes('etims')) return;
   // The device the till chose, if it may use it; otherwise the till's own, its branch's, or the business's.
   const allowed = await etimsDevicesForTill(branchId, opts.tillId);
-  const cfg = (opts.configId && allowed.find((c) => String(c._id) === String(opts.configId))) ?? allowed[0] ?? null;
+  const selected = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find(canReserveFiscalNumbers);
+  const cfg = selected && canReserveFiscalNumbers(selected) ? selected : null;
   if (!cfg) return;
   // If every item on the sale is marked "do not send to KRA", reserve no invoice number (no gap in the sequence).
   if (!(await saleHasSendableLine(saleId))) return;
   const invcNo = await nextInvoiceNo(cfg._id);
-  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date() } } });
+  const rptNo = await nextReceiptNo(cfg._id);
+  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date() } } });
   await enqueue('etims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `etims:sale:${saleId}` });
 }
 
@@ -90,7 +113,8 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
   const cfg = sale.etims.configId ? await IntegrationConfig.findById(sale.etims.configId) : await etimsConfigForBranch(sale.branchId);
   if (!cfg) return;
   const invcNo = await nextInvoiceNo(cfg._id);
-  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date() } } });
+  const rptNo = await nextReceiptNo(cfg._id);
+  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date() } } });
   await enqueue('etims.submit', { kind: 'return', id: String(returnId) }, { maxAttempts: 60, dedupeKey: `etims:return:${returnId}` });
 }
 
@@ -101,13 +125,17 @@ export function etimsQrUrl(cfg: Cfg, rcptSign: string) {
 
 interface LineIn { productId: Types.ObjectId; name?: string | null; qty?: number | null; unitPriceCents?: number | null; discountCents?: number | null; cartDiscountCents?: number | null; totalCents?: number | null; taxCents?: number | null; taxRateBp?: number | null }
 
-async function buildLines(lines: LineIn[]) {
+async function buildLines(lines: LineIn[], requireKraClassification: boolean) {
   const products = new Map((await Product.find({ _id: { $in: lines.map((l) => l.productId) } }).lean()).map((p) => [String(p._id), p]));
   const items: EtimsSaleLine[] = [];
   for (const l of lines) {
     const p: any = products.get(String(l.productId));
     // Products the business marked "do not send to KRA" are left off the fiscal invoice entirely.
     if (p?.etims?.doNotSend) continue;
+    const itemClsCd = String(p?.etims?.itemClsCd ?? '');
+    if (requireKraClassification && !/^\d{10}$/.test(itemClsCd)) {
+      throw new IntegrationError(`KRA item classification is missing or invalid for ${p?.name ?? l.name ?? 'an item'}. Sync the KRA classification list and choose its 10-digit code before retrying.`, undefined, undefined, false);
+    }
     const i = items.length;
     const qtyUnit = p?.etims?.qtyUnitCd || QTY_UNIT[p?.baseUnit ?? 'pc'] || 'U';
     const pkg = p?.etims?.pkgUnitCd || 'NT';
@@ -116,7 +144,7 @@ async function buildLines(lines: LineIn[]) {
     const discount = Math.abs((l.discountCents ?? 0) + (l.cartDiscountCents ?? 0));
     const supply = total + discount;
     items.push({
-      itemSeq: i + 1, itemCd: p ? await itemCodeFor(p, pkg, qtyUnit) : `KE2NTU${String(i + 1).padStart(7, '0')}`, plu: p?.plu ?? null, itemClsCd: p?.etims?.itemClsCd || '99000000',
+      itemSeq: i + 1, itemCd: p ? await itemCodeFor(p, pkg, qtyUnit) : `KE2NTU${String(i + 1).padStart(7, '0')}`, plu: p?.plu ?? null, itemClsCd: itemClsCd || '99000000',
       itemNm: (l.name ?? p?.name ?? 'Item').slice(0, 200), bcd: p?.barcodes?.[0]?.code ?? null, pkgUnitCd: pkg, pkg: qty, qtyUnitCd: qtyUnit, qty,
       prc: r2(qty ? supply / qty : supply), splyAmt: r2(supply), dcRt: supply ? Math.round((discount / supply) * 10000) / 100 : 0, dcAmt: r2(discount),
       taxTyCd: taxType(l.taxRateBp, p?.etims?.taxTyCd), taxblAmt: r2(total), taxAmt: r2(Math.abs(l.taxCents ?? 0)), totAmt: r2(total),
@@ -156,33 +184,42 @@ async function header(cashierId: unknown, customerId: unknown) {
   };
 }
 
-async function buildSale(sale: any): Promise<EtimsSale> {
-  const items = await buildLines(sale.lines);
+async function buildSale(sale: any, requireKraClassification: boolean): Promise<EtimsSale> {
+  const items = await buildLines(sale.lines, requireKraClassification);
   const h = await header(sale.cashierId, sale.customerId);
   const main = [...sale.payments].sort((a: any, b: any) => b.amountCents - a.amountCents)[0];
   const at = sale.completedAt ?? sale.createdAt ?? new Date();
   return {
     invcNo: sale.etims.invcNo, orgInvcNo: 0, trdInvcNo: sale.number, ...h.customer, salesTyCd: 'N', rcptTyCd: 'S', pmtTyCd: PAYMENT_CODE[main?.method] ?? '07', salesSttsCd: '02',
     cfmDt: etimsDate(at), salesDt: etimsDate(at, false), totItemCnt: items.length, ...totals(items), prchrAcptcYn: 'N', remark: null, ...h.user,
-    receipt: { ...h.receipt, rptNo: sale.etims.invcNo }, itemList: items,
+    receipt: { ...h.receipt, rptNo: sale.etims.rptNo ?? sale.etims.invcNo }, itemList: items,
   };
 }
 
-async function buildCreditNote(ret: any): Promise<EtimsSale> {
+const CREDIT_NOTE_REASON: Record<string, string> = {
+  damaged: '03', quality: '03', wrong_item: '11', not_wanted: '06', overcharged: '09', expired: '13', other: '13',
+};
+
+export function kraCreditNoteReason(reasonCode?: string | null, isVoid = false) {
+  if (isVoid) return '13'; // Other reason; the VSCU spec has no separate void code.
+  return CREDIT_NOTE_REASON[String(reasonCode ?? '')] ?? '06'; // Refund
+}
+
+async function buildCreditNote(ret: any, requireKraClassification: boolean): Promise<EtimsSale> {
   const sale = await Sale.findById(ret.saleId).lean();
   const byLine = new Map((sale?.lines ?? []).map((l: any) => [String(l._id), l]));
   const lines = ret.lines.map((l: any) => {
     const orig: any = byLine.get(String(l.lineId)) ?? {};
     return { productId: l.productId, name: l.name, qty: l.qty, totalCents: l.refundCents, taxCents: l.taxCents, taxRateBp: orig.taxRateBp, discountCents: 0, cartDiscountCents: 0 };
   });
-  const items = await buildLines(lines);
+  const items = await buildLines(lines, requireKraClassification);
   const h = await header(ret.processedBy, ret.customerId);
   const at = ret.createdAt ?? new Date();
   return {
     invcNo: ret.etims.invcNo, orgInvcNo: ret.etims.orgInvcNo, trdInvcNo: ret.number, ...h.customer, salesTyCd: 'N', rcptTyCd: 'R',
     pmtTyCd: ret.refundMethod === 'mpesa' ? '06' : ret.refundMethod === 'card' ? '05' : ret.refundMethod === 'account' ? '02' : '01', salesSttsCd: '02',
-    cfmDt: etimsDate(at), salesDt: etimsDate(at, false), rfdDt: etimsDate(at), rfdRsnCd: ret.isVoid ? '11' : '05', totItemCnt: items.length, ...totals(items),
-    prchrAcptcYn: 'N', remark: (ret.reason ?? '').slice(0, 400) || null, ...h.user, receipt: { ...h.receipt, rptNo: ret.etims.invcNo }, itemList: items,
+    cfmDt: etimsDate(at), salesDt: etimsDate(at, false), rfdDt: etimsDate(at), rfdRsnCd: kraCreditNoteReason(ret.reasonCode, ret.isVoid), totItemCnt: items.length, ...totals(items),
+    prchrAcptcYn: 'N', remark: (ret.reason ?? '').slice(0, 400) || null, ...h.user, receipt: { ...h.receipt, rptNo: ret.etims.rptNo ?? ret.etims.invcNo }, itemList: items,
     // ETR devices refer to the original sale by its receipt and CU invoice numbers.
     ...({ orgTrdInvcNo: sale?.number, orgCuInvoiceNo: sale?.etims?.cuInvoiceNo ?? undefined } as object),
   };
@@ -208,8 +245,9 @@ export function fiscalModel(kind: 'sale' | 'return') {
   return (kind === 'sale' ? Sale : SaleReturn) as unknown as typeof Sale;
 }
 
-export async function buildFiscalPayload(kind: 'sale' | 'return', doc: any) {
-  return kind === 'sale' ? buildSale(doc) : buildCreditNote(doc);
+export async function buildFiscalPayload(kind: 'sale' | 'return', doc: any, cfg?: Cfg) {
+  const requireKraClassification = cfg?.provider !== 'etr';
+  return kind === 'sale' ? buildSale(doc, requireKraClassification) : buildCreditNote(doc, requireKraClassification);
 }
 
 /**
@@ -247,7 +285,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
 
   let payload: EtimsSale;
   try {
-    payload = await buildFiscalPayload(kind, doc);
+    payload = await buildFiscalPayload(kind, doc, cfg);
   } catch (err: any) {
     await settle({ 'etims.status': 'failed', 'etims.error': `Could not prepare the invoice: ${String(err?.message ?? err).slice(0, 250)}` }, false);
     return;
@@ -354,9 +392,13 @@ registerJob('etims.item', async ({ productId }: { productId: string }) => {
   // ETR (TIMS) devices do not keep an item list.
   const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $ne: 'etr' } });
   try {
+    const itemClsCd = String(p.etims?.itemClsCd ?? '');
+    if (!/^\d{10}$/.test(itemClsCd)) {
+      throw new IntegrationError(`KRA item classification is missing or invalid for ${p.name}. Sync the KRA classification list and choose its 10-digit code before registering this item.`, undefined, undefined, false);
+    }
     for (const cfg of configs) {
       await etimsGateway(cfg).saveItem({
-        itemCd, itemClsCd: p.etims?.itemClsCd || '99000000', itemTyCd: '2', itemNm: p.name.slice(0, 200), orgnNatCd: 'KE', pkgUnitCd: pkg, qtyUnitCd: qtyUnit,
+        itemCd, itemClsCd, itemTyCd: '2', itemNm: p.name.slice(0, 200), orgnNatCd: 'KE', pkgUnitCd: pkg, qtyUnitCd: qtyUnit,
         taxTyCd: taxType(p.taxRateBp ?? 1600, p.etims?.taxTyCd), bcd: p.barcodes?.[0]?.code ?? null, dftPrc: (p.prices?.retail ?? 0) / 100, isrcAplcbYn: 'N', useYn: p.active ? 'Y' : 'N',
         regrId: 'afeypos', regrNm: 'Afey POS', modrId: 'afeypos', modrNm: 'Afey POS',
       });

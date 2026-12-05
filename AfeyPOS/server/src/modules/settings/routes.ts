@@ -14,6 +14,7 @@ import { runAsPlatform } from '../../lib/context.js';
 import { nextNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
 import { etimsGateway } from '../etims/service.js';
+import { assertVscuAddress } from '../../integrations/etims/client.js';
 import { revokeAllSessions } from '../auth/service.js';
 import { passwordSchema } from '../tenants/provisioning.js';
 import { nextEmployeeNo } from '../staff/cards.js';
@@ -27,8 +28,9 @@ import { explainC2BError } from '../../integrations/mpesa/daraja.js';
 import { notify } from '../notifications/service.js';
 import { DEFAULT_TEMPLATES } from '../notifications/templates.js';
 import { receiptContext, renderReceiptHtml, renderReceiptText, sampleSale } from '../hardware/receipt.js';
-import { PaymentIntent, Sale } from '../../models/index.js';
+import { PaymentIntent, Sale, SaleReturn } from '../../models/index.js';
 import { checkUserAccessChange, roleRoutes } from './roles.js';
+import { FISCAL_OPEN } from '../../integrations/fiscal/adapter.js';
 
 const showKeys = ['logo', 'tagline', 'address', 'phone', 'email', 'taxPin', 'cashier', 'till', 'branch', 'customer', 'sku', 'unitPrice', 'itemCount', 'taxSummary', 'savings', 'loyalty', 'barcode', 'qr', 'poweredBy'] as const;
 const receiptSchema = z.object({
@@ -393,6 +395,31 @@ async function scopeToTills(body: { tillIds?: unknown[]; branchIds?: unknown[] }
   body.branchIds = [...new Set(tills.map((t) => String(t.branchId)))].map((id) => new Types.ObjectId(id));
 }
 
+async function assertUniqueEtimsDevice(input: { id?: Types.ObjectId; enabled: boolean; environment: string; settings: Record<string, any> }) {
+  const serial = String(input.settings.dvcSrlNo ?? '').trim().toUpperCase();
+  if (!input.enabled || !serial) return;
+  const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $in: ['oscu', 'vscu'] }, ...(input.id ? { _id: { $ne: input.id } } : {}) }, { provider: 1, environment: 1, settings: 1, name: 1 }).lean();
+  const duplicate = configs.find((cfg) =>
+    String(cfg.environment) === String(input.environment) &&
+    String(cfg.settings?.tin ?? '').toUpperCase() === String(input.settings.tin ?? '').toUpperCase() &&
+    String(cfg.settings?.bhfId ?? '') === String(input.settings.bhfId ?? '') &&
+    String(cfg.settings?.dvcSrlNo ?? '').trim().toUpperCase() === serial,
+  );
+  if (duplicate) {
+    throw new AppError(409, 'ETIMS_DEVICE_ALREADY_CONFIGURED', `${duplicate.name} already uses this KRA device serial, PIN, branch and environment. Share that integration across tills, or disable it before creating a replacement.`);
+  }
+}
+
+async function assertNoOpenEtimsDocuments(configId: Types.ObjectId) {
+  const [sales, returns] = await Promise.all([
+    Sale.countDocuments({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }),
+    SaleReturn.countDocuments({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }),
+  ]);
+  if (sales + returns) {
+    throw new AppError(409, 'ETIMS_DOCUMENTS_PENDING', 'Resolve or reconcile invoices assigned to this eTIMS device before disabling or replacing it.');
+  }
+}
+
 router.get('/settings/integrations', requirePermission('integrations.manage'), async (req, res) => {
   const rows = await IntegrationConfig.find({}).sort({ kind: 1, createdAt: 1 });
   const t = await runAsPlatform(() => Tenant.findById(req.tenant!._id).lean());
@@ -411,9 +438,14 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
   if (body.kind === 'etims') {
     if (!/^[AP]\d{9}[A-Z]$/.test(String(body.settings.tin ?? '').toUpperCase())) throw badRequest('eTIMS: enter the KRA PIN, e.g. P051234567X');
     if (!/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
-    if (body.provider === 'vscu' && !body.settings.baseUrl) throw badRequest('eTIMS: enter the VSCU address on your network');
+    if (body.provider === 'vscu') {
+      if (!body.settings.baseUrl) throw badRequest('eTIMS: enter the VSCU address on your network');
+      try { assertVscuAddress(String(body.settings.baseUrl)); }
+      catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
+    }
     if (body.provider === 'etr') assertEtrSettings(body.settings);
     body.settings.tin = String(body.settings.tin).toUpperCase();
+    if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
   }
   await scopeToTills(body);
   const { secrets, ...rest } = body;
@@ -430,8 +462,27 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   if (!cfg) throw notFound('Integration');
   await scopeToTills(body);
   const { secrets, ...rest } = body;
-  Object.assign(cfg, rest);
+  const wasEnabled = cfg.enabled;
+  const nextSettings = rest.settings ? { ...(cfg.settings ?? {}), ...rest.settings } : undefined;
+  if (cfg.kind === 'etims' && cfg.settings?.initializedAt) {
+    const nextProvider = rest.provider ?? cfg.provider;
+    const nextEnvironment = rest.environment ?? cfg.environment;
+    const identityChanged = nextProvider !== cfg.provider || nextEnvironment !== cfg.environment ||
+      (nextSettings && ['tin', 'bhfId', 'dvcSrlNo', 'baseUrl'].some((key) => String(nextSettings[key] ?? '') !== String(cfg.settings?.[key] ?? '')));
+    if (identityChanged) {
+      throw new AppError(409, 'ETIMS_DEVICE_IDENTITY_LOCKED', 'This initialized eTIMS device has an invoice sequence. Add a separate integration for a different PIN, branch, environment, serial number or VSCU address.');
+    }
+  }
+  Object.assign(cfg, { ...rest, ...(nextSettings ? { settings: nextSettings } : {}) });
   if (isSimulator(cfg) && cfg.environment === 'production') throw badRequest('The simulator cannot be used in production mode');
+  if (cfg.kind === 'etims' && cfg.provider === 'vscu') {
+    try { assertVscuAddress(String(cfg.settings?.baseUrl ?? '')); }
+    catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
+  }
+  if (cfg.kind === 'etims' && cfg.enabled && ['oscu', 'vscu'].includes(cfg.provider)) {
+    await assertUniqueEtimsDevice({ id: cfg._id, enabled: true, environment: cfg.environment, settings: cfg.settings ?? {} });
+  }
+  if (cfg.kind === 'etims' && wasEnabled && rest.enabled === false) await assertNoOpenEtimsDocuments(cfg._id);
   if (secrets) cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
   if (cfg.kind === 'payment') assertGatewayFields(cfg.provider, cfg.settings ?? {}, openSecrets(cfg));
   if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {});
@@ -452,6 +503,7 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
     if (!req.auth!.roles.includes('tenant_owner') && !req.auth!.roles.includes('business_admin')) throw forbidden('Only owners and administrators can remove an integration');
     const r = await IntegrationConfig.findById(id);
     if (!r) throw notFound('Integration');
+    if (r.kind === 'etims') await assertNoOpenEtimsDocuments(r._id);
     // M-Pesa with money still coming in: turn it off instead, so late payments are still recognised.
     if (r.kind === 'mpesa') {
       const waiting = await PaymentIntent.countDocuments({ configId: r._id, status: 'pending' });
@@ -462,6 +514,9 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
     res.json({ data: { id: r._id, removed: true } });
     return;
   }
+  const current = await IntegrationConfig.findById(id);
+  if (!current) throw notFound('Integration');
+  if (current.kind === 'etims' && current.enabled) await assertNoOpenEtimsDocuments(current._id);
   const r = await IntegrationConfig.findOneAndUpdate({ _id: id }, { $set: { enabled: false } }, { new: true });
   if (!r) throw notFound('Integration');
   await audit(req, { action: 'integration.disabled', entity: 'IntegrationConfig', entityId: r._id });

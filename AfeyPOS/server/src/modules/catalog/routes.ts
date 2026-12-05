@@ -75,7 +75,7 @@ const productSchema = z.object({
   variantAttributes: z.record(z.string(), z.string().max(60)).optional(),
   active: z.boolean().default(true),
   etims: z.object({
-    itemClsCd: z.string().trim().regex(/^\d{1,10}$/, 'KRA item classification codes are digits').optional().or(z.literal('')),
+    itemClsCd: z.string().trim().regex(/^\d{10}$/, 'KRA item classification codes must be 10 digits').optional().or(z.literal('')),
     taxTyCd: z.enum(['A', 'B', 'C', 'D', 'E']).optional().or(z.literal('')),
     pkgUnitCd: z.string().trim().max(5).optional(),
     qtyUnitCd: z.string().trim().max(5).optional(),

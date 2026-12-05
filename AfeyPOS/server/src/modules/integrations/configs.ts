@@ -50,6 +50,10 @@ export async function configsForTill(kind: IntegrationKind, branchId?: Types.Obj
 /** API representation: never exposes secrets, only which secret fields are set. */
 export function presentConfig(c: IntegrationConfigDoc) {
   const secretKeys = Object.keys(openSecrets(c));
+  const settings: Record<string, any> = { ...(c.settings ?? {}) };
+  delete settings.kraItemClasses;
+  delete settings.kraItemClassesLastReqDt;
+  delete settings.kraItemClassesUpdatedAt;
   return {
     id: c._id,
     kind: c.kind,
@@ -60,7 +64,7 @@ export function presentConfig(c: IntegrationConfigDoc) {
     environment: c.environment,
     branchIds: c.branchIds,
     tillIds: c.tillIds ?? [],
-    settings: c.settings,
+    settings,
     secretsSet: secretKeys,
     lastTest: c.lastTest,
     ...(c.kind === 'mpesa' ? { c2bRegistration: c.c2bRegistration?.at ? c.c2bRegistration : null } : {}),
