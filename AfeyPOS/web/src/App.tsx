@@ -1,48 +1,88 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import type { ModuleKey, Permission } from '@afeypos/shared';
 import { useAuth } from './lib/auth';
 import { AppShell } from './layouts/AppShell';
 import { Loading, EmptyState } from './components/ui';
-import { ForgotPasswordPage, LoginPage, SetupPage, ResetPasswordPage, VerifyEmailPage } from './pages/Auth';
-import { DashboardPage } from './pages/Dashboard';
-import { CommunicationsPage } from './pages/Communications';
-import { POSPage } from './pages/POS';
-import { SaleDetailPage, SalesPage, ShiftsPage } from './pages/sales/Sales';
-import { ReturnsPage } from './pages/sales/Returns';
-import { AttendancePage, EmployeeDetailPage, EmployeesPage, LeavePage, PayrollPage, PayrollRunPage } from './pages/hr/HR';
-import { PayoutsPage } from './pages/Payouts';
-import { SupportPage } from './pages/Support';
-import { AccountingPage, LedgerPage } from './pages/accounting/Accounting';
-import { CrmPage } from './pages/crm/CRM';
-import { OnlineOrdersPage, StoreSettingsPage } from './pages/OnlineOrders';
-import { StoreStudioPage } from './pages/StoreStudio';
-import { RolesPage } from './pages/settings/Roles';
-import { PurchasingPage } from './pages/sales/Purchasing';
-import { DocumentsPage } from './pages/sales/Documents';
-import { ProductEditPage, ProductsPage } from './pages/inventory/Products';
-import { ProductWizardPage } from './pages/inventory/ProductWizard';
-import { AdjustmentsPage, LabelsPage, MovementsPage, StockLevelsPage, StocktakesPage, TransfersPage } from './pages/inventory/Inventory';
-import { PartiesPage, PartyDetailPage } from './pages/parties/Parties';
-import { AuditPage, ExpensesPage, MpesaPage, OnlinePaymentsPage, PromotionsPage, ReportsPage, RepairsPage } from './pages/Finance';
-import { AccountPage, BusinessSettingsPage, HardwarePage, IntegrationsPage, LocationsPage, UsersPage } from './pages/settings/Settings';
-import { SyncPage } from './pages/settings/Sync';
-import { ReceiptSettingsPage } from './pages/settings/Receipts';
-import { CheckoutRulesPage } from './pages/settings/CheckoutRules';
-import { CardTerminalsPage } from './pages/settings/CardTerminals';
-import { ScalesPage } from './pages/settings/Scales';
-import { AssistantPage } from './pages/Assistant';
-import { HardwareCentrePage } from './pages/settings/HardwareCentre';
-import { FiscalDevicesPage } from './pages/settings/FiscalDevices';
-import { TillButtonsPage } from './pages/settings/TillButtons';
-import { CustomerDisplayPage } from './pages/CustomerDisplay';
-import { CashPaymentsPage, MpesaLogsPage, MpesaReceivedPage } from './pages/PaymentLedgers';
-import { LoyaltyPage, VouchersPage } from './pages/Loyalty';
-import { BarcodeVerifyPage, BrandsPage, CategoriesPage, StockAlertsPage, UnitsPage } from './pages/inventory/Catalog';
-import { ImportProductsPage } from './pages/inventory/ImportProducts';
-import { StockAnalysisPage } from './pages/reports/StockAnalysis';
-import { ReceiveStockPage } from './pages/inventory/ReceiveStock';
-import { EtimsPage } from './pages/Etims';
+
+const lazyNamed = (load: () => Promise<any>, name: string) => lazy(async () => ({ default: (await load())[name] as ComponentType<any> }));
+const ForgotPasswordPage = lazyNamed(() => import('./pages/Auth'), 'ForgotPasswordPage');
+const LoginPage = lazyNamed(() => import('./pages/Auth'), 'LoginPage');
+const SetupPage = lazyNamed(() => import('./pages/Auth'), 'SetupPage');
+const ResetPasswordPage = lazyNamed(() => import('./pages/Auth'), 'ResetPasswordPage');
+const VerifyEmailPage = lazyNamed(() => import('./pages/Auth'), 'VerifyEmailPage');
+const DashboardPage = lazyNamed(() => import('./pages/Dashboard'), 'DashboardPage');
+const CommunicationsPage = lazyNamed(() => import('./pages/Communications'), 'CommunicationsPage');
+const POSPage = lazyNamed(() => import('./pages/POS'), 'POSPage');
+const SaleDetailPage = lazyNamed(() => import('./pages/sales/Sales'), 'SaleDetailPage');
+const SalesPage = lazyNamed(() => import('./pages/sales/Sales'), 'SalesPage');
+const ShiftsPage = lazyNamed(() => import('./pages/sales/Sales'), 'ShiftsPage');
+const ReturnsPage = lazyNamed(() => import('./pages/sales/Returns'), 'ReturnsPage');
+const AttendancePage = lazyNamed(() => import('./pages/hr/HR'), 'AttendancePage');
+const EmployeeDetailPage = lazyNamed(() => import('./pages/hr/HR'), 'EmployeeDetailPage');
+const EmployeesPage = lazyNamed(() => import('./pages/hr/HR'), 'EmployeesPage');
+const LeavePage = lazyNamed(() => import('./pages/hr/HR'), 'LeavePage');
+const PayrollPage = lazyNamed(() => import('./pages/hr/HR'), 'PayrollPage');
+const PayrollRunPage = lazyNamed(() => import('./pages/hr/HR'), 'PayrollRunPage');
+const PayoutsPage = lazyNamed(() => import('./pages/Payouts'), 'PayoutsPage');
+const SupportPage = lazyNamed(() => import('./pages/Support'), 'SupportPage');
+const AccountingPage = lazyNamed(() => import('./pages/accounting/Accounting'), 'AccountingPage');
+const LedgerPage = lazyNamed(() => import('./pages/accounting/Accounting'), 'LedgerPage');
+const CrmPage = lazyNamed(() => import('./pages/crm/CRM'), 'CrmPage');
+const OnlineOrdersPage = lazyNamed(() => import('./pages/OnlineOrders'), 'OnlineOrdersPage');
+const StoreSettingsPage = lazyNamed(() => import('./pages/OnlineOrders'), 'StoreSettingsPage');
+const StoreStudioPage = lazyNamed(() => import('./pages/StoreStudio'), 'StoreStudioPage');
+const RolesPage = lazyNamed(() => import('./pages/settings/Roles'), 'RolesPage');
+const PurchasingPage = lazyNamed(() => import('./pages/sales/Purchasing'), 'PurchasingPage');
+const DocumentsPage = lazyNamed(() => import('./pages/sales/Documents'), 'DocumentsPage');
+const ProductEditPage = lazyNamed(() => import('./pages/inventory/Products'), 'ProductEditPage');
+const ProductsPage = lazyNamed(() => import('./pages/inventory/Products'), 'ProductsPage');
+const ProductWizardPage = lazyNamed(() => import('./pages/inventory/ProductWizard'), 'ProductWizardPage');
+const AdjustmentsPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'AdjustmentsPage');
+const LabelsPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'LabelsPage');
+const MovementsPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'MovementsPage');
+const StockLevelsPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'StockLevelsPage');
+const StocktakesPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'StocktakesPage');
+const TransfersPage = lazyNamed(() => import('./pages/inventory/Inventory'), 'TransfersPage');
+const PartiesPage = lazyNamed(() => import('./pages/parties/Parties'), 'PartiesPage');
+const PartyDetailPage = lazyNamed(() => import('./pages/parties/Parties'), 'PartyDetailPage');
+const AuditPage = lazyNamed(() => import('./pages/Finance'), 'AuditPage');
+const ExpensesPage = lazyNamed(() => import('./pages/Finance'), 'ExpensesPage');
+const MpesaPage = lazyNamed(() => import('./pages/Finance'), 'MpesaPage');
+const OnlinePaymentsPage = lazyNamed(() => import('./pages/Finance'), 'OnlinePaymentsPage');
+const PromotionsPage = lazyNamed(() => import('./pages/Finance'), 'PromotionsPage');
+const ReportsPage = lazyNamed(() => import('./pages/Finance'), 'ReportsPage');
+const RepairsPage = lazyNamed(() => import('./pages/Finance'), 'RepairsPage');
+const AccountPage = lazyNamed(() => import('./pages/settings/Settings'), 'AccountPage');
+const BusinessSettingsPage = lazyNamed(() => import('./pages/settings/Settings'), 'BusinessSettingsPage');
+const HardwarePage = lazyNamed(() => import('./pages/settings/Settings'), 'HardwarePage');
+const IntegrationsPage = lazyNamed(() => import('./pages/settings/Settings'), 'IntegrationsPage');
+const LocationsPage = lazyNamed(() => import('./pages/settings/Settings'), 'LocationsPage');
+const UsersPage = lazyNamed(() => import('./pages/settings/Settings'), 'UsersPage');
+const SyncPage = lazyNamed(() => import('./pages/settings/Sync'), 'SyncPage');
+const ReceiptSettingsPage = lazyNamed(() => import('./pages/settings/Receipts'), 'ReceiptSettingsPage');
+const CheckoutRulesPage = lazyNamed(() => import('./pages/settings/CheckoutRules'), 'CheckoutRulesPage');
+const CardTerminalsPage = lazyNamed(() => import('./pages/settings/CardTerminals'), 'CardTerminalsPage');
+const ScalesPage = lazyNamed(() => import('./pages/settings/Scales'), 'ScalesPage');
+const AssistantPage = lazyNamed(() => import('./pages/Assistant'), 'AssistantPage');
+const HardwareCentrePage = lazyNamed(() => import('./pages/settings/HardwareCentre'), 'HardwareCentrePage');
+const FiscalDevicesPage = lazyNamed(() => import('./pages/settings/FiscalDevices'), 'FiscalDevicesPage');
+const TillButtonsPage = lazyNamed(() => import('./pages/settings/TillButtons'), 'TillButtonsPage');
+const CustomerDisplayPage = lazyNamed(() => import('./pages/CustomerDisplay'), 'CustomerDisplayPage');
+const CashPaymentsPage = lazyNamed(() => import('./pages/PaymentLedgers'), 'CashPaymentsPage');
+const MpesaLogsPage = lazyNamed(() => import('./pages/PaymentLedgers'), 'MpesaLogsPage');
+const MpesaReceivedPage = lazyNamed(() => import('./pages/PaymentLedgers'), 'MpesaReceivedPage');
+const LoyaltyPage = lazyNamed(() => import('./pages/Loyalty'), 'LoyaltyPage');
+const VouchersPage = lazyNamed(() => import('./pages/Loyalty'), 'VouchersPage');
+const BarcodeVerifyPage = lazyNamed(() => import('./pages/inventory/Catalog'), 'BarcodeVerifyPage');
+const BrandsPage = lazyNamed(() => import('./pages/inventory/Catalog'), 'BrandsPage');
+const CategoriesPage = lazyNamed(() => import('./pages/inventory/Catalog'), 'CategoriesPage');
+const StockAlertsPage = lazyNamed(() => import('./pages/inventory/Catalog'), 'StockAlertsPage');
+const UnitsPage = lazyNamed(() => import('./pages/inventory/Catalog'), 'UnitsPage');
+const ImportProductsPage = lazyNamed(() => import('./pages/inventory/ImportProducts'), 'ImportProductsPage');
+const StockAnalysisPage = lazyNamed(() => import('./pages/reports/StockAnalysis'), 'StockAnalysisPage');
+const ReceiveStockPage = lazyNamed(() => import('./pages/inventory/ReceiveStock'), 'ReceiveStockPage');
+const EtimsPage = lazyNamed(() => import('./pages/Etims'), 'EtimsPage');
 
 function Protected({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
@@ -61,6 +101,7 @@ function Gate({ perm, module, children }: { perm?: Permission; module?: ModuleKe
 
 export function App() {
   return (
+    <Suspense fallback={<Loading />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/customer-display" element={<CustomerDisplayPage />} />
@@ -152,5 +193,6 @@ export function App() {
         <Route path="*" element={<EmptyState title="Page not found" />} />
       </Route>
     </Routes>
+    </Suspense>
   );
 }
