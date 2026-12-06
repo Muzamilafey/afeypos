@@ -50,7 +50,15 @@ const readWire = <T>(body: unknown): T => EJSON.deserialize((body ?? {}) as any,
 const send = (res: express.Response, body: unknown) => res.type('application/json').send(toWire(body));
 
 export const hqSyncRoutes = Router();
-hqSyncRoutes.use(syncAuth);
+// This router is mounted at /sync before user authentication so branch-to-HQ
+// protocol requests can use their Sync token. Only guard the protocol paths;
+// other /sync routes (such as the cashier's status indicator) must continue to
+// the authenticated sync settings router instead of failing with NOT_HQ.
+hqSyncRoutes.use((req, res, next) => {
+  const protocolRoutes = new Set(['GET /hello', 'POST /push', 'GET /pull', 'POST /mpesa-claim']);
+  if (!protocolRoutes.has(`${req.method} ${req.path}`)) return next();
+  return syncAuth(req, res, next);
+});
 
 /** First contact and every run: the business record, this branch, and the encryption key fingerprint. */
 hqSyncRoutes.get('/hello', async (req, res) => {

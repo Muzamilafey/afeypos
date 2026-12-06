@@ -36,7 +36,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) caches.open(SHELL).then((c) => c.put('/', res.clone()));
+          // Clone before returning the response: the browser can start consuming
+          // it before the asynchronous cache open completes.
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL).then((c) => c.put('/', copy)).catch(() => undefined);
+          }
           return res;
         })
         .catch(() => caches.match('/').then((r) => r || new Response('<h1>Afey POS is offline</h1><p>Check the network connection to the server, then reload.</p>', { headers: { 'Content-Type': 'text/html' } }))),

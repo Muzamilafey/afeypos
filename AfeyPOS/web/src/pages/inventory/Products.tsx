@@ -7,7 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
 import { date, money, qty } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, MoneyInput, PageHeader, Select, useToast } from '../../components/ui';
+import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, MoneyInput, PageHeader, Select, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
 
@@ -32,6 +32,8 @@ export function ProductsPage() {
   const list = useList(['products'], '/products', { page, q: q || undefined, limit: 25, lowStock: filter === 'lowStock' ? 'true' : undefined });
   const stats = useQuery({ queryKey: ['catalog-stats'], queryFn: () => api<{ data: Record<string, number> }>('/catalog/stats').then((r) => r.data) });
   const [selected, setSelected] = useState<string[]>([]);
+  const [selectingAll, setSelectingAll] = useState(false);
+  const toast = useToast();
   const toggle = (id: string, on: boolean) => setSelected((x) => (on ? [...new Set([...x, id])] : x.filter((y) => y !== id)));
   const rows = (list.data?.data ?? []) as any[];
   const shown = rows.filter((r) => !filter || filter === 'lowStock'
@@ -39,6 +41,30 @@ export function ProductsPage() {
     || (filter === 'noPrice' && !r.prices?.retail)
     || (filter === 'weighedNoPlu' && r.soldByWeight && !r.plu)
     || (filter === 'belowCost' && r.costCents > 0 && r.prices?.retail > 0 && r.costCents > r.prices.retail));
+  const selectAllMatching = async () => {
+    setSelectingAll(true);
+    try {
+      const fetchPage = (page: number) => api<{ data: any[]; total: number }>('/products', { query: { page, limit: 200, q: q || undefined, lowStock: filter === 'lowStock' ? 'true' : undefined } });
+      const first = await fetchPage(1);
+      const pageCount = Math.ceil(first.total / 200);
+      const pages: number[] = [];
+      for (let page = 2; page <= pageCount; page += 1) pages.push(page);
+      const rest: any[][] = [];
+      for (let i = 0; i < pages.length; i += 8) {
+        const batch = await Promise.all(pages.slice(i, i + 8).map(fetchPage));
+        rest.push(...batch.map((r) => r.data));
+      }
+      const matches = [...first.data, ...rest.flat()].filter((r) => !filter || filter === 'lowStock'
+        || (filter === 'noBarcode' && r.type === 'stock' && !r.barcodes?.length)
+        || (filter === 'noPrice' && !r.prices?.retail)
+        || (filter === 'weighedNoPlu' && r.soldByWeight && !r.plu)
+        || (filter === 'belowCost' && r.costCents > 0 && r.prices?.retail > 0 && r.costCents > r.prices.retail));
+      const ids = matches.map((r) => r._id as string);
+      setSelected((current) => [...new Set([...current, ...ids])]);
+      toast.success(`Selected ${ids.length} matching products`);
+    } catch (e) { toast.error(e); }
+    finally { setSelectingAll(false); }
+  };
   const tiles: [string, string, string?][] = [['active', 'Active products'], ['noBarcode', 'No barcode', 'amber'], ['noPrice', 'No price', 'red'], ['belowCost', 'Price below cost', 'red'], ['weighedNoPlu', 'Weighed, no PLU', 'amber'], ['lowStock', 'Low stock', 'amber']];
   return (
     <div>
@@ -62,7 +88,7 @@ export function ProductsPage() {
       </div>
       {can('products.manage') && selected.length > 0 && <BulkBar ids={selected} onDone={() => { setSelected([]); list.refetch(); stats.refetch(); }} />}
       <div className="card">
-        <div className="border-b border-ink-100 p-3 dark:border-ink-800"><Input className="max-w-sm" placeholder="Search name, SKU, barcode or department" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />{can('products.manage') && shown.length > 0 && <Button size="sm" variant="ghost" className="ml-2" onClick={() => { const all = shown.every((r) => selected.includes(r._id)); shown.forEach((r) => toggle(r._id, !all)); }}>{shown.every((r) => selected.includes(r._id)) ? 'Clear selection' : 'Select this page'}</Button>}{filter && filter !== 'lowStock' && <span className="ml-3 text-xs text-ink-500">Filter applies to this page of results</span>}</div>
+        <div className="border-b border-ink-100 p-3 dark:border-ink-800"><Input className="max-w-sm" placeholder="Search name, SKU, barcode or department" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />{can('products.manage') && shown.length > 0 && <><Button size="sm" variant="ghost" className="ml-2" onClick={() => { const all = shown.every((r) => selected.includes(r._id)); shown.forEach((r) => toggle(r._id, !all)); }}>{shown.every((r) => selected.includes(r._id)) ? 'Clear page' : 'Select this page'}</Button><Button size="sm" variant="ghost" disabled={selectingAll} className="ml-1" onClick={selectAllMatching}>{selectingAll ? 'Selecting…' : 'Select all matching'}</Button></>}{filter && filter !== 'lowStock' && <span className="ml-3 text-xs text-ink-500">Filter applies to this page of results</span>}</div>
         <DataTable rows={shown} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/products/${r._id}`)} empty="No products yet"
           columns={[
             ...(can('products.manage') ? [{ key: 'sel', header: '', render: (r: any) => <input type="checkbox" aria-label={`Select ${r.sku}`} checked={selected.includes(r._id)} onClick={(e) => e.stopPropagation()} onChange={(e) => toggle(r._id, e.target.checked)} /> }] : []),
@@ -81,16 +107,21 @@ export function ProductsPage() {
 /** Bulk actions on the selected products. Price changes show a preview before anything is saved. */
 function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const { can } = useAuth();
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const [pct, setPct] = useState('');
   const [preview, setPreview] = useState<any[] | null>(null);
   const run = async (body: Record<string, unknown>, label?: string) => {
     try {
-      const r = await api<{ data: any[] }>('/catalog/bulk', { body: { productIds: ids, ...body } });
-      if (body.action === 'update-prices' && body.dryRun !== false) { setPreview(r.data); return; }
-      const done = r.data.filter((x) => !String(x.result).startsWith('skipped')).length;
-      toast.success(`${label ?? 'Done'}: ${done} of ${r.data.length}`);
+      const results: any[] = [];
+      for (let i = 0; i < ids.length; i += 500) {
+        const r = await api<{ data: any[] }>('/catalog/bulk', { body: { productIds: ids.slice(i, i + 500), ...body } });
+        results.push(...r.data);
+      }
+      if (body.action === 'update-prices' && body.dryRun !== false) { setPreview(results); return; }
+      const done = results.filter((x) => !String(x.result).startsWith('skipped')).length;
+      toast.success(`${label ?? 'Done'}: ${done} of ${results.length}`);
       setPreview(null);
       onDone();
     } catch (e) { toast.error(e); }
@@ -103,7 +134,9 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'generate-barcodes' }, 'In-store barcodes added')}>Generate barcodes</Button>
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'assign-plus' }, 'PLUs assigned')}>Assign PLUs</Button>
         <Select className="w-44" aria-label="Move to category" value="" onChange={(e) => e.target.value && run({ action: 'set-category', categoryId: e.target.value === '-' ? null : e.target.value }, 'Category set')} placeholder="Move to category…" options={[{ value: '-', label: 'No category' }, ...(cats.data ?? []).map((c) => ({ value: c._id, label: c.name }))]} />
-        <Button size="sm" variant="secondary" onClick={() => run({ action: 'archive' }, 'Archived')}>Archive</Button>
+        <Button size="sm" variant="danger" onClick={async () => {
+          if (await confirm({ title: `Delete ${ids.length} products?`, message: 'They will be removed from the active product list. Sales and stock history are preserved.', confirmLabel: 'Delete products', danger: true })) await run({ action: 'archive' }, 'Products deleted (archived)');
+        }}>Delete products</Button>
         <Button size="sm" variant="secondary" onClick={() => download('/products-export.csv', 'products.csv')}>Export</Button>
         {can('prices.manage') && <>
           <Input className="w-24" aria-label="Price change %" placeholder="+/- %" value={pct} onChange={(e) => setPct(e.target.value)} />

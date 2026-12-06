@@ -1293,6 +1293,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   const [phone, setPhone] = useState('');
   // KRA: which ETR device signs this sale, when the till may use more than one.
   const etrDevices = useQuery({ queryKey: ['etr-devices', till._id], queryFn: () => api<{ data: EtimsSigningDevice[] }>('/etims/devices', { query: { tillId: till._id } }).then((r) => r.data), enabled: has('etims'), staleTime: 60_000 });
+  const [etrId, setEtrId] = useState('');
   const initializedEtimsDevices = (etrDevices.data ?? []).filter((d) => d.initialised);
   const etimsDeviceBlocked = has('etims') && (
     etrDevices.isLoading || etrDevices.isError ||
@@ -1301,7 +1302,6 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   const selectedEtimsDevice = initializedEtimsDevices.find((d) => d.id === etrId)
     ?? initializedEtimsDevices.find((d) => d.isDefault)
     ?? initializedEtimsDevices[0];
-  const [etrId, setEtrId] = useState('');
 
   const complete = async (overrideToken?: string, cashTendered?: number) => {
     if (etimsDeviceBlocked) {
