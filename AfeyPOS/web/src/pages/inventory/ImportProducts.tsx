@@ -3,9 +3,10 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { useLocations } from '../../lib/hooks';
 import { money } from '../../lib/format';
 import { buildTemplate, COLUMNS, photoToBase64, readProductFile, type ImportRow } from '../../lib/productSheet';
-import { Badge, Button, cx, ErrorBox, PageHeader, Spinner, Stat, Tabs, useToast } from '../../components/ui';
+import { Badge, Button, cx, ErrorBox, Field, PageHeader, Select, Spinner, Stat, Tabs, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 
 interface Checked { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }
@@ -14,7 +15,7 @@ interface Line extends ImportRow { id: number; result?: Checked; photoUrl?: stri
 const PAGE = 50;
 const EDITABLE: { key: string; label: string; width: string; money?: boolean }[] = [
   { key: 'name', label: 'Product name', width: 'min-w-[220px]' }, { key: 'sku', label: 'SKU', width: 'w-28' }, { key: 'barcode', label: 'Barcode', width: 'w-36' },
-  { key: 'category', label: 'Category', width: 'w-32' }, { key: 'baseUnit', label: 'Unit', width: 'w-16' },
+  { key: 'category', label: 'Category', width: 'w-32' }, { key: 'baseUnit', label: 'Unit', width: 'w-16' }, { key: 'allowFractional', label: 'Allow fractional', width: 'w-28' }, { key: 'openingStock', label: 'Opening stock', width: 'w-24' },
 ];
 
 /**
@@ -23,6 +24,7 @@ const EDITABLE: { key: string; label: string; width: string; money?: boolean }[]
  */
 export function ImportProductsPage() {
   const { me, can } = useAuth();
+  const locations = useLocations();
   const toast = useToast();
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -36,6 +38,7 @@ export function ImportProductsPage() {
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [done, setDone] = useState<{ created: number; updated: number; photos: number } | null>(null);
+  const [openingWarehouseId, setOpeningWarehouseId] = useState('');
   const photoInput = useRef<HTMLInputElement>(null);
   const photoFor = useRef<number | null>(null);
 
@@ -140,7 +143,7 @@ export function ImportProductsPage() {
         image.set(l.id, r.data.url);
       }
       setBusy('import');
-      const r = await api<{ data: { committed: boolean; results: Checked[] } }>('/products-import', { body: { rows: lines.map((l) => ({ ...l.values, ...(image.has(l.id) ? { image: image.get(l.id)! } : {}), _row: String(l.id) })), commit: true } });
+      const r = await api<{ data: { committed: boolean; results: Checked[] } }>('/products-import', { body: { rows: lines.map((l) => ({ ...l.values, ...(image.has(l.id) ? { image: image.get(l.id)! } : {}), _row: String(l.id) })), ...(needsOpeningWarehouse ? { openingWarehouseId: selectedOpeningWarehouseId } : {}), commit: true } });
       if (!r.data.committed) {
         const byRow = new Map(r.data.results.map((x) => [x.row, x]));
         setLines((ls) => ls.map((l) => ({ ...l, result: byRow.get(l.id) })));
@@ -163,10 +166,13 @@ export function ImportProductsPage() {
     error: lines.filter((l) => l.result?.action === 'error').length,
     photo: lines.filter((l) => l.photo).length,
   }), [lines]);
+  const allowedWarehouses = (locations.data?.warehouses ?? []).filter((w) => !me?.user.branchIds?.length || me.user.branchIds.includes(w.branchId));
+  const selectedOpeningWarehouseId = openingWarehouseId || allowedWarehouses.find((w) => w.isDefault)?._id || allowedWarehouses[0]?._id || '';
+  const needsOpeningWarehouse = lines.some((l) => Number(l.values.openingStock ?? 0) > 0 && l.result?.action !== 'update');
   const shown = lines.filter((l) => filter === 'all' || (filter === 'photo' ? !l.photo : l.result?.action === filter));
   const pages = Math.max(1, Math.ceil(shown.length / PAGE));
   const pageRows = shown.slice((page - 1) * PAGE, page * PAGE);
-  const ready = !stale && counts.error === 0 && lines.length > 0;
+  const ready = !stale && counts.error === 0 && lines.length > 0 && (!needsOpeningWarehouse || Boolean(selectedOpeningWarehouseId));
   const priceCols = COLUMNS(showCost).filter((c) => c.money);
 
   return (
@@ -188,7 +194,7 @@ export function ImportProductsPage() {
             <h2 className="text-base font-bold">1. Download the Excel template</h2>
             <p className="mt-1 text-sm text-ink-500">Formatted and ready to fill: required columns marked, dropdowns for your units, categories and brands, help on every heading, and a photo cell on each row.</p>
             <ul className="mt-3 space-y-1 text-sm text-ink-600 dark:text-ink-300">
-              {['Product name, SKU and selling price are required', 'Existing SKUs are updated, new ones are added', 'Put a photo in each row, or upload photos named by SKU'].map((t) => <li key={t} className="flex gap-2"><Icon name="check" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />{t}</li>)}
+              {['Product name, SKU and selling price are required', 'Opening stock is added once for new products at the selected warehouse', 'Existing product stock is never overwritten', 'Put a photo in each row, or upload photos named by SKU'].map((t) => <li key={t} className="flex gap-2"><Icon name="check" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />{t}</li>)}
             </ul>
             <Button className="mt-4" onClick={template} loading={busy === 'template'}><Icon name="download" className="h-4 w-4" />Download template (.xlsx)</Button>
           </section>
@@ -227,6 +233,11 @@ export function ImportProductsPage() {
               </div>
             </div>
             {stale && !busy && <div className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-100">You changed some products: press <b>Check again</b> before importing.</div>}
+            {needsOpeningWarehouse && <div className="border-b border-ink-100 p-3 dark:border-ink-800">
+              <Field label="Warehouse for opening stock" hint="Quantities are in each product’s base unit. New stock is recorded through the inventory ledger.">
+                <Select value={selectedOpeningWarehouseId} onChange={(e) => setOpeningWarehouseId(e.target.value)} options={[{ value: '', label: allowedWarehouses.length ? 'Choose a warehouse' : 'No warehouse available' }, ...allowedWarehouses.map((w) => ({ value: w._id, label: `${w.name}${w.isDefault ? ' (default)' : ''}` }))]} />
+              </Field>
+            </div>}
             <div className="overflow-x-auto">
               <table className="min-w-full text-sm" data-testid="import-review">
                 <thead className="bg-ink-50 dark:bg-ink-900/60"><tr>
@@ -248,7 +259,7 @@ export function ImportProductsPage() {
                           </button>
                         </td>
                         {EDITABLE.map((c) => (
-                          <td key={c.key} className="td"><input aria-label={`${c.label} row ${l.id}`} className={cx('input py-1', c.width)} value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} /></td>
+                          <td key={c.key} className="td"><input aria-label={`${c.label} row ${l.id}`} inputMode={c.key === 'openingStock' ? 'decimal' : undefined} className={cx('input py-1', c.width)} value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} /></td>
                         ))}
                         {priceCols.map((c) => (
                           <td key={c.key} className="td num"><input aria-label={`${c.header} row ${l.id}`} inputMode="decimal" className="input w-24 py-1 text-right" value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} />
@@ -277,7 +288,7 @@ export function ImportProductsPage() {
           </div>
           <ErrorBox error={error} />
           <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 rounded-xl border border-ink-200 bg-white/95 p-3 shadow-lg backdrop-blur dark:border-ink-700 dark:bg-ink-900/95">
-            <span className="mr-auto text-sm text-ink-600 dark:text-ink-300">{ready ? `Ready: ${counts.create} new and ${counts.update} updated products${counts.photo ? `, ${counts.photo} photos` : ''}.` : counts.error ? `${counts.error} ${counts.error === 1 ? 'product needs' : 'products need'} fixing (or leave them out) before importing.` : 'Check the products again before importing.'}</span>
+            <span className="mr-auto text-sm text-ink-600 dark:text-ink-300">{ready ? `Ready: ${counts.create} new and ${counts.update} updated products${needsOpeningWarehouse ? `; opening stock goes to ${allowedWarehouses.find((w) => w._id === selectedOpeningWarehouseId)?.name ?? 'the selected warehouse'}` : ''}${counts.photo ? `, ${counts.photo} photos` : ''}.` : needsOpeningWarehouse && !selectedOpeningWarehouseId ? 'Choose a warehouse for the opening stock before importing.' : counts.error ? `${counts.error} ${counts.error === 1 ? 'product needs' : 'products need'} fixing (or leave them out) before importing.` : 'Check the products again before importing.'}</span>
             <Button size="md" onClick={commit} disabled={!ready || Boolean(busy)} loading={Boolean(busy && busy !== 'check')}>{busy && busy.startsWith('photo') ? `Uploading ${busy}…` : `Import ${lines.length} products`}</Button>
           </div>
         </div>

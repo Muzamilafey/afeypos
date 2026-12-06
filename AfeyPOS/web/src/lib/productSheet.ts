@@ -17,6 +17,8 @@ export const COLUMNS = (showCost: boolean): SheetColumn[] => [
   { key: 'brand', header: 'Brand', width: 16, note: 'Optional. Pick from the list or type a new one.' },
   { key: 'baseUnit', header: 'Unit', width: 9, note: 'How it is sold and counted: pc, kg, l, pkt…' },
   { key: 'type', header: 'Type', width: 12, note: 'Stock item (counted), Service or Non-stock. Leave blank for Stock item.' },
+  { key: 'allowFractional', header: 'Allow fractional', width: 15, note: 'Yes for products sold by weight, volume or length. Leave blank or choose No for whole-unit quantities.' },
+  { key: 'openingStock', header: 'Opening stock', width: 14, note: 'Optional starting balance in base units. Added at the selected warehouse for new products only; existing stock is never overwritten. Fractional balances need Allow fractional = Yes.' },
   ...(showCost ? [{ key: 'cost', header: 'Cost price', width: 13, money: true, note: 'What one unit costs you to buy (without VAT you can claim back).' }] : []),
   { key: 'retail', header: 'Selling price', width: 13, required: true, money: true, note: 'Price per unit at the till, including VAT.' },
   { key: 'taxRatePercent', header: 'VAT %', width: 8, note: '16, 8 or 0. Leave blank to use the business default.' },
@@ -36,7 +38,7 @@ function keyFor(header: string, cols: SheetColumn[]): string | undefined {
   const h = header.replace(/\*/g, '').trim().toLowerCase();
   const direct = cols.find((c) => c.header.toLowerCase() === h || c.key.toLowerCase() === h);
   if (direct) return direct.key;
-  const alias: Record<string, string> = { name: 'name', 'item name': 'name', 'product': 'name', code: 'sku', 'item code': 'sku', price: 'retail', 'retail price': 'retail', 'selling price': 'retail', cost: 'cost', 'buying price': 'cost', unit: 'baseUnit', 'base unit': 'baseUnit', vat: 'taxRatePercent', 'tax %': 'taxRatePercent', picture: 'image', image: 'image', photo: 'image', wholesale: 'wholesale', contractor: 'contractor' };
+  const alias: Record<string, string> = { name: 'name', 'item name': 'name', 'product': 'name', code: 'sku', 'item code': 'sku', price: 'retail', 'retail price': 'retail', 'selling price': 'retail', cost: 'cost', 'buying price': 'cost', unit: 'baseUnit', 'base unit': 'baseUnit', vat: 'taxRatePercent', 'tax %': 'taxRatePercent', picture: 'image', image: 'image', photo: 'image', wholesale: 'wholesale', contractor: 'contractor', stock: 'openingStock', 'item balance': 'openingStock', 'opening balance': 'openingStock', 'initial stock': 'openingStock', 'opening quantity': 'openingStock' };
   return alias[h];
 }
 
@@ -83,7 +85,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   const lists = wb.addWorksheet('Lists', { state: 'veryHidden' });
   const listCols: Record<string, string[]> = {
     baseUnit: opts.units.length ? opts.units : ['pc', 'kg', 'g', 'l', 'ml', 'pkt', 'ctn'],
-    category: opts.categories, brand: opts.brands, type: ['Stock item', 'Service', 'Non-stock'], active: ['Yes', 'No'], taxRatePercent: ['16', '8', '0'],
+    category: opts.categories, brand: opts.brands, type: ['Stock item', 'Service', 'Non-stock'], allowFractional: ['Yes', 'No'], active: ['Yes', 'No'], taxRatePercent: ['16', '8', '0'],
   };
   const listRef: Record<string, string> = {};
   Object.entries(listCols).forEach(([key, values], i) => {
@@ -102,11 +104,12 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
       cell.alignment = { vertical: 'middle', horizontal: c.money ? 'right' : c.key === 'image' ? 'center' : 'left', wrapText: c.key === 'name' || c.key === 'description' };
       if ((r - FIRST_ROW) % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7F9FB' } };
       if (c.money) cell.numFmt = '#,##0.00';
+      if (c.key === 'openingStock') cell.numFmt = '0.###';
       if (c.key === 'sku' || c.key === 'barcode') cell.numFmt = '@';
       const list = listRef[c.key];
-      const strict = c.key === 'type' || c.key === 'active' || c.key === 'baseUnit';
+      const strict = c.key === 'type' || c.key === 'active' || c.key === 'baseUnit' || c.key === 'allowFractional';
       if (list) cell.dataValidation = { type: 'list', allowBlank: true, formulae: [list], showErrorMessage: strict, errorStyle: strict ? 'stop' : 'information', error: strict ? 'Pick a value from the list.' : undefined };
-      else if (c.money || c.key === 'reorderLevel') cell.dataValidation = { type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, error: 'Enter a number (0 or more).' };
+      else if (c.money || c.key === 'reorderLevel' || c.key === 'openingStock') cell.dataValidation = { type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, error: 'Enter a number (0 or more).' };
     });
   }
 
@@ -120,7 +123,8 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   help.getRow(1).height = 28;
   const steps = [
     ['1. One row per product', 'Fill the "Products" sheet from row 4 down. Green headings (*) are required: product name, SKU and selling price.'],
-    ['2. Use the lists', 'Unit, type, VAT, category and brand have dropdowns. A category or brand not in the list is created when you import.'],
+    ['2. Use the lists', 'Unit, type, fractional quantity, VAT, category and brand have dropdowns. A category or brand not in the list is created when you import.'],
+    ['3. Opening stock', 'Optional. Enter a starting balance in the product base unit. Choose its warehouse during review. It is added only when the SKU is new; importing an existing SKU never changes its stock.'],
     ['3. Photos (optional)', 'Click the Photo cell of a row, then Insert › Pictures › Place over Cells. Keep the picture inside that row. Or skip this and upload photos on the import page, named by SKU or barcode (e.g. MILK500.jpg).'],
     ['4. Updating products', 'A row whose SKU already exists updates that product (name, price, barcode…). Stock quantities are not changed: receive stock under Inventory › Receive stock.'],
     ['5. Upload and review', 'Save the file, then Products › Import products › Upload. Every row is checked and shown for review before anything is saved.'],

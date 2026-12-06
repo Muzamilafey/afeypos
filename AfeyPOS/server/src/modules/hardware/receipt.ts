@@ -31,7 +31,7 @@ interface ReceiptSale {
   creditCents?: number | null;
   status?: string;
   loyalty?: { earned?: number | null; redeemed?: number | null } | null;
-  etims?: { status?: string | null; invcNo?: number | null; rcptNo?: number | null; totRcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; sdcId?: string | null; mrcNo?: string | null; sdcDateTime?: string | null; qrUrl?: string | null; device?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null } | null;
+  etims?: { status?: string | null; simulated?: boolean | null; invcNo?: number | null; rcptNo?: number | null; totRcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; sdcId?: string | null; mrcNo?: string | null; sdcDateTime?: string | null; qrUrl?: string | null; device?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null } | null;
 }
 
 export interface ReceiptOptions {
@@ -203,6 +203,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   }
   const custom = (pos: 'top' | 'bottom') => s.customFields.filter((f) => f.position === pos && (f.label || f.value)).map((f): [string, string] => [f.label, f.value]);
   const banner: string[] = [];
+  if (sale.etims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
   if (opts.reprint) banner.push('*** REPRINT ***');
   if (sale.status === 'voided') banner.push('*** VOIDED ***');
 

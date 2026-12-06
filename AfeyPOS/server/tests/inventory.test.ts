@@ -53,12 +53,19 @@ describe('products and units', () => {
   });
 
   it('imports products from CSV with a dry run first', async () => {
-    const csv = 'sku,name,category,baseUnit,barcode,cost,retail,wholesale\nIMP1,Maize flour 2kg,Cereals & flour,pc,700000001,150,180,170\nIMP2,"Sugar, 1kg",Cereals & flour,pc,,120,145,\n';
+    const csv = 'sku,name,category,baseUnit,allowFractional,barcode,cost,retail,wholesale,openingStock\nIMP1,Maize flour 2kg,Cereals & flour,pc,No,700000001,150,180,170,12\nIMP2,"Sugar, 1kg",Cereals & flour,pc,No,,120,145,,\nIMP3,Tea leaves,Cereals & flour,kg,Yes,,200,300,,1.5\n';
     const dry = await t.client.post('/products-import', { csv });
     expect(dry.body.data.committed).toBe(false);
-    expect(dry.body.data.results.map((r: any) => r.action)).toEqual(['create', 'create']);
-    const real = await t.client.post('/products-import', { csv, commit: true });
+    expect(dry.body.data.results.map((r: any) => r.action)).toEqual(['create', 'create', 'create']);
+    const real = await t.client.post('/products-import', { csv, openingWarehouseId: wh, commit: true });
     expect(real.body.data.committed).toBe(true);
+    const maize = (await t.client.get('/products?q=Maize')).body.data[0];
+    expect((await level(maize._id)).qty).toBe(12);
+    const tea = (await t.client.get('/products?q=Tea leaves')).body.data[0];
+    expect((await level(tea._id)).qty).toBe(1.5);
+    // Uploading an existing SKU may update product details, but must never add its opening stock again.
+    await t.client.post('/products-import', { csv, openingWarehouseId: wh, commit: true });
+    expect((await level(maize._id)).qty).toBe(12);
     const list = await t.client.get('/products?q=Sugar');
     expect(list.body.data[0].prices.retail).toBe(14500);
     const bad = await t.client.post('/products-import', { csv: 'sku,name,retail\n,NoSku,1\nX,Y,abc\n', commit: true });

@@ -37,6 +37,7 @@ interface Cart { id: string; label: string; lines: Line[]; customer: { _id: stri
   /** Payments taken for this sale that was not completed (e.g. Back pressed after M-Pesa confirmed), and an M-Pesa prompt still waiting. */
   checkout?: { payments: Payment[]; pendingIntentId?: string } }
 interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
+interface EtimsSigningDevice { id: string; name: string; mode: string; environment: string; serial?: string; isDefault: boolean; initialised: boolean }
 
 const newCart = (n: number, priceList: PriceListKey): Cart => ({ id: newRequestId(), label: `Sale ${n}`, lines: [], customer: null, priceList, cartDiscountCents: 0, couponCode: '', ageVerified: false });
 const nextCartNumber = (carts: Cart[]) => {
@@ -1291,10 +1292,26 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   const askPhone = custRules.phone === 'ask' || custRules.phone === 'both';
   const [phone, setPhone] = useState('');
   // KRA: which ETR device signs this sale, when the till may use more than one.
-  const etrDevices = useQuery({ queryKey: ['etr-devices', till._id], queryFn: () => api<{ data: any[] }>('/etims/devices', { query: { tillId: till._id } }).then((r) => r.data), enabled: has('etims'), staleTime: 60_000 });
+  const etrDevices = useQuery({ queryKey: ['etr-devices', till._id], queryFn: () => api<{ data: EtimsSigningDevice[] }>('/etims/devices', { query: { tillId: till._id } }).then((r) => r.data), enabled: has('etims'), staleTime: 60_000 });
+  const initializedEtimsDevices = (etrDevices.data ?? []).filter((d) => d.initialised);
+  const etimsDeviceBlocked = has('etims') && (
+    etrDevices.isLoading || etrDevices.isError ||
+    Boolean(etrDevices.data?.length && initializedEtimsDevices.length === 0)
+  );
+  const selectedEtimsDevice = initializedEtimsDevices.find((d) => d.id === etrId)
+    ?? initializedEtimsDevices.find((d) => d.isDefault)
+    ?? initializedEtimsDevices[0];
   const [etrId, setEtrId] = useState('');
 
   const complete = async (overrideToken?: string, cashTendered?: number) => {
+    if (etimsDeviceBlocked) {
+      setError(new ApiError(409, 'ETIMS_DEVICE_NOT_READY', etrDevices.isError
+        ? 'Cannot check the KRA signing device right now. Retry after the connection is restored.'
+        : etrDevices.data?.length
+          ? 'No KRA eTIMS signing device is initialised. Open Administration → Integrations, initialise the device, then retry this sale.'
+          : 'Checking the KRA signing device. Wait a moment, then retry this sale.'));
+      return;
+    }
     setBusy(true);
     setError(null);
     let final = payments;
@@ -1306,7 +1323,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
         tillId: till._id,
         customerId: cart.customer?._id,
         customerPhone: askPhone && !cart.customer ? phone.trim() || undefined : undefined,
-        etimsConfigId: etrDevices.data && etrDevices.data.length > 1 ? etrId || undefined : undefined,
+        etimsConfigId: initializedEtimsDevices.length > 1 ? selectedEtimsDevice?.id : undefined,
         priceList: cart.priceList,
         couponCode: cart.couponCode || undefined,
         lines: cart.lines.map((l) => ({ productId: l.product._id, unitCode: l.unitCode, qty: l.qty, unitPriceCents: l.unitPriceCents !== l.quotedCents ? l.unitPriceCents : undefined, discountCents: l.discountCents || undefined, serials: l.serials.length ? l.serials : undefined, prescriptionRef: l.prescriptionRef })),
@@ -1327,7 +1344,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   };
 
   const changeDue = method === 'cash' && tendered ? Math.max(0, tendered - remaining) : payments.reduce((a, p) => a + ((p.tenderedCents ?? p.amountCents) - p.amountCents), 0);
-  const canComplete = remaining === 0 || (method === 'cash' && (tendered ?? 0) >= remaining);
+  const canComplete = !etimsDeviceBlocked && (remaining === 0 || (method === 'cash' && (tendered ?? 0) >= remaining));
   /**
    * Enter in "Cash received": completes the sale (empty = the exact amount). Less than due is kept as part
    * of the payment so the rest can be paid another way.
@@ -1349,7 +1366,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
       if (e.key !== 'Enter' || override) return;
       const tag = (document.activeElement as HTMLElement | null)?.tagName ?? '';
       if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(tag)) return;
-      if (canComplete && !busy) { e.preventDefault(); complete(); }
+    if (canComplete && !busy) { e.preventDefault(); complete(); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
@@ -1412,6 +1429,13 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
           )}
           {terminalDone && remaining <= 0 && <div className="mt-3"><TxnStatus txn={terminalDone} /></div>}
           {mpesaDone && remaining <= 0 && <div className="mt-3"><MpesaPaid intent={mpesaDone} /></div>}
+          {has('etims') && etimsDeviceBlocked && <p role="alert" className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            {etrDevices.isError
+              ? 'KRA signing status could not be checked. Retry when the connection is available.'
+              : etrDevices.data?.length
+                ? 'No KRA eTIMS signing device is initialised. Open Administration → Integrations and initialise it before completing this sale.'
+                : 'Checking KRA signing device…'}
+          </p>}
           <div className="mt-3"><ErrorBox error={error} /></div>
         </div>
         <div className="min-w-0 rounded-lg bg-ink-50 p-3 text-sm dark:bg-ink-800/50">
@@ -1422,11 +1446,11 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
               </Field>
             </div>
           )}
-          {has('etims') && (etrDevices.data?.length ?? 0) > 1 && (
+          {has('etims') && initializedEtimsDevices.length > 1 && (
             <div className="mb-3">
-              <Field label="KRA ETR device" hint="Which device signs this sale">
-                <Select value={etrId || etrDevices.data!.find((d) => d.isDefault)?.id || ''} onChange={(e) => setEtrId(e.target.value)}
-                  options={etrDevices.data!.map((d) => ({ value: d.id, label: `${d.name} · ${d.mode.toUpperCase()}${d.serial ? ` · ${d.serial}` : ''}${d.environment === 'sandbox' ? ' (test)' : ''}` }))} />
+              <Field label="KRA eTIMS signing device" hint="Which configured device sends and signs this sale">
+                <Select value={selectedEtimsDevice?.id ?? ''} onChange={(e) => setEtrId(e.target.value)}
+                  options={initializedEtimsDevices.map((d) => ({ value: d.id, label: `${d.name} · ${d.mode.toUpperCase()}${d.serial ? ` · ${d.serial}` : ''}${d.environment === 'sandbox' ? ' (test)' : ''}` }))} />
               </Field>
             </div>
           )}

@@ -23,7 +23,7 @@ export interface EtimsConfig {
   mrcNo?: string;
   /** Communication key from initialisation. */
   cmcKey?: string;
-  /** VSCU API generation discovered during initialization; absent means try the installation guide first. */
+  /** VSCU API generation discovered during initialization; absent means try the KRA spec route first. */
   vscuApiVersion?: 'legacy' | 'v2';
   /** VSCU address (e.g. http://192.168.1.5:8088) or an override for OSCU. */
   baseUrl?: string;
@@ -208,21 +208,49 @@ export class EtimsClient implements EtimsGateway {
   private async post<T>(path: string, body: Record<string, unknown>, options: { needKey?: boolean; allowCodes?: string[] } = {}): Promise<EtimsResponse<T>> {
     const needKey = options.needKey !== false;
     let r: EtimsResponse<T>;
-    if (this.cfg.mode === 'vscu' && this.vscuApiVersion !== 'v2') {
+    if (this.cfg.mode === 'vscu' && !this.vscuApiVersion) {
+      // Start with the documented VSCU API. Older VSCU packages expose the
+      // installation-guide path, and some older deployments expose the flat
+      // OSCU-compatible path. A route is considered unsupported only on HTTP
+      // 404; never retry a business rejection against another initializer,
+      // since device activation can have fiscal side effects.
+      const v2Path = this.vscuPathForV2(path);
+      if (!v2Path) throw new IntegrationError(`No VSCU route is configured for ${path}`, undefined, undefined, false);
+      this.vscuApiVersion = 'v2';
       try {
-        r = await this.request<T>(path, body, needKey);
-        this.vscuApiVersion = 'legacy';
-      } catch (err: any) {
-        const v2Path = this.vscuPathForV2(path);
-        if (err?.status !== 404 || !v2Path) throw err;
-        this.vscuApiVersion = 'v2';
         r = await this.request<T>(v2Path, body, needKey);
+      } catch (err: any) {
+        if (err?.status !== 404) throw err;
+        // KRA's v2.0 guide also shows /selectInitInfo as the VSCU activation
+        // path. Try it before the older OSCU-style /selectInitOsdcInfo route.
+        if (path === '/selectInitOsdcInfo') {
+          try {
+            r = await this.request<T>('/selectInitInfo', body, needKey);
+          } catch (guideErr: any) {
+            if (guideErr?.status !== 404) throw guideErr;
+            this.vscuApiVersion = 'legacy';
+            r = await this.request<T>(path, body, needKey);
+          }
+        } else {
+          this.vscuApiVersion = 'legacy';
+          r = await this.request<T>(path, body, needKey);
+        }
       }
+    } else if (this.cfg.mode === 'vscu' && this.vscuApiVersion !== 'v2') {
+      r = await this.request<T>(path, body, needKey);
     } else {
       r = await this.request<T>(this.vscuPath(path), body, needKey);
     }
     const allowed = new Set([OK, ...(options.allowCodes ?? [])]);
     if (!allowed.has(String(r?.resultCd))) {
+      if (this.cfg.mode === 'vscu' && path === '/selectInitOsdcInfo' && String(r?.resultCd) === '7' && /reject/i.test(String(r?.resultMsg ?? ''))) {
+        throw new IntegrationError(
+          'VSCU rejected device initialization (eTIMS 7: rejected). Confirm that KRA has approved this taxpayer for VSCU, and that the KRA PIN, two-digit branch ID, KRA-issued device serial number, and production/test VSCU installation all match the registration. Check the VSCU service log or ask KRA to identify the rejection reason.',
+          undefined,
+          r,
+          false,
+        );
+      }
       throw new IntegrationError(`eTIMS ${r?.resultCd ?? '?'}: ${r?.resultMsg ?? 'rejected'}`, undefined, r, false);
     }
     return r;
@@ -373,13 +401,17 @@ export class MockEtimsGateway implements EtimsGateway {
   static script: ('ok' | 'timeout' | 'disconnected' | 'reject' | 'duplicate')[] = [];
   static recorded = new Map<string, EtimsSignature>();
   static initializationCounters: { lastInvcNo?: number; lastSaleInvcNo?: number; lastSaleRcptNo?: number } = {};
+  private static receiptCounters = new Map<string, number>();
+  private static lastReceipts = new Map<string, EtimsSignature>();
   /** scope: the configuration, so two simulated devices keep separate records. */
   constructor(private scope = '') {}
   private key(sale: EtimsSale) {
     return `${this.scope}:${sale.rcptTyCd}:${sale.trdInvcNo}`;
   }
   async initialize() {
-    return { sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001', cmcKey: 'MOCK-CMC-KEY', bhfNm: 'Simulated branch', taxprNm: 'Simulated taxpayer', ...MockEtimsGateway.initializationCounters };
+    const counters = { lastInvcNo: 0, lastSaleInvcNo: 0, lastSaleRcptNo: 0, ...MockEtimsGateway.initializationCounters };
+    MockEtimsGateway.receiptCounters.set(this.scope, counters.lastSaleRcptNo ?? 0);
+    return { sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001', bhfNm: 'Simulated branch', taxprNm: 'Simulated taxpayer', ...counters };
   }
   async testConnection() { return 'Simulator ready; it never contacts a fiscal device or KRA.'; }
   async saveItem(item: EtimsItem) {
@@ -395,18 +427,29 @@ export class MockEtimsGateway implements EtimsGateway {
     if (step === 'reject') throw new IntegrationError('eTIMS 910: Invalid item classification (simulated)', undefined, { resultCd: '910' }, false);
     const existing = MockEtimsGateway.recorded.get(this.key(sale));
     if (existing || step === 'duplicate') throw new FiscalDuplicateError(`eTIMS 994: invoice already recorded (simulated, invoice ${sale.invcNo})`);
+    const previousReceiptNo = MockEtimsGateway.receiptCounters.get(this.scope) ?? 0;
+    const receiptNo = Number.isSafeInteger(Number(sale.receipt?.rptNo)) && Number(sale.receipt?.rptNo) > 0
+      ? Number(sale.receipt.rptNo)
+      : previousReceiptNo + 1;
+    if (receiptNo <= previousReceiptNo) {
+      throw new IntegrationError(`Simulated eTIMS receipt number ${receiptNo} is not after the device counter ${previousReceiptNo}`, undefined, undefined, false);
+    }
     MockEtimsGateway.sales.push(sale);
-    const n = MockEtimsGateway.sales.length;
     const sig = {
-      curRcptNo: n, totRcptNo: n, sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001',
+      curRcptNo: receiptNo, totRcptNo: receiptNo, sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001',
       intrlData: `SIMINTRL${String(sale.invcNo).padStart(8, '0')}`, rcptSign: `SIMSIGN${String(sale.invcNo).padStart(9, '0')}`, sdcDateTime: sale.cfmDt,
     };
     MockEtimsGateway.recorded.set(this.key(sale), sig);
+    MockEtimsGateway.receiptCounters.set(this.scope, receiptNo);
+    MockEtimsGateway.lastReceipts.set(this.scope, sig);
     if (step === 'timeout') throw new FiscalUncertainError('Simulated eTIMS did not answer in time; it may have recorded the invoice');
     return sig;
   }
   async findSale(sale: EtimsSale) {
     return MockEtimsGateway.recorded.get(this.key(sale)) ?? null;
+  }
+  getLastReceipt() {
+    return MockEtimsGateway.lastReceipts.get(this.scope) ?? null;
   }
 }
 

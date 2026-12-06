@@ -124,6 +124,12 @@ describe('label printing', () => {
     expect(zpl).toContain('^PQ2');
     const tspl = (await t.client.post('/hardware/labels', { language: 'tspl', items })).body.data.payload;
     expect(tspl).toContain('PRINT 2');
+    const halfZpl = (await t.client.post('/hardware/labels', { language: 'zpl', size: 'half', items })).body.data.payload;
+    expect(halfZpl).toContain('^PW400^LL120');
+    expect(halfZpl).toContain('^BEN,40,Y,N');
+    const halfTspl = (await t.client.post('/hardware/labels', { language: 'tspl', size: 'half', items })).body.data.payload;
+    expect(halfTspl).toContain('SIZE 50 mm,15 mm');
+    expect(halfTspl).toContain('BARCODE 40,53,"EAN13",40');
     expect((await t.client.post('/hardware/labels/print', { language: 'zpl', items })).status).toBe(400);
     expect((await t.client.post('/hardware/labels/print', { language: 'zpl', items, deviceId: '0123456789abcdef01234567' })).status).toBe(404);
     expect((await t.client.get('/hardware/label-printers')).body.data).toEqual([]);

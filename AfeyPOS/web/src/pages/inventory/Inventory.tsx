@@ -257,16 +257,28 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const unitLine = (r: LabelRow) => (r.factor === 1 ? '' : `${r.unitName} · ${r.factor} ${r.p.baseUnit}`);
 
-/** 50 x 30 mm labels as a printable page (browser printing and the preview). */
-function labelsHtml(rows: LabelRow[], opts: { preview?: boolean } = {}) {
+type LabelSize = 'standard' | 'half';
+
+/** 50 x 30 mm or half-height 50 x 15 mm labels. Keep the barcode width intact for 1D scanners. */
+function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize } = {}) {
+  const size = opts.size ?? 'standard';
+  const half = size === 'half';
   const body = rows.flatMap((r) => {
-    // A real EAN/UPC symbol for GTIN codes, Code 128 otherwise; sized in mm to fit the 46 mm usable width and stay scannable.
-    const svg = labelBarcodeSvg(r.code!, { heightMm: 9, maxWidthMm: 46 });
+    // A real EAN/UPC symbol for GTIN codes, Code 128 otherwise. Half labels are shorter,
+    // but retain the full barcode width to stay readable by existing 1D scanners.
+    const svg = /^[\x20-\x7e]+$/.test(r.code!)
+      ? labelBarcodeSvg(r.code!, { heightMm: half ? 5 : 9, maxWidthMm: 46 })
+      : '<div class="barcode-error">Unsupported barcode characters</div>';
     const unit = unitLine(r) ? `<div class="u">${escHtml(unitLine(r))}</div>` : '';
     const one = `<div class="l"><div class="n">${escHtml(r.p.name)}</div>${unit}<div class="p">KES ${(r.priceCents / 100).toFixed(2)}</div>${svg}<div class="c">${escHtml(r.code!)}</div></div>`;
     return Array.from({ length: opts.preview ? 1 : r.copies }, () => one);
   }).join('');
-  const style = `@page{size:50mm 30mm;margin:0}body{margin:0;font:10px sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:50mm;height:30mm;padding:2mm;box-sizing:border-box;${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'};text-align:center;overflow:hidden}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.u{font-size:8px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700}svg{display:block;margin:0.5mm auto 0;max-width:100%}.c{font-size:8px}`;
+  const width = 50; const height = half ? 15 : 30;
+  const compactStyle = half
+    ? '.l{display:flex;flex-direction:column;justify-content:center;gap:.15mm;padding:.5mm}.n{font-size:6px;line-height:1.05}.u{font-size:5px;line-height:1;font-weight:600;text-transform:uppercase}.p{font-size:9px;line-height:1.05;font-weight:700}svg{height:5mm;margin:0 auto;flex:none}.c{font-size:5px;line-height:1}'
+    : '.l{padding:2mm}.n{font-size:10px}.u{font-size:8px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700}svg{height:9mm;margin:0.5mm auto 0}.c{font-size:8px}';
+  // Never shrink a symbol with CSS: changing the narrow bar width makes it harder for scanners to read.
+  const style = `@page{size:${width}mm ${height}mm;margin:0}body{margin:0;font:10px sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:${width}mm;height:${height}mm;box-sizing:border-box;${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'};text-align:center;overflow:hidden}${compactStyle}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}svg{display:block;max-width:none}.c{white-space:nowrap}.barcode-error{color:#b91c1c;font-size:7px}`;
   return `<!doctype html><html><head><title>Labels</title><style>${style}</style></head><body>${body}</body></html>`;
 }
 
@@ -297,6 +309,7 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
   const saved = (() => { try { return JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); } catch { return {}; } })();
   const [choiceId, setChoiceId] = useState<string>(saved.id ?? 'browser');
   const [language, setLanguage] = useState<'zpl' | 'tspl'>(saved.language ?? 'zpl');
+  const [size, setSize] = useState<LabelSize>(saved.size === 'half' ? 'half' : 'standard');
   const [state, setState] = useState<{ state: 'printing' | 'done' | 'browser' | 'failed'; message?: string } | null>(null);
   const list = choices.data ?? [];
   const choice = list.find((c) => c.id === choiceId) ?? list[0];
@@ -304,23 +317,31 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
   const total = rows.reduce((a, r) => a + r.copies, 0);
   const groups = [...new Set(list.map((c) => c.group))];
   const items = rows.map((r) => ({ name: r.p.name.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${(r.priceCents / 100).toFixed(2)}`, barcode: r.code!, copies: r.copies }));
+  const unsupportedBarcodes = rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? ''));
+  const tooWideBarcodes = rows.filter((r) => {
+    if (!r.code || !/^[\x20-\x7e]+$/.test(r.code)) return false;
+    const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm: 46 });
+    return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > 46;
+  });
   const print = async () => {
     if (!choice) return;
-    try { localStorage.setItem('afey.labelPrinter', JSON.stringify({ id: choice.id, language })); } catch { /* ignore */ }
+    if (unsupportedBarcodes.length) { toast.error('Some barcodes contain characters this label format cannot print. Edit them to use standard printable characters, then retry.'); return; }
+    if (tooWideBarcodes.length) { toast.error('Some barcodes are too long for a scannable 50 mm label. Use a valid retail EAN/UPC or a shorter barcode, then retry.'); return; }
+    try { localStorage.setItem('afey.labelPrinter', JSON.stringify({ id: choice.id, language, size })); } catch { /* ignore */ }
     if (direct && items.some((i) => !/^[A-Za-z0-9-]{1,40}$/.test(i.barcode))) { toast.error('A barcode has characters label printers cannot print: use the print window'); return; }
     setState({ state: 'printing' });
     try {
       if (choice.via === 'browser') {
-        await printHtmlString(labelsHtml(rows));
+        await printHtmlString(labelsHtml(rows, { size }));
         setState({ state: 'browser' });
         return;
       }
       if (choice.via === 'bridge' || choice.via === 'bridge-system') {
-        const payload = (await api<{ data: { payload: string } }>('/hardware/labels', { body: { language, items } })).data.payload;
+        const payload = (await api<{ data: { payload: string } }>('/hardware/labels', { body: { language, size, items } })).data.payload;
         const base64 = btoa(unescape(encodeURIComponent(payload)));
         await bridge('/print/raw', choice.via === 'bridge' ? { printer: choice.name, base64 } : { systemPrinter: choice.name, base64 }, 20_000);
       } else {
-        await api('/hardware/labels/print', { body: { language, items, ...(choice.via === 'server' ? { localPrinter: choice.name } : { deviceId: choice.name }) } });
+        await api('/hardware/labels/print', { body: { language, size, items, ...(choice.via === 'server' ? { localPrinter: choice.name } : { deviceId: choice.name }) } });
       }
       setState({ state: 'done', message: `${total} labels sent to ${choice.label}` });
       toast.success(`${total} labels sent to ${choice.label}`);
@@ -329,8 +350,8 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
     }
   };
   return (
-    <Modal open onClose={onClose} title="Print labels" subtitle={`${total} label${total === 1 ? '' : 's'} · 50 × 30 mm`} icon="printer" size="md"
-      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
+    <Modal open onClose={onClose} title="Print labels" subtitle={`${total} label${total === 1 ? '' : 's'} · ${size === 'half' ? '50 × 15 mm' : '50 × 30 mm'}`} icon="printer" size="md"
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
       <div className="space-y-4" data-testid="print-labels-panel">
         <Field label="Printer">
           <select className="input" value={choice?.id ?? ''} onChange={(e) => { setChoiceId(e.target.value); const c = list.find((x) => x.id === e.target.value); if (c?.language) setLanguage(c.language); }} aria-label="Printer">
@@ -338,7 +359,7 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
           </select>
         </Field>
         {choices.isLoading && <p className="text-xs text-ink-500">Looking for printers…</p>}
-        {choice?.via === 'browser' && <p className="text-xs text-ink-500">Opens the print window: pick the label printer there and set the paper to 50 × 30 mm.</p>}
+        {choice?.via === 'browser' && <p className="text-xs text-ink-500">Opens the print window: use {size === 'half' ? '50 x 15 mm' : '50 x 30 mm'} paper and print at 100% scale.</p>}
         {direct && (
           <Field label="Printer language" hint="ZPL for Zebra, TSPL for TSC, Xprinter and most other thermal label printers">
             <Select value={language} onChange={(e) => setLanguage(e.target.value as 'zpl' | 'tspl')} options={[{ value: 'zpl', label: 'ZPL (Zebra)' }, { value: 'tspl', label: 'TSPL (TSC, Xprinter…)' }]} />
@@ -348,7 +369,9 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
         {state && <PrintingVisual state={state.state} message={state.message} />}
         <div>
           <div className="label">Preview (one of each)</div>
-          <iframe title="Label preview" srcDoc={labelsHtml(rows, { preview: true })} sandbox="" className="h-56 w-full rounded-md border border-ink-100 dark:border-ink-800" />
+          <iframe title="Label preview" srcDoc={labelsHtml(rows, { preview: true, size })} sandbox="" className="h-56 w-full rounded-md border border-ink-100 dark:border-ink-800" />
+          {unsupportedBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{unsupportedBarcodes.length} barcode{unsupportedBarcodes.length === 1 ? '' : 's'} contain unsupported characters and cannot be printed.</p>}
+          {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} need a shorter code to keep the bars scannable at full width.</p>}
         </div>
       </div>
     </Modal>

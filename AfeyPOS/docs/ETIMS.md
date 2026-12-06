@@ -6,11 +6,11 @@ Afey POS sends every sale, return and void to the Kenya Revenue Authority's elec
 |---|---|
 | **OSCU** (Online Sales Control Unit) | Afey POS talks straight to KRA's online API (`https://etims-api.kra.go.ke/etims-api`, sandbox `https://etims-api-sbx.kra.go.ke/etims-api`). Needs internet at signing time. Sales made offline are queued and signed when the connection returns. |
 | **VSCU** (Virtual Sales Control Unit) | KRA's signing software runs on a PC in the shop network and exposes the same API locally (e.g. `http://192.168.1.5:8088`). Best for busy supermarkets. |
-| **Simulator** (`mock`, non-production only) | Signs locally with fake signatures for training and tests. It never contacts KRA. |
+| **KRA eTIMS simulator** (`mock`, test mode only) | Uses fake local counters and signatures to exercise the sales flow. Needs no taxpayer PIN or device details, never contacts KRA, and prints a simulation warning without a KRA verification QR. |
 
 ## Set up
 
-1. Register the business on the KRA eTIMS portal and apply for OSCU or VSCU. KRA issues a **device serial number** for each branch (`bhfId`: `00` is head office, then `01`, `02`...).
+1. Register the business on the KRA eTIMS portal, apply for OSCU or VSCU, and wait for KRA approval. KRA issues a **device serial number** for each branch (`bhfId`: `00` is head office, then `01`, `02`...).
 2. In *Settings → Integrations → Add KRA eTIMS*, enter:
    - the KRA PIN (`P051234567X`),
    - the branch id,
@@ -19,7 +19,8 @@ Afey POS sends every sale, return and void to the Kenya Revenue Authority's elec
    - sandbox or production.
 
    On a multi-branch business, add one device per branch and select the branch it covers.
-3. Press **Initialise device** once. KRA returns the SCU id, the MRC number, and the device counters; OSCU also returns its communication key (`cmcKey`). The key is stored encrypted and is never sent to the browser. Afey POS prevents reinitializing a configured device sequence or enabling duplicate active configurations for the same KRA device. If device registration must be reset, resolve open invoices, disable the old integration, then create and initialize a replacement so its counters seed from KRA. **Test** checks that the configured HTTP service responds; it does not initialize the device or submit an invoice.
+   For training, choose **KRA eTIMS simulator** instead. It asks for no PIN, serial number, VSCU address, or keys; keep it in test mode and initialise it before testing a sale.
+3. Press **Initialise device** once. KRA returns the SCU id, the MRC number, and the device counters; OSCU also returns its communication key (`cmcKey`). The key is stored encrypted and is never sent to the browser. If initialization is rejected, confirm KRA has approved the VSCU request and verify the KRA PIN, two-digit branch id, KRA-issued device serial, and that the local VSCU is for the same test/production environment. Afey POS prevents reinitializing a configured device sequence or enabling duplicate active configurations for the same KRA device. If device registration must be reset, resolve open invoices, disable the old integration, then create and initialize a replacement so its counters seed from KRA. **Test** checks that the configured HTTP service responds; it does not initialize the device or submit an invoice.
 4. From a product form, choose **Sync from KRA** in the item-class picker, then assign an active **10-digit KRA item classification code**. The picker only offers codes returned by KRA; it does not pad or invent UNSPSC values. The tax type defaults from the VAT rate:
 
    | VAT rate | Tax type |
@@ -80,7 +81,7 @@ The client follows KRA's published OSCU/VSCU specification:
 - tax types A to E,
 - the invoice and credit-note fields.
 
-For VSCU, Afey POS uses the documented `/initializer/selectInitInfo`, `/items/saveItems`, `/itemClass/selectItemsClass`, and `/trnsSales/saveSales` routes. Initial counters are retained locally, successful receipts must include the returned signature, internal data, receipt counters, date, SCU id, and MRC number, and the local VSCU URL is restricted to a shop-network host. Keep shop internet available: KRA's VSCU specification says it stops issuing receipt numbers after 24 hours offline.
+For VSCU, Afey POS tries the documented `/initializer/selectInitInfo` first, then `/selectInitInfo` and the older flat initializer only when a route returns HTTP 404. It does not retry initialization after a business rejection. Sales use the documented `/trnsSales/saveSales` route when VSCU v2 is detected. Initial counters are retained locally, successful receipts must include the returned signature, internal data, receipt counters, date, SCU id, and MRC number, and the local VSCU URL is restricted to a shop-network host. Keep shop internet available: KRA's VSCU specification says it stops issuing receipt numbers after 24 hours offline.
 
 Automated tests cover item registration, signing, credit notes, voids, offline retry and receipts using the simulator.
 

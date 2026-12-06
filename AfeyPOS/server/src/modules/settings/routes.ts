@@ -436,16 +436,22 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
   if (isSimulator(body) && body.environment === 'production') throw badRequest('The simulator cannot be used in production mode');
   if (body.kind === 'payment') assertGatewayFields(body.provider, body.settings, body.secrets ?? {});
   if (body.kind === 'etims') {
-    if (!/^[AP]\d{9}[A-Z]$/.test(String(body.settings.tin ?? '').toUpperCase())) throw badRequest('eTIMS: enter the KRA PIN, e.g. P051234567X');
-    if (!/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
-    if (body.provider === 'vscu') {
-      if (!body.settings.baseUrl) throw badRequest('eTIMS: enter the VSCU address on your network');
-      try { assertVscuAddress(String(body.settings.baseUrl)); }
-      catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
+    if (body.provider === 'mock') {
+      // The KRA simulator is local-only and should not collect or retain a real taxpayer PIN.
+      body.settings = {};
+      body.secrets = undefined;
+    } else {
+      if (!/^[AP]\d{9}[A-Z]$/.test(String(body.settings.tin ?? '').toUpperCase())) throw badRequest('eTIMS: enter the KRA PIN, e.g. P051234567X');
+      if (!/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
+      if (body.provider === 'vscu') {
+        if (!body.settings.baseUrl) throw badRequest('eTIMS: enter the VSCU address on your network');
+        try { assertVscuAddress(String(body.settings.baseUrl)); }
+        catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
+      }
+      body.settings.tin = String(body.settings.tin).toUpperCase();
+      if (body.provider === 'etr') assertEtrSettings(body.settings);
+      if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
     }
-    if (body.provider === 'etr') assertEtrSettings(body.settings);
-    body.settings.tin = String(body.settings.tin).toUpperCase();
-    if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
   }
   await scopeToTills(body);
   const { secrets, ...rest } = body;
@@ -474,6 +480,12 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
     }
   }
   Object.assign(cfg, { ...rest, ...(nextSettings ? { settings: nextSettings } : {}) });
+  if (cfg.kind === 'etims' && cfg.provider === 'mock') {
+    const settings = cfg.settings ?? {};
+    cfg.settings = Object.fromEntries(['sdcId', 'mrcNo', 'registeredName', 'branchName', 'initializedAt'].flatMap((key) => settings[key] ? [[key, settings[key]]] : []));
+    cfg.markModified('settings');
+    cfg.secretsEnc = undefined;
+  }
   if (isSimulator(cfg) && cfg.environment === 'production') throw badRequest('The simulator cannot be used in production mode');
   if (cfg.kind === 'etims' && cfg.provider === 'vscu') {
     try { assertVscuAddress(String(cfg.settings?.baseUrl ?? '')); }
@@ -483,7 +495,9 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
     await assertUniqueEtimsDevice({ id: cfg._id, enabled: true, environment: cfg.environment, settings: cfg.settings ?? {} });
   }
   if (cfg.kind === 'etims' && wasEnabled && rest.enabled === false) await assertNoOpenEtimsDocuments(cfg._id);
-  if (secrets) cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
+  if (secrets && !(cfg.kind === 'etims' && cfg.provider === 'mock')) {
+    cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
+  }
   if (cfg.kind === 'payment') assertGatewayFields(cfg.provider, cfg.settings ?? {}, openSecrets(cfg));
   if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {});
   cfg.markModified('settings');

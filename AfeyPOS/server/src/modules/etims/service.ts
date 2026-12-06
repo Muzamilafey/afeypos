@@ -59,6 +59,7 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
 function canReserveFiscalNumbers(cfg: Cfg) {
   if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
   if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
+  if (cfg.provider === 'mock') return Boolean(cfg.settings?.initializedAt);
   return true;
 }
 
@@ -119,6 +120,7 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
 }
 
 export function etimsQrUrl(cfg: Cfg, rcptSign: string) {
+  if (cfg.provider === 'mock') return '';
   const host = cfg.environment === 'production' ? 'https://etims.kra.go.ke' : 'https://etims-sbx.kra.go.ke';
   return `${host}/common/link/etims/receipt/indexEtimsReceiptData?Data=${cfg.settings?.tin ?? ''}${cfg.settings?.bhfId ?? '00'}${rcptSign}`;
 }
@@ -231,7 +233,7 @@ export function signedFields(cfg: Cfg, sig: FiscalSignature, via: 'device' | 'st
   return {
     'etims.status': 'signed', 'etims.rcptNo': sig.curRcptNo, 'etims.totRcptNo': sig.totRcptNo, 'etims.intrlData': sig.intrlData, 'etims.rcptSign': sig.rcptSign,
     'etims.sdcId': sig.sdcId ?? cfg.settings?.sdcId, 'etims.mrcNo': sig.mrcNo ?? cfg.settings?.mrcNo, 'etims.sdcDateTime': sig.sdcDateTime, 'etims.signedAt': new Date(),
-    'etims.via': via, 'etims.statusChangedAt': new Date(),
+    'etims.via': via, 'etims.statusChangedAt': new Date(), 'etims.simulated': cfg.provider === 'mock',
     // The ETR device gives its own CU invoice number and QR link; eTIMS receipts link to KRA's eTIMS page.
     ...(etr ? { 'etims.device': 'etr', 'etims.cuInvoiceNo': etr.cuInvoiceNo, 'etims.cuSerial': etr.cuSerial, 'etims.qrUrl': etr.qrUrl ?? '' } : { 'etims.qrUrl': etimsQrUrl(cfg, sig.rcptSign) }),
   };

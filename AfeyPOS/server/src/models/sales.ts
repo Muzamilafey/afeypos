@@ -23,6 +23,8 @@ const etimsSubmissionSchema = new Schema(
     mrcNo: String,
     sdcDateTime: String,
     qrUrl: String,
+    /** True when a fake signature came from the local KRA eTIMS simulator, never from KRA. */
+    simulated: { type: Boolean, default: false },
     /** "etr": signed by a KRA ETR device (TIMS control unit) on the Afey POS computer. */
     device: String,
     cuInvoiceNo: String,

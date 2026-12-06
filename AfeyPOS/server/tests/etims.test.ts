@@ -39,19 +39,24 @@ describe('eTIMS helpers', () => {
 
 describe('eTIMS device setup', () => {
   it('validates the configuration and initialises the device', async () => {
-    expect((await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'eTIMS', settings: { tin: 'bad', bhfId: '00' } })).status).toBe(400);
+    const c = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'eTIMS simulator', settings: { tin: 'bad', bhfId: '00' } });
+    expect(c.status).toBe(201);
+    expect(c.body.data.settings).toEqual({});
     expect((await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'VSCU', settings: { tin: 'P051234567X', bhfId: '00' } })).status).toBe(400);
     const vscu = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'VSCU', settings: { tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC-VSCU', baseUrl: 'http://192.168.1.20:8088' } });
     expect(vscu.status).toBe(201);
     const duplicateVscu = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'vscu', name: 'Duplicate VSCU', settings: { tin: 'p051234567x', bhfId: '00', dvcSrlNo: 'dvc-vscu', baseUrl: 'http://192.168.1.21:8088' } });
     expect(duplicateVscu.status).toBe(409);
     await t.client.patch(`/settings/integrations/${vscu.body.data.id}`, { enabled: false });
-    const c = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'eTIMS (simulator)', settings: { tin: 'p051234567x', bhfId: '00', dvcSrlNo: 'DVC-001' } });
-    expect(c.status).toBe(201);
     cfgId = c.body.data.id;
     const beforeInit = await t.client.post(`/settings/integrations/${cfgId}/test`, {});
     expect(beforeInit.body.data.ok).toBe(true);
     expect(beforeInit.body.data.message).toContain('never contacts a fiscal device or KRA');
+    const accidentalCredentials = await t.client.patch(`/settings/integrations/${cfgId}`, { settings: { tin: 'P051234567X', bhfId: '00' }, secrets: { cmcKey: 'must-not-persist' } });
+    expect(accidentalCredentials.status).toBe(200);
+    const simulatorConfig = (await t.client.get('/settings/integrations')).body.data.find((x: any) => x.id === cfgId);
+    expect(simulatorConfig.settings).toEqual({});
+    expect(simulatorConfig.secretsSet).toEqual([]);
     const init = await t.client.post(`/settings/integrations/${cfgId}/etims/initialize`, {});
     expect(init.body.data).toMatchObject({ sdcId: 'KRACU0100000001', mrcNo: 'WIS00000001' });
     expect((await t.client.post(`/settings/integrations/${cfgId}/etims/initialize`, {})).status).toBe(409);
@@ -59,7 +64,7 @@ describe('eTIMS device setup', () => {
     expect(identityChange.status).toBe(409);
     expect((await t.client.post(`/settings/integrations/${cfgId}/test`, {})).body.data.ok).toBe(true);
     const list = await t.client.get('/settings/integrations');
-    expect(list.body.data.find((x: any) => x.id === cfgId).secretsSet).toContain('cmcKey');
+    expect(list.body.data.find((x: any) => x.id === cfgId).secretsSet).not.toContain('cmcKey');
   });
 });
 
@@ -91,15 +96,17 @@ describe('signing sales, credit notes and voids', () => {
     await runJobs();
     s = (await t.client.get(`/sales/${saleId}`)).body.data;
     expect(s.etims).toMatchObject({ status: 'signed', rcptSign: 'SIMSIGN000000001', sdcId: 'KRACU0100000001' });
-    expect(s.etims.qrUrl).toContain('Data=P051234567X00SIMSIGN000000001');
+    expect(s.etims.qrUrl).toBe('');
     const sent = MockEtimsGateway.sales.at(-1)!;
     expect(sent).toMatchObject({ rcptTyCd: 'S', invcNo: 1, orgInvcNo: 0, pmtTyCd: '01', trdInvcNo: s.number, taxblAmtB: 464, taxRtB: 16, taxAmtB: 64, totAmt: 464, totItemCnt: 1 });
     expect(sent.itemList[0]).toMatchObject({ qty: 2, prc: 232, splyAmt: 464, taxTyCd: 'B', taxblAmt: 464, taxAmt: 64 });
     const text = await t.client.get(`/sales/${saleId}/receipt?format=text`);
     expect(text.text).toContain('CU Invoice No.');
     expect(text.text).toContain('SIMSIGN000000001');
+    expect(text.text).toContain('SIMULATION - NOT A KRA RECEIPT');
     const html = await t.client.get(`/sales/${saleId}/receipt?format=html`);
     expect(html.text).toContain('<svg');
+    expect(html.text).not.toContain('Scan to verify with KRA');
   });
 
   it('sends returns as credit notes against the original invoice, and voids as full credit notes', async () => {
@@ -181,9 +188,11 @@ describe('VSCU invoice and receipt counters', () => {
         lines: [{ productId: item._id, qty: 1 }], payments: [{ method: 'cash', amountCents: 10000 }],
       });
       expect(created.status).toBe(201);
-      const sale = (await t.client.get(`/sales/${created.body.data._id}`)).body.data;
-      expect(sale.etims).toMatchObject({ invcNo: 43, rptNo: 9 });
+      let sale = (await t.client.get(`/sales/${created.body.data._id}`)).body.data;
+      expect(sale.etims).toMatchObject({ status: 'pending', invcNo: 43, rptNo: 9 });
       await runJobs();
+      sale = (await t.client.get(`/sales/${created.body.data._id}`)).body.data;
+      expect(sale.etims).toMatchObject({ status: 'signed', invcNo: 43, rptNo: 9, rcptNo: 9, simulated: true });
       const submitted = MockEtimsGateway.sales.at(-1)!;
       expect(submitted.invcNo).toBe(43);
       expect(submitted.receipt.rptNo).toBe(9);
@@ -196,12 +205,13 @@ describe('VSCU invoice and receipt counters', () => {
 
 describe('choosing the ETR device', () => {
   it('a till lists the devices it may sign with, and the sale is signed by the chosen one', async () => {
-    // A second ETR device, set up for this till only, comes first for it.
-    const second = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'Counter 2 ETR', settings: { tin: 'p051234567x', bhfId: '01', dvcSrlNo: 'DVC-002' }, tillIds: [till] });
+    // A second simulated KRA eTIMS device, set up for this till only, comes first for it.
+    const second = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'Counter 2 simulator', tillIds: [till] });
     expect(second.status).toBe(201);
+    await t.client.post(`/settings/integrations/${second.body.data.id}/etims/initialize`, {});
     const devices = (await t.client.get(`/etims/devices?tillId=${till}`)).body.data;
-    expect(devices.map((d: any) => d.name)).toEqual(['Counter 2 ETR', 'eTIMS (simulator)']);
-    expect(devices[0]).toMatchObject({ isDefault: true, mode: 'oscu', bhfId: '01', serial: 'DVC-002' });
+    expect(devices.map((d: any) => d.name)).toEqual(['Counter 2 simulator', 'eTIMS simulator']);
+    expect(devices[0]).toMatchObject({ isDefault: true, mode: 'simulator', serial: 'KRACU0100000001' });
 
     // Without a choice the till's own device signs; with one, the device asked for.
     const product = await createProduct(t.client, { name: 'Soda 500ml', sku: 'KSODA', prices: { retail: 10000 }, openingStock: [{ warehouseId: wh, qty: 10 }] });

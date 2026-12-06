@@ -108,9 +108,10 @@ class ConfiguredAdapter implements FiscalAdapter {
   validateConfiguration() {
     const s = this.cfg.settings ?? {};
     const problems: string[] = [];
-    if (!/^[AP]\d{9}[A-Z]$/.test(String(s.tin ?? ''))) problems.push('KRA PIN is missing or not in the form P051234567X');
-    if (!/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
+    if (this.kind !== 'mock' && !/^[AP]\d{9}[A-Z]$/.test(String(s.tin ?? ''))) problems.push('KRA PIN is missing or not in the form P051234567X');
+    if (this.kind !== 'mock' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
     if ((this.kind === 'mock' || this.kind === 'etr_simulator') && this.cfg.environment === 'production') problems.push('A simulator cannot be used in production');
+    if (this.kind === 'mock' && !s.initializedAt) problems.push('KRA eTIMS simulator is not initialised yet (press Initialise device)');
     if (this.kind === 'oscu' || this.kind === 'vscu') {
       const initialized = this.kind === 'vscu' ? Boolean(s.initializedAt) : Boolean(openSecrets(this.cfg).cmcKey);
       if (!initialized) problems.push('Not initialised with KRA yet (press Initialise)');
@@ -200,8 +201,7 @@ class ConfiguredAdapter implements FiscalAdapter {
   }
   async getLastFiscalReceipt(): Promise<FiscalSignature | null> {
     if (this.kind !== 'mock') throw new FiscalUnsupportedError('Reading the last fiscal receipt', KIND_LABEL[this.kind]);
-    const last = [...MockEtimsGateway.recorded.values()].at(-1);
-    return last ?? null;
+    return (this.gw as MockEtimsGateway).getLastReceipt();
   }
   async cancelTransaction(): Promise<void> {
     throw new FiscalUnsupportedError('Cancelling an invoice (issue a credit note instead)', KIND_LABEL[this.kind]);

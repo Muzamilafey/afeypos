@@ -265,37 +265,45 @@ const labelItems = z.array(z.object({
 })).min(1).max(500);
 
 /** A valid retail GTIN prints as a real EAN-13 symbol; everything else as Code 128. Returns the printer command. */
-function barcodeCommand(language: 'zpl' | 'tspl', raw: string): string {
+function barcodeCommand(language: 'zpl' | 'tspl', raw: string, size: 'standard' | 'half' = 'standard'): string {
   const info = detectBarcode(raw);
   const ean13 = info.format === 'EAN-13' && info.checkDigitValid ? info.code : info.format === 'UPC-A' && info.checkDigitValid ? `0${info.code}` : info.format === 'UPC-E' && info.gtin13 ? info.gtin13 : null;
+  const height = size === 'half' ? 40 : 60;
   if (language === 'zpl') {
+    const y = size === 'half' ? 58 : ean13 ? 105 : 110;
     // ^BE = EAN-13 (give 13 digits, the printer validates the check); ^BC = Code 128. ^BY2 = ~0.25 mm module.
-    return ean13 ? `^FO30,105^BY2^BEN,65,Y,N^FD${ean13}^FS` : `^FO20,110^BY2^BCN,60,Y,N,N^FD${raw}^FS`;
+    return ean13 ? `^FO30,${y}^BY2^BEN,${height},Y,N^FD${ean13}^FS` : `^FO20,${y}^BY2^BCN,${height},Y,N,N^FD${raw}^FS`;
   }
   // TSPL: "EAN13" takes the 12-digit body (it computes the check); "128" is Code 128.
-  return ean13 ? `BARCODE 40,95,"EAN13",65,1,0,3,3,"${ean13.slice(0, 12)}"` : `BARCODE 20,100,"128",60,1,0,2,2,"${raw}"`;
+  const y = size === 'half' ? 58 : ean13 ? 95 : 100;
+  return ean13 ? `BARCODE 40,${y - 5},"EAN13",${height},1,0,3,3,"${ean13.slice(0, 12)}"` : `BARCODE 20,${y},"128",${height},1,0,2,2,"${raw}"`;
 }
 
-/** 50 x 30 mm labels in ZPL (Zebra, 203 dpi) or TSPL (TSC, Xprinter...). */
-function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems>) {
+/** 50 x 30 mm or half-height 50 x 15 mm labels in ZPL or TSPL. */
+function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems>, size: 'standard' | 'half' = 'standard') {
   const clean = (s: string) => s.replace(/[\^~"\\]/g, '');
+  const half = size === 'half';
   return items.map((i) =>
     language === 'zpl'
-      ? `^XA^CI28^PW400^LL240^FO20,15^A0N,26,26^FD${clean(i.name)}^FS${i.unit ? `^FO20,45^A0N,20,20^FD${clean(i.unit)}^FS` : ''}^FO20,${i.unit ? 68 : 50}^A0N,34,34^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode)}^PQ${i.copies}^XZ`
-      : `SIZE 50 mm,30 mm\nGAP 2 mm,0\nCLS\nTEXT 20,10,"3",0,1,1,"${clean(i.name)}"\n${i.unit ? `TEXT 20,38,"2",0,1,1,"${clean(i.unit)}"\n` : ''}TEXT 20,${i.unit ? 58 : 45},"4",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode)}\nPRINT ${i.copies}\n`,
+      ? half
+        ? `^XA^CI28^PW400^LL120^FO20,5^A0N,16,16^FD${clean(i.name).slice(0, 42)}^FS${i.unit ? `^FO20,22^A0N,12,12^FD${clean(i.unit).slice(0, 42)}^FS` : ''}^FO20,${i.unit ? 35 : 23}^A0N,20,20^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode, size)}^PQ${i.copies}^XZ`
+        : `^XA^CI28^PW400^LL240^FO20,15^A0N,26,26^FD${clean(i.name)}^FS${i.unit ? `^FO20,45^A0N,20,20^FD${clean(i.unit)}^FS` : ''}^FO20,${i.unit ? 68 : 50}^A0N,34,34^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode, size)}^PQ${i.copies}^XZ`
+      : half
+        ? `SIZE 50 mm,15 mm\nGAP 2 mm,0\nCLS\nTEXT 20,5,"1",0,1,1,"${clean(i.name).slice(0, 42)}"\n${i.unit ? `TEXT 20,20,"1",0,1,1,"${clean(i.unit).slice(0, 42)}"\n` : ''}TEXT 20,${i.unit ? 33 : 23},"2",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode, size)}\nPRINT ${i.copies}\n`
+        : `SIZE 50 mm,30 mm\nGAP 2 mm,0\nCLS\nTEXT 20,10,"3",0,1,1,"${clean(i.name)}"\n${i.unit ? `TEXT 20,38,"2",0,1,1,"${clean(i.unit)}"\n` : ''}TEXT 20,${i.unit ? 58 : 45},"4",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode, size)}\nPRINT ${i.copies}\n`,
   ).join('\n');
 }
 
 /** Label data in ZPL or TSPL for label printers (browser labels are rendered client-side). */
 router.post('/hardware/labels', requirePermission('products.read'), async (req, res) => {
-  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), items: labelItems }), req.body);
-  res.json({ data: { language: body.language, payload: labelPayload(body.language, body.items) } });
+  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half']).default('standard'), items: labelItems }), req.body);
+  res.json({ data: { language: body.language, size: body.size, payload: labelPayload(body.language, body.items, body.size) } });
 });
 
 /** Prints labels from the server: to a printer installed on the Afey POS computer, or to a network label printer. */
 router.post('/hardware/labels/print', requirePermission('products.read'), async (req, res) => {
-  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional() }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
-  const data = Buffer.from(labelPayload(body.language, body.items), 'utf8');
+  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half']).default('standard'), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional() }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
+  const data = Buffer.from(labelPayload(body.language, body.items, body.size), 'utf8');
   const count = body.items.reduce((a, i) => a + i.copies, 0);
   if (body.localPrinter) {
     if (!serverHasPrinters()) throw new AppError(400, 'USE_BRIDGE', 'The online head-office server has no printers: print through this PC (print window) or its device bridge');

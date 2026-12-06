@@ -623,7 +623,7 @@ export function IntegrationsPage() {
   const startNew = (kind: IntegrationKind, provider: string) => {
     setError(null);
     setEtrDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? 'KRA eTIMS' : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);
@@ -730,7 +730,7 @@ export function IntegrationsPage() {
                 {r.lastTest?.at && !r.lastTest.ok && r.lastTest.message && <p className="mt-2 rounded-md bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-200">{r.lastTest.message}</p>}
                 <div className="mt-4 flex flex-wrap gap-1.5 border-t border-ink-100 pt-3 dark:border-ink-800">
                   <Button size="sm" onClick={() => { setTestTo(''); setTesting(r); }}><Icon name="check" className="h-3.5 w-3.5" />Test</Button>
-                  <Button size="sm" variant="secondary" onClick={() => { setError(null); setEdit({ ...r, settings: r.kind === 'etims' ? { ...r.settings, tin: r.settings?.tin || me?.tenant.settings?.taxPin || '', bhfId: r.settings?.bhfId || '00' } : r.settings, secrets: {} }); }}>Configure</Button>
+                  <Button size="sm" variant="secondary" onClick={() => { setError(null); setEdit({ ...r, settings: r.kind === 'etims' && r.provider !== 'mock' ? { ...r.settings, tin: r.settings?.tin || me?.tenant.settings?.taxPin || '', bhfId: r.settings?.bhfId || '00' } : r.settings, secrets: {} }); }}>Configure</Button>
                   {r.kind === 'mpesa' && <Button size="sm" variant="secondary" onClick={() => setC2b(r)}>Register C2B URLs</Button>}
                   {r.kind === 'etims' && <Button size="sm" variant="secondary" onClick={() => api<{ data: any }>(`/settings/integrations/${r.id}/etims/initialize`, { body: {} }).then((x) => { toast.success(x.data.cuSerial ? `Tremol connected: CU ${x.data.cuSerial}` : `eTIMS device initialised: SCU ${x.data.sdcId ?? 'ready'}`); q.refetch(); }).catch((err) => { q.refetch(); toast.error(err); })}>Initialise device</Button>}
                   {r.enabled
@@ -813,7 +813,9 @@ export function IntegrationsPage() {
                 <Field label="Name"><Input value={edit.name} placeholder="Shown to staff, e.g. Main Paybill" onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
               </div>
               <div role="radiogroup" aria-label="Environment" className="grid gap-2 sm:grid-cols-2">
-                {[{ v: 'sandbox', t: 'Test mode', d: 'Sandbox credentials, no real money or messages' }, { v: 'production', t: 'Live', d: 'Real payments, real messages' }].map((o) => (
+                {(edit.kind === 'etims' && edit.provider === 'mock'
+                  ? [{ v: 'sandbox', t: 'Test mode', d: 'Local simulator only; no KRA requests or real tax receipts' }]
+                  : [{ v: 'sandbox', t: 'Test mode', d: 'Sandbox credentials, no real money or messages' }, { v: 'production', t: 'Live', d: 'Real payments, real messages' }]).map((o) => (
                   <button key={o.v} type="button" role="radio" aria-checked={edit.environment === o.v} onClick={() => setEdit({ ...edit, environment: o.v })}
                     className={cx('rounded-lg border p-3 text-left transition', edit.environment === o.v ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500 dark:bg-brand-500/10' : 'border-ink-200 hover:border-ink-300 dark:border-ink-700')}>
                     <span className="block text-sm font-semibold">{o.t}</span><span className="block text-xs text-ink-500">{o.d}</span>
@@ -859,14 +861,14 @@ export function IntegrationsPage() {
             ) : (<>
             {edit.provider === 'etr' && <EtrFinder edit={edit} setEdit={setEdit} />}
             <fieldset className="space-y-3">
-              <legend className="mb-1 text-xs font-bold uppercase tracking-wide text-ink-500">Account details</legend>
+              <legend className="mb-1 text-xs font-bold uppercase tracking-wide text-ink-500">{edit.kind === 'etims' && edit.provider === 'mock' ? 'Simulator' : 'Account details'}</legend>
               <div className="grid gap-3 sm:grid-cols-2">
                 {edit.kind === 'payment' && info?.fields.filter((f) => !f.secret).map((f) => f.options ? (
                   <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`} hint={f.help}><Select value={edit.settings?.[f.key] ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [f.key]: e.target.value } })} options={[{ value: '', label: 'Select…' }, ...f.options]} /></Field>
                 ) : (
                   <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`} hint={f.help}><Input value={edit.settings?.[f.key] ?? ''} placeholder={f.placeholder} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [f.key]: e.target.value } })} /></Field>
                 ))}
-                {(PROVIDER_FIELDS[edit.provider]?.settings ?? []).map(([k, l]) => edit.provider === 'etr' && (
+                {(edit.kind === 'etims' && edit.provider === 'mock' ? [] : PROVIDER_FIELDS[edit.provider]?.settings ?? []).map(([k, l]) => edit.provider === 'etr' && (
                   (k === 'url' && !['http', 'tremol'].includes(edit.settings?.connection ?? 'http'))
                   || (['invoicePath', 'statusPath'].includes(k) && (edit.settings?.connection ?? 'http') !== 'http')
                   || (['inbox', 'outbox'].includes(k) && edit.settings?.connection !== 'folder')
@@ -884,6 +886,7 @@ export function IntegrationsPage() {
                 ))}
               </div>
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Products need a matching 1–5 digit PLU programmed on the fiscal unit. Map each used KRA tax code to the unit’s VAT class. For non-cash tenders, its payment slot label must include the matching method (card, bank, mobile/M-Pesa, credit/account, or other). Afey checks the device status, PLUs, VAT rates, and receipt total before closing. The bundled ZFP SDK does not define KRA signatures; use a Kenya KRA-enabled program that returns the CU invoice number and QR fields.</p>}
+              {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test KRA item registration, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, serial number, VSCU address, or keys. Every simulated receipt is marked as a simulation and has no KRA verification QR.</p>}
               {edit.kind === 'mpesa' && edit.provider === 'daraja' && <Checkbox label="Double-check every callback with an STK status query" checked={Boolean(edit.settings?.verifyCallbacksWithQuery)} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, verifyCallbacksWithQuery: v } })} />}
             </fieldset>
             {((edit.kind === 'payment' && info?.fields.some((f) => f.secret)) || (PROVIDER_FIELDS[edit.provider]?.secrets ?? []).length > 0) && (

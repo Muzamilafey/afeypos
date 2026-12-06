@@ -473,6 +473,7 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const body = parse(z.object({
     csv: z.string().min(1).max(5_000_000).optional(),
     rows: z.array(z.record(z.string(), importCell)).max(10_000).optional(),
+    openingWarehouseId: objectId.optional(),
     commit: z.boolean().default(false),
   }).refine((b) => b.csv || b.rows, 'Send a file'), req.body);
   const rows = body.rows ?? parseCsv(body.csv!);
@@ -480,9 +481,20 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   if (!rows.length) throw badRequest('The file has no products');
   const cats = new Map((await Category.find({}).lean()).map((c) => [c.name.toLowerCase(), c._id]));
   const brands = new Map((await Brand.find({}).lean()).map((b) => [b.name.toLowerCase(), b._id]));
+  // Resolve existing SKUs and barcode owners in two bulk reads instead of one query per spreadsheet row.
+  const skuInputs = [...new Set(rows.map((r) => (r.sku ?? '').trim()).filter(Boolean))];
+  const barcodeInputs = [...new Set(rows.map((r) => (r.barcode ?? '').replace(/\s/g, '')).filter(Boolean))];
+  const barcodeSet = new Set(barcodeInputs);
+  const [existingProducts, barcodeProducts] = await Promise.all([
+    skuInputs.length ? Product.find({ sku: { $in: skuInputs } }, { _id: 1, sku: 1, allowFractional: 1 }).lean() : [],
+    barcodeInputs.length ? Product.find({ 'barcodes.code': { $in: barcodeInputs } }, { _id: 1, sku: 1, name: 1, barcodes: 1 }).lean() : [],
+  ]);
+  const existingBySku = new Map(existingProducts.map((p) => [p.sku, p]));
+  const barcodeOwner = new Map<string, typeof barcodeProducts[number]>();
+  for (const product of barcodeProducts) for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
   const results: { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }[] = [];
   const toMoney = (v: string | undefined) => (v === undefined || v === '' ? undefined : Math.round(Number(String(v).replace(/[, ]/g, '')) * 100));
-  const prepared: { sku: string; data: Record<string, unknown>; exists: boolean }[] = [];
+  const prepared: { sku: string; data: Record<string, unknown>; exists: boolean; openingStock: number }[] = [];
   const skus = new Map<string, number>();
   const codes = new Map<string, number>();
   for (const [i, r] of rows.entries()) {
@@ -493,16 +505,23 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       if (!sku) throw new Error('SKU is missing');
       if (skus.has(sku.toLowerCase())) throw new Error(`SKU ${sku} is also on row ${skus.get(sku.toLowerCase())}`);
       skus.set(sku.toLowerCase(), rowNo);
-      const nums = ['cost', 'retail', 'taxRatePercent', 'reorderLevel', 'openingStock'].filter((k) => r[k] && Number.isNaN(Number(String(r[k]).replace(/[, ]/g, ''))));
+      const nums = ['cost', 'retail', 'taxRatePercent', 'reorderLevel', 'openingStock'].filter((k) => r[k] && !Number.isFinite(Number(String(r[k]).replace(/[, ]/g, ''))));
       if (nums.length) throw new Error(`Not a number: ${nums.join(', ')}`);
+      const openingStock = r.openingStock === undefined || r.openingStock === '' ? 0 : Number(String(r.openingStock).replace(/[, ]/g, ''));
+      if (openingStock < 0) throw new Error('Opening stock cannot be negative');
+      const fractionalText = (r.allowFractional ?? '').toLowerCase();
+      if (fractionalText && !['yes', 'y', 'true', '1', 'no', 'n', 'false', '0'].includes(fractionalText)) throw new Error('Allow fractional must be Yes or No');
+      const allowFractional = fractionalText ? ['yes', 'y', 'true', '1'].includes(fractionalText) : false;
       if (!r.retail || Number(toMoney(r.retail)) <= 0) throw new Error('Selling price is missing');
       const warnings: string[] = [];
-      const existing = await Product.findOne({ sku }, { _id: 1 }).lean();
+      const existing = existingBySku.get(sku);
+      if (openingStock > 0 && existing) warnings.push('Opening stock is only applied to new products; the existing stock balance is unchanged.');
+      if (openingStock > 0 && !existing && body.commit && !body.openingWarehouseId) throw new Error('Choose a warehouse for this product’s opening stock');
       const barcode = (r.barcode ?? '').replace(/\s/g, '');
       if (barcode) {
         if (codes.has(barcode)) throw new Error(`Barcode ${barcode} is also on row ${codes.get(barcode)}`);
         codes.set(barcode, rowNo);
-        const owner = await Product.findOne({ 'barcodes.code': barcode }, { sku: 1, name: 1 }).lean();
+        const owner = barcodeOwner.get(barcode);
         if (owner && String(owner._id) !== String(existing?._id)) throw new Error(`Barcode ${barcode} already belongs to ${owner.name} (${owner.sku})`);
       }
       let categoryId: Types.ObjectId | undefined;
@@ -532,6 +551,8 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       const image = r.image && /^\/api\/v1\/files\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(r.image) ? r.image : undefined;
       const baseUnit = (r.baseUnit || 'pc').toLowerCase();
       const type = (r.type || 'stock').toLowerCase().replace(/[\s-]+/g, '_');
+      if (openingStock > 0 && !['stock', ''].includes(type)) throw new Error('Opening stock can only be set for stock items');
+      if (openingStock > 0 && !Number.isInteger(openingStock) && !(allowFractional || existing?.allowFractional)) throw new Error('Fractional opening stock requires Allow fractional = Yes');
       const active = (r.active ?? '').toLowerCase();
       const data: Record<string, unknown> = {
         name: r.name, type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
@@ -542,10 +563,11 @@ router.post('/products-import', requirePermission('products.manage'), async (req
         taxRateBp: r.taxRatePercent === undefined || r.taxRatePercent === '' ? null : Math.round(Number(r.taxRatePercent) * 100),
         reorderLevel: Number(r.reorderLevel || 0),
         active: !['false', 'no', 'n', '0', 'inactive'].includes(active),
+        ...(fractionalText ? { allowFractional } : {}),
         ...(image ? { images: [image] } : {}),
       };
       if (barcode) data.barcodes = [{ code: barcode, unitCode: baseUnit }];
-      prepared.push({ sku, data, exists: Boolean(existing) });
+      prepared.push({ sku, data, exists: Boolean(existing), openingStock });
       results.push({ row: rowNo, sku, action: existing ? 'update' : 'create', ...(warnings.length ? { warnings } : {}) });
     } catch (e: any) {
       results.push({ row: rowNo, sku, action: 'error', error: e.message });
@@ -553,12 +575,18 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   }
   const errors = results.filter((r) => r.action === 'error').length;
   if (body.commit && errors === 0) {
+    if (prepared.some((p) => !p.exists && p.openingStock > 0) && body.openingWarehouseId && !(await Warehouse.exists({ _id: body.openingWarehouseId }))) throw notFound('Warehouse');
     await withTransaction(async () => {
       for (const p of prepared) {
         if (p.exists) await Product.updateOne({ sku: p.sku }, { $set: p.data });
         else {
           const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, ...rest } = p.data as any;
-          await Product.create([{ sku: p.sku, units: [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1 }], prices: { retail, wholesale, contractor }, ...rest }]);
+          const [product] = await Product.create([{ sku: p.sku, units: [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1 }], prices: { retail, wholesale, contractor }, ...rest }]);
+          if (p.openingStock > 0 && body.openingWarehouseId) {
+            const stockInput = { productId: product._id, warehouseId: body.openingWarehouseId, qty: p.openingStock, unitCostCents: product.costCents ?? 0, reason: 'Opening stock from product import', ref: { type: 'Product', id: product._id, number: product.sku }, userId: req.auth!.userId };
+            if (env().DEPLOYMENT_MODE === 'hq' && !(await ownsWarehouse(body.openingWarehouseId))) await requestRemoteStock(stockInput);
+            else await applyMovement({ product, ...stockInput, type: 'opening' });
+          }
         }
       }
     });
