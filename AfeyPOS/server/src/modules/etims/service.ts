@@ -7,12 +7,12 @@
  * and are listed for the owner to fix. Receipts print the signature and the KRA QR code once signed.
  */
 import { Types } from 'mongoose';
-import { Counter, Customer, IntegrationConfig, Job, Product, Sale, SaleReturn, Tenant, User } from '../../models/index.js';
+import { Counter, Customer, FiscalTransaction, IntegrationConfig, Job, Product, Sale, SaleReturn, Tenant, User } from '../../models/index.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { enqueue, registerJob } from '../../jobs/queue.js';
 import { IntegrationError } from '../../integrations/http.js';
 import { etimsDate, type EtimsSale, type EtimsSaleLine } from '../../integrations/etims/client.js';
-import type { EtrSignature } from '../../integrations/etims/etr.js';
+import { EtrGateway, type EtrSignature } from '../../integrations/etims/etr.js';
 import { FISCAL_OPEN, statusForError, type FiscalSignature, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
 import { configsForTill, findActiveConfig, openSecrets } from '../integrations/configs.js';
 import { etimsGateway, fiscalAdapter } from './adapters.js';
@@ -298,6 +298,28 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
       // Maybe sent before: ask the device first, never send blindly.
       const maybeSent = (prev === 'awaiting_confirmation' || prev === 'processing') && !doc.etims.resendConfirmedBy;
       if (maybeSent) {
+        const unmappedEtrAnswer = cfg.provider === 'etr' && /^(?:ETR device did not sign the invoice:|ETR program answered without a recognized CU invoice number:)/.test(String(doc.etims.error ?? ''));
+        if (unmappedEtrAnswer) {
+          const saved = await FiscalTransaction.findOne({ docId: doc._id, operation, response: { $exists: true, $ne: null } }).sort({ at: -1 }).lean();
+          if (saved?.response) {
+            try {
+              const signature = new EtrGateway({
+                connection: cfg.settings?.connection === 'folder' || cfg.settings?.connection === 'simulator' ? cfg.settings.connection : 'http',
+                url: cfg.settings?.url, invoicePath: cfg.settings?.invoicePath, inbox: cfg.settings?.inbox, outbox: cfg.settings?.outbox,
+                cuSerial: cfg.settings?.cuSerial, timeoutSeconds: Number(cfg.settings?.timeoutSeconds) || undefined,
+                fieldInvoice: cfg.settings?.fieldInvoice, fieldSerial: cfg.settings?.fieldSerial, fieldQr: cfg.settings?.fieldQr, fieldDate: cfg.settings?.fieldDate,
+                statusPath: cfg.settings?.statusPath || undefined,
+              }).parseSignature(saved.response);
+              await settle({ ...signedFields(cfg, signature, 'device') });
+              await model.updateOne({ _id: id }, { $unset: { 'etims.error': 1, 'etims.claimUntil': 1, 'etims.resendConfirmedBy': 1 } });
+              await logFiscal({ cfg, operation: 'reconcile', doc: ref, outcome: 'signed', ok: true, response: signature, note: 'Reprocessed the saved ETR answer using the configured CU invoice field; the invoice was not resent.' });
+              await recordHealth(cfg._id, true, 'Recovered the CU invoice number from the saved ETR answer');
+              return;
+            } catch {
+              // Still no recognized CU number with the current mapping; continue to a documented status query or manual reconciliation.
+            }
+          }
+        }
         if (caps.transactionStatus) {
           const t0 = Date.now();
           try {

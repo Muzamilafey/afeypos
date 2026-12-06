@@ -44,7 +44,7 @@ beforeAll(async () => {
   t = await registerTenant(ctx.api, 'fiscalshop', 'supermarket', {}, ['etims']);
   till = t.locations.tills[0]._id;
   await openShift(t.client, till);
-  product = await createProduct(t.client, { name: 'Rice 1kg', sku: 'RICE1', prices: { retail: 11600 }, taxRateBp: 1600, openingStock: [{ warehouseId: t.locations.warehouses[0]._id, qty: 200 }] });
+  product = await createProduct(t.client, { name: 'Rice 1kg', sku: 'RICE1', prices: { retail: 11600 }, taxRateBp: 1600, etims: { itemClsCd: '5059690800' }, openingStock: [{ warehouseId: t.locations.warehouses[0]._id, qty: 200 }] });
   const c = await t.client.post('/settings/integrations', { kind: 'etims', provider: 'mock', name: 'Simulated eTIMS', settings: { tin: 'P051234567X', bhfId: '00', dvcSrlNo: 'DVC-9' } });
   mockId = c.body.data.id;
   await t.client.post(`/settings/integrations/${mockId}/etims/initialize`, {});

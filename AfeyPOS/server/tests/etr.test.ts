@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setupApp, teardown, registerTenant, createProduct, openShift, rid, type Ctx } from './helpers.js';
 import { drainJobs } from '../src/jobs/queue.js';
-import { Job } from '../src/models/index.js';
+import { Job, Sale } from '../src/models/index.js';
 import { runAsPlatform } from '../src/lib/context.js';
 import { EtrGateway, parseEtrAnswer, readEtrSignature } from '../src/integrations/etims/etr.js';
 
@@ -39,6 +39,27 @@ describe('reading the ETR program\'s answer', () => {
     expect(parseEtrAnswer('CU Invoice Number = 0040\r\nqrCode: https://k/q')).toEqual({ 'CU Invoice Number': '0040', qrCode: 'https://k/q' });
     expect(readEtrSignature({ result: { invoice: { no: 'X1' } } }, { connection: 'http', fieldInvoice: 'result.invoice.no', cuSerial: 'CU-9' })).toMatchObject({ cuInvoiceNo: 'X1', cuSerial: 'CU-9' });
     expect(() => readEtrSignature({ error: 'Paper out' }, { connection: 'http' })).toThrow(/Paper out/);
+  });
+
+  it('finds normalized fiscal invoice field names several objects deep', () => {
+    expect(readEtrSignature({ data: { response: { fiscal: { cu_invoice_no: '0040123450000000013' } } } }, { connection: 'http' }))
+      .toMatchObject({ cuInvoiceNo: '0040123450000000013' });
+  });
+
+  it('treats an unrecognized successful answer as uncertain and lists invoice-like field paths', async () => {
+    const program = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, result: { fiscal_doc_no: 'device-generated-42' } }));
+    });
+    await new Promise<void>((r) => program.listen(0, '127.0.0.1', () => r()));
+    const port = (program.address() as any).port;
+    try {
+      const gateway = new EtrGateway({ connection: 'http', url: `http://127.0.0.1:${port}` });
+      await expect(gateway.saveSale({ invcNo: 1, trdInvcNo: 'SALE-1', rcptTyCd: 'S', itemList: [] } as any))
+        .rejects.toThrow(/uncertain|may have been signed|fiscal_doc_no/i);
+    } finally {
+      program.close();
+    }
   });
 });
 
@@ -108,6 +129,77 @@ describe('ETR device on the Afey POS computer', () => {
       expect(credit?.inv).toMatchObject({ relevantInvoiceNumber: signed.cuInvoiceNo, originalReceipt: sale.body.data.number });
     } finally {
       program.close();
+    }
+  });
+
+  it('does not resend a 2xx invoice when its answer field is not recognized', async () => {
+    let posts = 0;
+    let statusChecks = 0;
+    const program = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url?.startsWith('/status/')) {
+        statusChecks += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: { fiscal: { cu_invoice_no: '0040123450000000014' } } }));
+        return;
+      }
+      if (req.method !== 'POST') return res.writeHead(200).end('ETR program');
+      posts += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, result: { fiscal_doc_no: 'device-generated-14' } }));
+      });
+    });
+    await new Promise<void>((r) => program.listen(0, '127.0.0.1', () => r()));
+    const port = (program.address() as any).port;
+    try {
+      const cfg = await addEtr('ETR status lookup', { connection: 'http', url: `http://127.0.0.1:${port}`, statusPath: '/status/{invoiceNumber}' });
+      const sale = await sell(cfg.body.data.id);
+      await runJobs();
+      expect((await t.client.get(`/sales/${sale.body.data._id}`)).body.data.etims.status).toBe('awaiting_confirmation');
+
+      // Upgrade path for transactions rejected by the older parser: never resend the already answered invoice.
+      await runAsPlatform(() => Sale.updateOne({ _id: sale.body.data._id }, { $set: { 'etims.status': 'rejected', 'etims.error': 'ETR device did not sign the invoice: the answer has no CU invoice number.' } }));
+      await t.client.post('/etims/retry', { kind: 'sale', id: sale.body.data._id });
+      await runJobs();
+
+      const signed = (await t.client.get(`/sales/${sale.body.data._id}`)).body.data.etims;
+      expect(signed).toMatchObject({ status: 'signed', via: 'status_query', cuInvoiceNo: '0040123450000000014' });
+      expect(posts).toBe(1);
+      expect(statusChecks).toBeGreaterThan(0);
+    } finally {
+      await new Promise<void>((resolve) => program.close(() => resolve()));
+    }
+  });
+
+  it('reprocesses a saved answer after its CU invoice field is mapped without resending', async () => {
+    let posts = 0;
+    const program = http.createServer((req, res) => {
+      if (req.method !== 'POST') return res.writeHead(200).end('ETR program');
+      posts += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true, data: { receipt: { invoice_identifier: 'KRA-ETR-000015' } } }));
+      });
+    });
+    await new Promise<void>((r) => program.listen(0, '127.0.0.1', () => r()));
+    const port = (program.address() as any).port;
+    try {
+      const cfg = await addEtr('ETR custom answer', { connection: 'http', url: `http://127.0.0.1:${port}` });
+      const sale = await sell(cfg.body.data.id);
+      await runJobs();
+      expect((await t.client.get(`/sales/${sale.body.data._id}`)).body.data.etims.status).toBe('awaiting_confirmation');
+
+      await t.client.patch(`/settings/integrations/${cfg.body.data.id}`, { settings: { fieldInvoice: 'data.receipt.invoice_identifier' } });
+      await t.client.post('/etims/retry', { kind: 'sale', id: sale.body.data._id });
+      await runJobs();
+
+      const signed = (await t.client.get(`/sales/${sale.body.data._id}`)).body.data.etims;
+      expect(signed).toMatchObject({ status: 'signed', via: 'device', cuInvoiceNo: 'KRA-ETR-000015' });
+      expect(posts).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => program.close(() => resolve()));
     }
   });
 

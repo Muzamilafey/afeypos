@@ -114,6 +114,48 @@ function first(obj: any, own: string | undefined, names: string[]) {
   return undefined;
 }
 
+const DEEP_INVOICE_FIELDS = [
+  'cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'controlUnitInvoiceNo', 'CUIN',
+  'invoiceNumberCU', 'cu_invoice_number', 'cu_invoice_no', 'middlewareInvoiceNumber', 'fiscalInvoiceNumber', 'fiscalInvoiceNo',
+];
+
+function normalizedKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Some vendor wrappers put the fiscal response several objects deep and vary underscores/capitalization. */
+function deepInvoiceField(answer: any) {
+  const names = new Set(DEEP_INVOICE_FIELDS.map(normalizedKey));
+  const visit = (node: any, depth: number): string | undefined => {
+    if (!node || typeof node !== 'object' || depth > 8) return undefined;
+    for (const [key, value] of Object.entries(node)) {
+      if (names.has(normalizedKey(key)) && value != null && value !== '' && typeof value !== 'object') return String(value);
+    }
+    for (const value of Object.values(node)) {
+      const hit = visit(value, depth + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return visit(answer, 0);
+}
+
+/** Report field paths, never values, so the operator can configure an unfamiliar vendor response safely. */
+function invoiceLikePaths(answer: any) {
+  const paths: string[] = [];
+  const visit = (node: any, prefix: string, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 8 || paths.length >= 8) return;
+    for (const [key, value] of Object.entries(node)) {
+      const current = prefix ? `${prefix}.${key}` : key;
+      if (/invoice|cuin|fiscal|receiptno/i.test(key) && value != null && typeof value !== 'object') paths.push(current);
+      else visit(value, current, depth + 1);
+      if (paths.length >= 8) return;
+    }
+  };
+  visit(answer, '', 0);
+  return paths;
+}
+
 /** Parses an answer file: JSON, or "key=value" / "key: value" lines. */
 export function parseEtrAnswer(text: string): any {
   const t = text.trim().replace(/^\uFEFF/, '');
@@ -129,10 +171,13 @@ export function parseEtrAnswer(text: string): any {
 export function readEtrSignature(answer: any, cfg: EtrConfig): EtrSignature {
   const error = first(answer, undefined, ['error', 'errorMessage', 'message_error']);
   const ok = first(answer, undefined, ['success', 'ok', 'status']);
-  const invoice = first(answer, cfg.fieldInvoice, ['cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'CUIN', 'invoiceNumberCU', 'cu_invoice_number', 'MiddlewareInvoiceNumber', 'InvoiceNumber']);
+  const invoice = first(answer, cfg.fieldInvoice, ['cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'CUIN', 'invoiceNumberCU', 'cu_invoice_number', 'MiddlewareInvoiceNumber', 'InvoiceNumber'])
+    ?? deepInvoiceField(answer);
   if (!invoice) {
     const why = error ?? (ok && /false|fail|error/i.test(ok) ? `the device answered "${ok}"` : 'the answer has no CU invoice number');
-    throw new IntegrationError(`ETR device did not sign the invoice: ${why}. If it signed, set the answer's field name in the configuration.`, 422, answer, false);
+    const fields = invoiceLikePaths(answer);
+    const hint = fields.length ? ` Invoice-like response fields: ${fields.join(', ')}.` : '';
+    throw new FiscalUncertainError(`ETR program answered without a recognized CU invoice number: ${why}.${hint} The invoice may have been signed; check the device journal before retrying. Configure the CU invoice field or reconcile the sale.`, answer);
   }
   const serial = first(answer, cfg.fieldSerial, ['cuSerialNumber', 'cuSerialNo', 'controlUnitSerialNumber', 'CUSN', 'serialNumber', 'cu_serial_number', 'SerialNumber']) ?? cfg.cuSerial ?? '';
   const qr = first(answer, cfg.fieldQr, ['qrCode', 'qrUrl', 'verificationUrl', 'verifyUrl', 'qr_code', 'QRCode', 'link']);
@@ -164,6 +209,11 @@ export class EtrGateway implements EtimsGateway {
   static simulated: EtrInvoice[] = [];
   static simulatedSigned = new Map<string, EtrSignature>();
   constructor(private cfg: EtrConfig, private seller: { name?: string; pin?: string } = {}) {}
+
+  /** Re-parse a saved device reply after an operator maps its CU invoice field. This never resends the invoice. */
+  parseSignature(answer: unknown) {
+    return readEtrSignature(answer, this.cfg);
+  }
 
   private timeout() {
     return Math.min(120, Math.max(5, Number(this.cfg.timeoutSeconds) || 30)) * 1000;
