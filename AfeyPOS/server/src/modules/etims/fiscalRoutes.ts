@@ -192,7 +192,7 @@ router.post('/fiscal/transactions/:kind/:id/reconcile', MANAGE, async (req, res)
       curRcptNo: body.rcptNo ?? 0, totRcptNo: body.rcptNo ?? 0, intrlData: body.intrlData ?? '', rcptSign: body.rcptSign ?? body.cuInvoiceNo!, sdcDateTime: body.sdcDateTime ?? '',
       sdcId: body.cuSerial, ...(etr ? { cuInvoiceNo: body.cuInvoiceNo, cuSerial: body.cuSerial ?? cfg.settings?.cuSerial ?? '', qrUrl: body.qrUrl } : {}),
     };
-    await model.updateOne({ _id: doc._id }, { $set: { ...signedFields(cfg, sig, 'manual'), 'etims.reconciledBy': req.auth!.userId, 'etims.reconciledAt': now, 'etims.reconcileNote': body.note }, $unset: { 'etims.error': 1, 'etims.claimUntil': 1 } });
+    await model.updateOne({ _id: doc._id }, { $set: { ...signedFields(cfg, sig, 'manual', doc.etims.invcNo), 'etims.reconciledBy': req.auth!.userId, 'etims.reconciledAt': now, 'etims.reconcileNote': body.note }, $unset: { 'etims.error': 1, 'etims.claimUntil': 1 } });
     outcome = 'signed';
   } else {
     await model.updateOne({ _id: doc._id }, { $set: { 'etims.status': 'failed', 'etims.error': `Marked as not fiscalized: ${body.note}`, 'etims.reconciledBy': req.auth!.userId, 'etims.reconciledAt': now, 'etims.reconcileNote': body.note, 'etims.statusChangedAt': now }, $unset: { 'etims.claimUntil': 1 } });

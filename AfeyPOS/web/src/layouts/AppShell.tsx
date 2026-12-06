@@ -46,7 +46,7 @@ export function AppShell() {
   const [menu, setMenu] = useState(false);
   const [search, setSearch] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
-  const sync = useQuery({ queryKey: ['sync-indicator'], queryFn: () => api<{ data: { role: string; online?: boolean; lastSuccessAt?: string | null; lastError?: string | null } }>('/sync/indicator').then((r) => r.data), enabled: me?.deploymentMode === 'branch', refetchInterval: 15_000 });
+  const sync = useQuery({ queryKey: ['sync-indicator'], queryFn: () => api<{ data: { role: string; online?: boolean; lastSuccessAt?: string | null; lastError?: string | null } }>('/sync/indicator').then((r) => r.data), enabled: me?.deploymentMode === 'branch', retry: false, refetchOnWindowFocus: false, refetchInterval: (query) => query.state.error ? false : 15_000 });
   const alerts = useQuery({ queryKey: ['stock-alert-count'], queryFn: () => api<{ data: { counts: { total: number } } }>('/inventory/alerts', { query: { summary: 'true' } }).then((r) => r.data.counts.total), enabled: Boolean(me) && can('inventory.read') && has('inventory'), refetchInterval: 120_000 });
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<{ data: any }>('/reports/dashboard').then((r) => r.data), enabled: Boolean(me) && can('reports.read') && has('reports'), refetchInterval: 60_000 });
 

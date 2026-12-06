@@ -17,7 +17,7 @@ interface KRAItemClassList {
   updatedAt?: string;
 }
 
-/** Choose an active 10-digit class from KRA's synchronized list, or enter a code confirmed with KRA. */
+/** Choose a KRA class or enter a numeric simulator/reference code. */
 export function EtimsItemClassPicker({ value, onChange }: { value: string; onChange: (code: string) => void }) {
   const { can } = useAuth();
   const [open, setOpen] = useState(false);
@@ -51,17 +51,18 @@ export function EtimsItemClassPicker({ value, onChange }: { value: string; onCha
   }
 
   return (
-    <Field label="KRA item classification" hint="Use an active 10-digit code from the KRA item-class list. The POS does not invent or pad classification codes.">
+    <Field label="Item classification" hint="Choose a synced KRA code for live VSCU. Simulator/reference codes may use up to 32 digits; live KRA VSCU requires an active 10-digit code.">
       <div className="space-y-2">
         <div className="flex gap-2">
-          <Input inputMode="numeric" maxLength={10} value={value} placeholder="10-digit KRA code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 10))} />
+          <Input inputMode="numeric" maxLength={32} value={value} placeholder="Search or enter a code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 32))} />
           <button type="button" onClick={() => setOpen((current) => !current)}
             className="shrink-0 rounded-md border border-ink-200 px-3 text-sm font-semibold text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800">
             {open ? 'Close' : 'Choose'}
           </button>
         </div>
         {known && !open && <div className="text-xs text-emerald-600">{known.name} · {known.code}</div>}
-        {value && !known && !open && <div className="text-xs text-amber-700">This code is not in the cached active KRA list. Confirm it before registering this product.</div>}
+        {value && !open && value.length !== 10 && <div className="text-xs text-amber-700">Saved for simulator/reference use. Live KRA VSCU needs an active 10-digit code.</div>}
+        {value && !known && value.length === 10 && !open && <div className="text-xs text-amber-700">This code is not in the cached active KRA list. Confirm it before registering this product.</div>}
         {open && (
           <div className="rounded-lg border border-ink-100 bg-white p-2 dark:border-ink-800 dark:bg-ink-900">
             <div className="flex gap-2">

@@ -4,7 +4,7 @@
  * Checkout never waits for KRA: inside the sale's transaction we reserve the next eTIMS invoice number for
  * the branch's device and queue a durable job. The job submits the invoice and stores the receipt
  * signature; connectivity failures retry with backoff (for days if needed), KRA validation errors stop
- * and are listed for the owner to fix. Receipts print the signature and the KRA QR code once signed.
+ * and are listed for the owner to fix. Receipts print the KRA/device QR or a clearly labeled local simulator QR.
  */
 import { Types } from 'mongoose';
 import { Counter, Customer, FiscalTransaction, IntegrationConfig, Job, Product, Sale, SaleReturn, Tenant, User } from '../../models/index.js';
@@ -21,6 +21,10 @@ import { logFiscal, recordHealth, withDeviceLock } from './fiscal.js';
 type Cfg = InstanceType<typeof IntegrationConfig>;
 
 export { etimsGateway } from './adapters.js';
+
+export function isEtimsSimulator(cfg: { provider: string; settings?: Record<string, any> | null }) {
+  return cfg.provider === 'mock' || (cfg.provider === 'etr' && cfg.settings?.connection === 'simulator');
+}
 
 /** KRA tax type from the line's VAT rate unless the product overrides it. */
 export function taxType(rateBp: number | null | undefined, override?: string | null): 'A' | 'B' | 'C' | 'D' | 'E' {
@@ -104,7 +108,7 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
   if (!(await saleHasSendableLine(saleId))) return;
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
-  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date(), simulated: cfg.provider === 'mock' } } });
+  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg) } } });
   await enqueue('etims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `etims:sale:${saleId}` });
 }
 
@@ -115,12 +119,22 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
   if (!cfg) return;
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
-  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date() } } });
+  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg) } } });
   await enqueue('etims.submit', { kind: 'return', id: String(returnId) }, { maxAttempts: 60, dedupeKey: `etims:return:${returnId}` });
 }
 
-export function etimsQrUrl(cfg: Cfg, rcptSign: string) {
-  if (cfg.provider === 'mock') return '';
+export function etimsQrUrl(cfg: Cfg, rcptSign: string, details: { invoiceNo?: number; receiptNo?: number; cuInvoiceNo?: string; cuSerial?: string } = {}) {
+  if (isEtimsSimulator(cfg)) {
+    const data = new URLSearchParams({
+      mode: cfg.provider === 'mock' ? 'etims-simulator' : 'etr-simulator',
+      invoice: details.invoiceNo == null ? '' : String(details.invoiceNo),
+      receipt: details.receiptNo == null ? '' : String(details.receiptNo),
+      cuInvoice: details.cuInvoiceNo ?? '',
+      cuSerial: details.cuSerial ?? cfg.settings?.cuSerial ?? cfg.settings?.sdcId ?? 'SIMULATOR',
+      signature: rcptSign,
+    });
+    return `afeypos-sim://receipt?${data.toString()}`;
+  }
   const host = cfg.environment === 'production' ? 'https://etims.kra.go.ke' : 'https://etims-sbx.kra.go.ke';
   return `${host}/common/link/etims/receipt/indexEtimsReceiptData?Data=${cfg.settings?.tin ?? ''}${cfg.settings?.bhfId ?? '00'}${rcptSign}`;
 }
@@ -228,14 +242,17 @@ async function buildCreditNote(ret: any, requireKraClassification: boolean): Pro
 }
 
 /** The fields stored when the device or KRA signed (or a status query found the signature). */
-export function signedFields(cfg: Cfg, sig: FiscalSignature, via: 'device' | 'status_query' | 'manual') {
+export function signedFields(cfg: Cfg, sig: FiscalSignature, via: 'device' | 'status_query' | 'manual', invoiceNo?: number) {
   const etr = cfg.provider === 'etr' ? (sig as EtrSignature) : null;
   return {
     'etims.status': 'signed', 'etims.rcptNo': sig.curRcptNo, 'etims.totRcptNo': sig.totRcptNo, 'etims.intrlData': sig.intrlData, 'etims.rcptSign': sig.rcptSign,
     'etims.sdcId': sig.sdcId ?? cfg.settings?.sdcId, 'etims.mrcNo': sig.mrcNo ?? cfg.settings?.mrcNo, 'etims.sdcDateTime': sig.sdcDateTime, 'etims.signedAt': new Date(),
-    'etims.via': via, 'etims.statusChangedAt': new Date(), 'etims.simulated': cfg.provider === 'mock',
+    'etims.via': via, 'etims.statusChangedAt': new Date(), 'etims.simulated': isEtimsSimulator(cfg),
     // The ETR device gives its own CU invoice number and QR link; eTIMS receipts link to KRA's eTIMS page.
-    ...(etr ? { 'etims.device': 'etr', 'etims.cuInvoiceNo': etr.cuInvoiceNo, 'etims.cuSerial': etr.cuSerial, 'etims.qrUrl': etr.qrUrl ?? '' } : { 'etims.qrUrl': etimsQrUrl(cfg, sig.rcptSign) }),
+    ...(etr ? {
+      'etims.device': 'etr', 'etims.cuInvoiceNo': etr.cuInvoiceNo, 'etims.cuSerial': etr.cuSerial,
+      'etims.qrUrl': etr.qrUrl ?? (isEtimsSimulator(cfg) ? etimsQrUrl(cfg, sig.rcptSign, { invoiceNo, receiptNo: sig.curRcptNo, cuInvoiceNo: etr.cuInvoiceNo, cuSerial: etr.cuSerial }) : ''),
+    } : { 'etims.qrUrl': etimsQrUrl(cfg, sig.rcptSign, { invoiceNo, receiptNo: sig.curRcptNo, cuSerial: sig.sdcId }) }),
   };
 }
 
@@ -248,7 +265,7 @@ export function fiscalModel(kind: 'sale' | 'return') {
 }
 
 export async function buildFiscalPayload(kind: 'sale' | 'return', doc: any, cfg?: Cfg) {
-  const requireKraClassification = cfg?.provider !== 'etr';
+  const requireKraClassification = !cfg || !isEtimsSimulator(cfg);
   return kind === 'sale' ? buildSale(doc, requireKraClassification) : buildCreditNote(doc, requireKraClassification);
 }
 
@@ -312,7 +329,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
                 fieldInvoice: cfg.settings?.fieldInvoice, fieldSerial: cfg.settings?.fieldSerial, fieldQr: cfg.settings?.fieldQr, fieldDate: cfg.settings?.fieldDate,
                 statusPath: cfg.settings?.statusPath || undefined,
               }).parseSignature(saved.response);
-              await settle({ ...signedFields(cfg, signature, 'device') });
+              await settle({ ...signedFields(cfg, signature, 'device', doc.etims.invcNo) });
               await model.updateOne({ _id: id }, { $unset: { 'etims.error': 1, 'etims.claimUntil': 1, 'etims.resendConfirmedBy': 1 } });
               await logFiscal({ cfg, operation: 'reconcile', doc: ref, outcome: 'signed', ok: true, response: signature, note: 'Reprocessed the saved ETR answer using the configured CU invoice field; the invoice was not resent.' });
               await recordHealth(cfg._id, true, 'Recovered the CU invoice number from the saved ETR answer');
@@ -327,7 +344,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
           try {
             const answer = await adapter.getTransactionStatus(payload);
             if (answer.found) {
-              await settle({ ...signedFields(cfg, answer.signature, 'status_query') }, true);
+              await settle({ ...signedFields(cfg, answer.signature, 'status_query', doc.etims.invcNo) }, true);
               await model.updateOne({ _id: id }, { $unset: { 'etims.error': 1 } });
               await logFiscal({ cfg, operation: 'status_query', doc: ref, outcome: 'signed', ok: true, request: { invcNo: payload.invcNo, trdInvcNo: payload.trdInvcNo }, response: answer.signature, durationMs: Date.now() - t0 });
               await recordHealth(cfg._id, true, 'Answered a status query');
@@ -352,7 +369,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
       const t0 = Date.now();
       try {
         const sig = kind === 'sale' ? await adapter.submitInvoice(payload) : await adapter.submitCreditNote(payload);
-        await model.updateOne({ _id: id }, { $set: signedFields(cfg, sig, 'device'), $inc: { 'etims.attempts': 1 }, $unset: { 'etims.error': 1, 'etims.claimUntil': 1, 'etims.resendConfirmedBy': 1 } });
+        await model.updateOne({ _id: id }, { $set: signedFields(cfg, sig, 'device', doc.etims.invcNo), $inc: { 'etims.attempts': 1 }, $unset: { 'etims.error': 1, 'etims.claimUntil': 1, 'etims.resendConfirmedBy': 1 } });
         await logFiscal({ cfg, operation, doc: ref, outcome: 'signed', ok: true, request: payload, response: sig, durationMs: Date.now() - t0 });
         await recordHealth(cfg._id, true, 'Signed an invoice');
       } catch (err: any) {
@@ -416,13 +433,13 @@ registerJob('etims.item', async ({ productId }: { productId: string }) => {
   // ETR (TIMS) devices do not keep an item list.
   const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $ne: 'etr' } });
   try {
-    const itemClsCd = String(p.etims?.itemClsCd ?? '');
-    if (!/^\d{10}$/.test(itemClsCd)) {
-      throw new IntegrationError(`KRA item classification is missing or invalid for ${p.name}. Sync the KRA classification list and choose its 10-digit code before registering this item.`, undefined, undefined, false);
-    }
     for (const cfg of configs) {
+      const configuredClass = String(p.etims?.itemClsCd ?? '');
+      if (!isEtimsSimulator(cfg) && !/^\d{10}$/.test(configuredClass)) {
+        throw new IntegrationError(`KRA item classification is missing or invalid for ${p.name}. Choose an active 10-digit code from the synced KRA list before registering this item.`, undefined, undefined, false);
+      }
       await etimsGateway(cfg).saveItem({
-        itemCd, itemClsCd, itemTyCd: '2', itemNm: p.name.slice(0, 200), orgnNatCd: 'KE', pkgUnitCd: pkg, qtyUnitCd: qtyUnit,
+        itemCd, itemClsCd: configuredClass || (isEtimsSimulator(cfg) ? '99000000' : ''), itemTyCd: '2', itemNm: p.name.slice(0, 200), orgnNatCd: 'KE', pkgUnitCd: pkg, qtyUnitCd: qtyUnit,
         taxTyCd: taxType(p.taxRateBp ?? 1600, p.etims?.taxTyCd), bcd: p.barcodes?.[0]?.code ?? null, dftPrc: (p.prices?.retail ?? 0) / 100, isrcAplcbYn: 'N', useYn: p.active ? 'Y' : 'N',
         regrId: 'afeypos', regrNm: 'Afey POS', modrId: 'afeypos', modrNm: 'Afey POS',
       });

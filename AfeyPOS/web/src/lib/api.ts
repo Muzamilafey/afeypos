@@ -71,6 +71,7 @@ export interface RequestOptions {
   idempotencyKey?: string;
   scope?: Scope;
   raw?: boolean;
+  signal?: AbortSignal;
   /** Extra request headers (e.g. X-Approval with an administrator's single-use approval). */
   headers?: Record<string, string>;
 }
@@ -87,6 +88,7 @@ export async function api<T = any>(path: string, opts: RequestOptions = {}): Pro
       credentials: 'include',
       headers: headers({ ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}), ...opts.headers }, scope),
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
     });
   let res: Response;
   try {

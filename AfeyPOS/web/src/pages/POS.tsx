@@ -39,6 +39,28 @@ interface Cart { id: string; label: string; lines: Line[]; customer: { _id: stri
 interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
 interface EtimsSigningDevice { id: string; name: string; mode: string; environment: string; serial?: string; isDefault: boolean; initialised: boolean }
 
+function etimsDevicesQuery(tillId: string) {
+  return {
+    queryKey: ['etr-devices', tillId],
+    enabled: Boolean(tillId),
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal.addEventListener('abort', abort, { once: true });
+      const timeout = window.setTimeout(abort, 1200);
+      try {
+        return (await api<{ data: EtimsSigningDevice[] }>('/etims/devices', { query: { tillId }, signal: controller.signal })).data;
+      } finally {
+        window.clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+      }
+    },
+  };
+}
+
 const newCart = (n: number, priceList: PriceListKey): Cart => ({ id: newRequestId(), label: `Sale ${n}`, lines: [], customer: null, priceList, cartDiscountCents: 0, couponCode: '', ageVerified: false });
 const nextCartNumber = (carts: Cart[]) => {
   const used = new Set(carts.map((c) => Number(/^Sale (\d+)$/.exec(c.label)?.[1])).filter(Number.isInteger));
@@ -267,6 +289,8 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const padEnter = () => { const el = document.activeElement as HTMLInputElement | null; const t = el && el.tagName === 'INPUT' ? el : searchRef.current; t?.focus(); t?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); };
   const qc = useQueryClient();
   const caps = me!.capabilities;
+  // Fetch eTIMS readiness as soon as the till opens, not when the cashier taps Pay.
+  useQuery({ ...etimsDevicesQuery(till._id), enabled: has('etims') });
   const settings = me!.tenant.settings ?? {};
   const rules = me!.tenant.checkoutRules ?? mergeCheckoutRules(undefined, settings);
   const storeKey = `afey.carts.${till._id}`;
@@ -1292,16 +1316,17 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   const askPhone = custRules.phone === 'ask' || custRules.phone === 'both';
   const [phone, setPhone] = useState('');
   // KRA: which ETR device signs this sale, when the till may use more than one.
-  const etrDevices = useQuery({ queryKey: ['etr-devices', till._id], queryFn: () => api<{ data: EtimsSigningDevice[] }>('/etims/devices', { query: { tillId: till._id } }).then((r) => r.data), enabled: has('etims'), staleTime: 60_000 });
   const [etrId, setEtrId] = useState('');
+  const etrDevices = useQuery({ ...etimsDevicesQuery(till._id), enabled: has('etims') });
   const initializedEtimsDevices = (etrDevices.data ?? []).filter((d) => d.initialised);
   const etimsDeviceBlocked = has('etims') && (
     etrDevices.isLoading || etrDevices.isError ||
     Boolean(etrDevices.data?.length && initializedEtimsDevices.length === 0)
   );
-  const selectedEtimsDevice = initializedEtimsDevices.find((d) => d.id === etrId)
-    ?? initializedEtimsDevices.find((d) => d.isDefault)
-    ?? initializedEtimsDevices[0];
+  // Resolve device selection directly; the old find callback was the source location of the POS TDZ crash.
+  let selectedEtimsDevice = initializedEtimsDevices[0];
+  for (const device of initializedEtimsDevices) if (device.isDefault) { selectedEtimsDevice = device; break; }
+  for (const device of initializedEtimsDevices) if (device.id === etrId) { selectedEtimsDevice = device; break; }
 
   const complete = async (overrideToken?: string, cashTendered?: number) => {
     if (etimsDeviceBlocked) {
@@ -1429,13 +1454,14 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
           )}
           {terminalDone && remaining <= 0 && <div className="mt-3"><TxnStatus txn={terminalDone} /></div>}
           {mpesaDone && remaining <= 0 && <div className="mt-3"><MpesaPaid intent={mpesaDone} /></div>}
-          {has('etims') && etimsDeviceBlocked && <p role="alert" className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
-            {etrDevices.isError
-              ? 'KRA signing status could not be checked. Retry when the connection is available.'
+          {has('etims') && etimsDeviceBlocked && <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            <span>{etrDevices.isError
+              ? 'KRA signing status is unavailable. Retry the check.'
               : etrDevices.data?.length
                 ? 'No KRA eTIMS signing device is initialised. Open Administration → Integrations and initialise it before completing this sale.'
-                : 'Checking KRA signing device…'}
-          </p>}
+                : 'Checking KRA signing device…'}</span>
+            {etrDevices.isError && <Button size="sm" variant="secondary" loading={etrDevices.isFetching} onClick={() => void etrDevices.refetch()}>Retry</Button>}
+          </div>}
           <div className="mt-3"><ErrorBox error={error} /></div>
         </div>
         <div className="min-w-0 rounded-lg bg-ink-50 p-3 text-sm dark:bg-ink-800/50">

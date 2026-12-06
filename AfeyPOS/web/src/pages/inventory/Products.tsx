@@ -108,9 +108,10 @@ export function ProductsPage() {
 function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const { can } = useAuth();
+  const { can, has } = useAuth();
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const [pct, setPct] = useState('');
+  const [itemClsCd, setItemClsCd] = useState('');
   const [preview, setPreview] = useState<any[] | null>(null);
   const run = async (body: Record<string, unknown>, label?: string) => {
     try {
@@ -122,7 +123,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
       if (body.action === 'update-prices' && body.dryRun !== false) { setPreview(results); return; }
       const done = results.filter((x) => !String(x.result).startsWith('skipped')).length;
       const kept = results.length - done;
-      toast.success(`${label ?? 'Done'}: ${done} of ${results.length}${body.action === 'delete' && kept ? ` deleted; ${kept} kept because records depend on them` : ''}`);
+      toast.success(`${label ?? 'Done'}: ${done} of ${results.length}${body.action === 'delete' && kept ? ` deleted; ${kept} were already gone` : ''}`);
       setPreview(null);
       onDone();
     } catch (e) { toast.error(e); }
@@ -136,7 +137,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'assign-plus' }, 'PLUs assigned')}>Assign PLUs</Button>
         <Select className="w-44" aria-label="Move to category" value="" onChange={(e) => e.target.value && run({ action: 'set-category', categoryId: e.target.value === '-' ? null : e.target.value }, 'Category set')} placeholder="Move to category…" options={[{ value: '-', label: 'No category' }, ...(cats.data ?? []).map((c) => ({ value: c._id, label: c.name }))]} />
         <Button size="sm" variant="danger" onClick={async () => {
-          if (await confirm({ title: `Permanently delete ${ids.length} products?`, message: 'Products with sales, stock, purchasing, or device history will be kept so records stay valid.', confirmLabel: 'Delete products', danger: true })) await run({ action: 'delete' }, 'Permanently deleted');
+          if (await confirm({ title: `Permanently delete ${ids.length} products?`, message: 'This removes the products and their current stock records. Completed sales and audit history keep their original details.', confirmLabel: 'Delete permanently', danger: true })) await run({ action: 'delete' }, 'Permanently deleted');
         }}>Delete products</Button>
         <Button size="sm" variant="secondary" onClick={() => download('/products-export.csv', 'products.csv')}>Export</Button>
         {can('prices.manage') && <>
@@ -144,6 +145,12 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
           <Button size="sm" variant="secondary" disabled={!pct || Number.isNaN(Number(pct))} onClick={() => run(priceBody)}>Preview prices</Button>
         </>}
       </div>
+      {has('etims') && <div className="mt-3 flex flex-col gap-2 border-t border-ink-100 pt-3 dark:border-ink-800 sm:flex-row sm:items-end">
+        <div className="w-full max-w-xl flex-1"><EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} /></div>
+        <Button size="sm" variant="secondary" disabled={!itemClsCd} onClick={() => run({ action: 'set-etims-class', itemClsCd }, 'Classification assigned')}>
+          Apply to {ids.length} selected
+        </Button>
+      </div>}
       {preview && (
         <div className="mt-3">
           <table className="w-full text-sm" data-testid="price-preview"><tbody>

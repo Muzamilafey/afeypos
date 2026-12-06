@@ -228,7 +228,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     totals, payments, taxSummary,
     savings: s.show.savings && saved > 0 ? `You saved ${m(saved)} today!` : '',
     loyalty,
-    qrUrl: s.show.qr && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : '',
+    qrUrl: (s.show.qr || sale.etims?.simulated) && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : '',
     message: s.message.trim(),
     returnPolicy: s.returnPolicy.trim(),
     footer: tenant.settings?.receiptFooter ?? '',
@@ -389,7 +389,8 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    qrSvg = `<div class="qr">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">Scan to verify with KRA</div></div>`;
+    const qrCaption = sale.etims?.simulated ? 'Simulator QR · not verified by KRA' : 'Scan to verify with KRA';
+    qrSvg = `<div class="qr">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
   const items = model.items.map((it) => compact

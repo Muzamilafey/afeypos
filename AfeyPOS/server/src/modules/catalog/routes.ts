@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Types } from 'mongoose';
 import { decodeScaleBarcode, detectBarcode, gtinAliases, mergeCheckoutRules, normalizeIsbn, PRICE_LISTS, PRODUCT_FIELDS } from '@afeypos/shared';
-import { deleteProductsSafely, scaleFormatsFor } from './barcodes.js';
+import { deleteProductsPermanently, scaleFormatsFor } from './barcodes.js';
 import { Brand, Category, CustomerPrice, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
@@ -75,7 +75,8 @@ const productSchema = z.object({
   variantAttributes: z.record(z.string(), z.string().max(60)).optional(),
   active: z.boolean().default(true),
   etims: z.object({
-    itemClsCd: z.string().trim().regex(/^\d{10}$/, 'KRA item classification codes must be 10 digits').optional().or(z.literal('')),
+    // Keep local/simulator codes flexible. Live VSCU payloads are separately checked against KRA's 10-digit format.
+    itemClsCd: z.string().trim().regex(/^\d{1,32}$/, 'Item classification must contain 1 to 32 digits').optional().or(z.literal('')),
     taxTyCd: z.enum(['A', 'B', 'C', 'D', 'E']).optional().or(z.literal('')),
     pkgUnitCd: z.string().trim().max(5).optional(),
     qtyUnitCd: z.string().trim().max(5).optional(),
@@ -383,7 +384,9 @@ router.put('/products/:id', requirePermission('products.manage'), async (req, re
   // eTIMS settings are merged field by field so the registered item code is kept.
   const { etims, ...rest } = data;
   const etimsSet = Object.fromEntries(Object.entries(etims ?? {}).map(([k, v]) => [`etims.${k}`, v || undefined]));
-  const p = await Product.findOneAndUpdate({ _id: id }, { $set: { ...rest, ...etimsSet } }, { new: true, runValidators: true });
+  const update: Record<string, unknown> = { $set: { ...rest, ...etimsSet } };
+  if ((before.etims?.itemClsCd ?? '') !== (data.etims?.itemClsCd ?? '')) update.$unset = { 'etims.registeredAt': 1, 'etims.error': 1 };
+  const p = await Product.findOneAndUpdate({ _id: id }, update, { new: true, runValidators: true });
   if (p) await queueItemRegistration(p._id, req.capabilities!);
   await audit(req, { action: 'product.updated', entity: 'Product', entityId: id, details: { pricesBefore: before.prices, pricesAfter: data.prices, costBefore: before.costCents, costAfter: data.costCents } });
   res.json({ data: p });
@@ -393,8 +396,8 @@ router.delete('/products/:id', requirePermission('products.manage'), async (req,
   const id = idParam(req.params.id);
   const p = await Product.findById(id).lean();
   if (!p) throw notFound('Product');
-  const result = await deleteProductsSafely([id]);
-  if (!result.deletedIds.has(String(id))) throw new AppError(409, 'PRODUCT_HAS_HISTORY', 'This product is used by sales, stock, purchasing, or device history. Archive it to preserve those records.');
+  const deleted = await deleteProductsPermanently([id]);
+  if (!deleted.has(String(id))) throw notFound('Product');
   await audit(req, { action: 'product.deleted', entity: 'Product', entityId: p._id, details: { sku: p.sku } });
   res.json({ data: { _id: p._id, name: p.name, sku: p.sku, deleted: true } });
 });

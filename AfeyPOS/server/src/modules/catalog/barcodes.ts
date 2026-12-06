@@ -6,12 +6,12 @@ import {
   type ScaleBarcodeFormat, type VariableWeightConfig,
 } from '@afeypos/shared';
 import {
-  Category, Counter, CustomerPrice, GoodsReceipt, OnlineOrder, Product, Promotion, PurchaseOrder, RemoteStockRequest,
-  RepairTicket, Sale, SaleReturn, SalesDocument, ScaleSyncJob, SerialItem, StockAdjustment, StockBatch, StockLevel,
-  StockMovement, Stocktake, StockTransfer, SupplierQuotation, SupplierReturn, Tenant,
+  Category, Counter, CustomerPrice, Product, Promotion, RemoteStockRequest, ScaleSyncJob, SerialItem, StockBatch,
+  StockLevel, Tenant,
 } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, parse } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
+import { queueItemRegistration } from '../etims/service.js';
 import { AppError, badRequest } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
 import { runAsPlatform } from '../../lib/context.js';
@@ -29,43 +29,31 @@ export function scaleFormatsFor(req: Request): ScaleBarcodeFormat[] {
   return effectiveScaleFormats(null, s.variableWeight as unknown as VariableWeightConfig);
 }
 
-/** Permanently remove only products with no transactional, stock, or device history. */
-export async function deleteProductsSafely(ids: Types.ObjectId[]) {
+/** Permanently remove products and their live inventory links while preserving posted sales and audit history. */
+export async function deleteProductsPermanently(ids: Types.ObjectId[]) {
   const uniqueIds = [...new Map(ids.map((id) => [String(id), id])).values()];
-  if (!uniqueIds.length) return { deletedIds: new Set<string>(), blockedIds: new Set<string>() };
-  const references = await Promise.all([
-    Sale.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    SaleReturn.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    SalesDocument.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    StockMovement.distinct('productId', { productId: { $in: uniqueIds } }),
-    StockLevel.distinct('productId', { productId: { $in: uniqueIds }, $or: [{ qty: { $ne: 0 } }, { reserved: { $gt: 0 } }, { inTransit: { $gt: 0 } }] }),
-    StockBatch.distinct('productId', { productId: { $in: uniqueIds } }),
-    SerialItem.distinct('productId', { productId: { $in: uniqueIds } }),
-    StockAdjustment.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    StockTransfer.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    Stocktake.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    RemoteStockRequest.distinct('productId', { productId: { $in: uniqueIds } }),
-    PurchaseOrder.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    GoodsReceipt.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    SupplierReturn.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    SupplierQuotation.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    OnlineOrder.distinct('lines.productId', { 'lines.productId': { $in: uniqueIds } }),
-    RepairTicket.distinct('productId', { productId: { $in: uniqueIds } }),
-    ScaleSyncJob.distinct('items.productId', { 'items.productId': { $in: uniqueIds } }),
-    Product.distinct('_id', { _id: { $in: uniqueIds }, 'etims.registeredAt': { $exists: true } }),
-  ]);
-  const blockedIds = new Set(references.flatMap((xs) => xs.map(String)));
-  const deletable = uniqueIds.filter((id) => !blockedIds.has(String(id)));
-  if (deletable.length) {
-    await withTransaction(async () => {
-      await Product.deleteMany({ _id: { $in: deletable } });
-      await StockLevel.deleteMany({ productId: { $in: deletable } });
-      await CustomerPrice.deleteMany({ productId: { $in: deletable } });
-      await Promotion.updateMany({ productIds: { $in: deletable } }, { $pull: { productIds: { $in: deletable } } });
-      for (const id of deletable) await recordTombstone(Product.collection.collectionName, id);
-    });
-  }
-  return { deletedIds: new Set(deletable.map(String)), blockedIds };
+  if (!uniqueIds.length) return new Set<string>();
+  let deletedIds = new Set<string>();
+  await withTransaction(async () => {
+    const existing = await Product.distinct('_id', { _id: { $in: uniqueIds } }) as Types.ObjectId[];
+    if (!existing.length) return;
+    const removed = new Set(existing.map(String));
+    await Product.deleteMany({ _id: { $in: existing } });
+    await Product.updateMany({ parentId: { $in: existing } }, { $unset: { parentId: 1, variantAttributes: 1 } });
+    await StockLevel.deleteMany({ productId: { $in: existing } });
+    await StockBatch.deleteMany({ productId: { $in: existing } });
+    await SerialItem.deleteMany({ productId: { $in: existing } });
+    await CustomerPrice.deleteMany({ productId: { $in: existing } });
+    await RemoteStockRequest.deleteMany({ productId: { $in: existing }, status: 'pending' });
+    await ScaleSyncJob.updateMany(
+      { 'items.productId': { $in: existing }, status: { $in: ['queued', 'sending', 'awaiting_import', 'failed'] } },
+      { $set: { status: 'superseded', error: 'Product deleted' }, $push: { log: { at: new Date(), message: 'Product deleted; send a fresh PLU list' } } },
+    );
+    await Promotion.updateMany({ productIds: { $in: existing } }, { $pull: { productIds: { $in: existing } } });
+    for (const id of existing) await recordTombstone(Product.collection.collectionName, id);
+    deletedIds = removed;
+  });
+  return deletedIds;
 }
 
 const formatSchema = z.object({
@@ -225,6 +213,7 @@ const bulkSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('assign-plus'), productIds: z.array(objectId).min(1).max(500) }),
   z.object({ action: z.literal('update-prices'), productIds: z.array(objectId).min(1).max(500), mode: z.enum(['percent', 'amount']), value: z.number().int().min(-100000000).max(100000000), roundTo: z.number().int().min(1).max(10000).default(1), dryRun: z.boolean().default(true) }),
   z.object({ action: z.literal('set-category'), productIds: z.array(objectId).min(1).max(500), categoryId: objectId.nullable() }),
+  z.object({ action: z.literal('set-etims-class'), productIds: z.array(objectId).min(1).max(500), itemClsCd: z.string().trim().regex(/^\d{1,32}$/, 'Item classification must contain 1 to 32 digits') }),
   z.object({ action: z.enum(['delete', 'archive', 'activate']), productIds: z.array(objectId).min(1).max(500) }),
 ]);
 
@@ -282,9 +271,18 @@ router.post('/catalog/bulk', requirePermission('products.manage'), async (req, r
     if (body.categoryId && !(await Category.exists({ _id: body.categoryId }))) throw badRequest('Unknown category');
     await Product.updateMany({ _id: { $in: ids } }, { $set: { categoryId: body.categoryId } });
     for (const p of products) out.push({ productId: String(p._id), name: p.name, result: 'changed' });
+  } else if (body.action === 'set-etims-class') {
+    await Product.updateMany({ _id: { $in: ids } }, {
+      $set: { 'etims.itemClsCd': body.itemClsCd },
+      $unset: { 'etims.registeredAt': 1, 'etims.error': 1 },
+    });
+    // Only queue live registration for a code that fits the KRA VSCU field. Short/long codes remain local
+    // for simulator workflows and are blocked by live invoice validation with a clear product-level error.
+    if (/^\d{10}$/.test(body.itemClsCd)) await Promise.all(products.map((p) => queueItemRegistration(p._id, req.capabilities!)));
+    for (const p of products) out.push({ productId: String(p._id), name: p.name, result: /^\d{10}$/.test(body.itemClsCd) ? 'classification set' : 'saved for simulator; live KRA VSCU requires 10 digits' });
   } else if (body.action === 'delete') {
-    const result = await deleteProductsSafely(products.map((p) => p._id));
-    for (const p of products) out.push({ productId: String(p._id), name: p.name, result: result.deletedIds.has(String(p._id)) ? 'deleted' : 'skipped: referenced by sales, stock, orders, or device history; archive it instead' });
+    const deleted = await deleteProductsPermanently(products.map((p) => p._id));
+    for (const p of products) out.push({ productId: String(p._id), name: p.name, result: deleted.has(String(p._id)) ? 'deleted permanently' : 'skipped: no longer exists' });
   } else {
     await Product.updateMany({ _id: { $in: ids } }, { $set: { active: body.action === 'activate' } });
     for (const p of products) out.push({ productId: String(p._id), name: p.name, result: body.action === 'activate' ? 'activated' : 'archived' });

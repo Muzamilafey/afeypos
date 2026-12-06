@@ -116,7 +116,8 @@ function first(obj: any, own: string | undefined, names: string[]) {
 
 const DEEP_INVOICE_FIELDS = [
   'cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'controlUnitInvoiceNo', 'CUIN',
-  'invoiceNumberCU', 'cu_invoice_number', 'cu_invoice_no', 'middlewareInvoiceNumber', 'fiscalInvoiceNumber', 'fiscalInvoiceNo',
+  'invoiceNumberCU', 'cu_invoice_number', 'cu_invoice_no', 'cuInvcNo', 'cuInvNo', 'controlUnitInvcNo', 'controlUnitInvNo',
+  'middlewareInvoiceNumber', 'fiscalInvoiceNumber', 'fiscalInvoiceNo',
 ];
 
 function normalizedKey(value: string) {
@@ -126,10 +127,13 @@ function normalizedKey(value: string) {
 /** Some vendor wrappers put the fiscal response several objects deep and vary underscores/capitalization. */
 function deepInvoiceField(answer: any) {
   const names = new Set(DEEP_INVOICE_FIELDS.map(normalizedKey));
+  const candidates: string[] = [];
   const visit = (node: any, depth: number): string | undefined => {
     if (!node || typeof node !== 'object' || depth > 8) return undefined;
     for (const [key, value] of Object.entries(node)) {
       if (names.has(normalizedKey(key)) && value != null && value !== '' && typeof value !== 'object') return String(value);
+      const k = normalizedKey(key);
+      if (/(?:cu|controlunit|fiscal).*(?:invoice|invc|invno)/.test(k) && value != null && value !== '' && typeof value !== 'object') candidates.push(String(value));
     }
     for (const value of Object.values(node)) {
       const hit = visit(value, depth + 1);
@@ -137,7 +141,7 @@ function deepInvoiceField(answer: any) {
     }
     return undefined;
   };
-  return visit(answer, 0);
+  return visit(answer, 0) ?? candidates[0];
 }
 
 /** Report field paths, never values, so the operator can configure an unfamiliar vendor response safely. */
@@ -147,7 +151,7 @@ function invoiceLikePaths(answer: any) {
     if (!node || typeof node !== 'object' || depth > 8 || paths.length >= 8) return;
     for (const [key, value] of Object.entries(node)) {
       const current = prefix ? `${prefix}.${key}` : key;
-      if (/invoice|cuin|fiscal|receiptno/i.test(key) && value != null && typeof value !== 'object') paths.push(current);
+      if (/invoice|invc|cuin|invno|fiscal|receiptno/i.test(key) && value != null && typeof value !== 'object') paths.push(current);
       else visit(value, current, depth + 1);
       if (paths.length >= 8) return;
     }
@@ -185,7 +189,8 @@ export function readEtrSignature(answer: any, cfg: EtrConfig): EtrSignature {
   const digits = invoice.replace(/\D/g, '');
   const seq = Number(digits.slice(-9)) || 0;
   return {
-    cuInvoiceNo: invoice, cuSerial: serial, qrUrl: qr && /^https?:\/\//i.test(qr) ? qr : undefined,
+    cuInvoiceNo: invoice, cuSerial: serial,
+    qrUrl: qr && (/^https?:\/\//i.test(qr) || cfg.connection === 'simulator' && /^afeypos-sim:\/\//i.test(qr)) ? qr : undefined,
     // The eTIMS fields the receipt and reports already use.
     curRcptNo: seq, totRcptNo: seq, intrlData: '', rcptSign: invoice, sdcId: serial, sdcDateTime: date ?? '',
   };
@@ -322,7 +327,8 @@ export class EtrGateway implements EtimsGateway {
       EtrGateway.simulated.push(invoice);
       const serial = this.cfg.cuSerial || 'KRAMW000SIM0001';
       const no = `${serial.replace(/\D/g, '').padStart(10, '0').slice(-10)}${String(sale.invcNo).padStart(9, '0')}`;
-      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `https://itax.kra.go.ke/KRA-Portal/invoiceChk.htm?actionCode=loadPage&invoiceNo=${no}`, dateTime: invoice.dateTime }, this.cfg);
+      const qr = new URLSearchParams({ mode: 'etr-simulator', cuInvoice: no, cuSerial: serial, dateTime: invoice.dateTime });
+      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `afeypos-sim://receipt?${qr.toString()}`, dateTime: invoice.dateTime }, this.cfg);
       EtrGateway.simulatedSigned.set(invoice.invoiceNumber, sig);
       return sig;
     }
