@@ -116,7 +116,10 @@ export async function checkout(req: Request, input: CheckoutInput) {
   if (existing) return { sale: existing, replay: true };
   try {
     const sale = await withTransaction(() => checkoutTx(req, input));
-    return { sale, replay: false };
+    // eTIMS reservation happens after creating the sale. Reload so the till
+    // receives its pending/simulator state and knows to wait for receipt details.
+    const current = await Sale.findById(sale._id).lean();
+    return { sale: current ?? sale, replay: false };
   } catch (err: any) {
     if (err?.code === 11000 && err?.keyPattern?.clientRequestId) {
       const dup = await Sale.findOne({ clientRequestId: input.clientRequestId });

@@ -121,7 +121,8 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
       }
       if (body.action === 'update-prices' && body.dryRun !== false) { setPreview(results); return; }
       const done = results.filter((x) => !String(x.result).startsWith('skipped')).length;
-      toast.success(`${label ?? 'Done'}: ${done} of ${results.length}`);
+      const kept = results.length - done;
+      toast.success(`${label ?? 'Done'}: ${done} of ${results.length}${body.action === 'delete' && kept ? ` deleted; ${kept} kept because records depend on them` : ''}`);
       setPreview(null);
       onDone();
     } catch (e) { toast.error(e); }
@@ -135,7 +136,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'assign-plus' }, 'PLUs assigned')}>Assign PLUs</Button>
         <Select className="w-44" aria-label="Move to category" value="" onChange={(e) => e.target.value && run({ action: 'set-category', categoryId: e.target.value === '-' ? null : e.target.value }, 'Category set')} placeholder="Move to category…" options={[{ value: '-', label: 'No category' }, ...(cats.data ?? []).map((c) => ({ value: c._id, label: c.name }))]} />
         <Button size="sm" variant="danger" onClick={async () => {
-          if (await confirm({ title: `Delete ${ids.length} products?`, message: 'They will be removed from the active product list. Sales and stock history are preserved.', confirmLabel: 'Delete products', danger: true })) await run({ action: 'archive' }, 'Products deleted (archived)');
+          if (await confirm({ title: `Permanently delete ${ids.length} products?`, message: 'Products with sales, stock, purchasing, or device history will be kept so records stay valid.', confirmLabel: 'Delete products', danger: true })) await run({ action: 'delete' }, 'Permanently deleted');
         }}>Delete products</Button>
         <Button size="sm" variant="secondary" onClick={() => download('/products-export.csv', 'products.csv')}>Export</Button>
         {can('prices.manage') && <>

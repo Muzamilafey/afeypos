@@ -1750,7 +1750,9 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
   // eTIMS / the ETR signs in the background: the till waits up to the set seconds so the printed receipt carries
   // the KRA stamp (signature and QR code), then prints. If KRA is slower, the rules say whether to print anyway.
   const [sale, setSale] = useState<any>(initial);
-  const [waited, setWaited] = useState(!initial.etims || !FISCAL_WAITING.includes(initial.etims.status) || kra.waitSeconds === 0);
+  const simulated = Boolean(initial.etims?.simulated);
+  const waitLimitSeconds = simulated ? 10 : kra.waitSeconds;
+  const [waited, setWaited] = useState(!initial.etims || !FISCAL_WAITING.includes(initial.etims.status) || waitLimitSeconds === 0);
   const [elapsed, setElapsed] = useState(0);
   const [timedOut, setTimedOut] = useState(false);
   const signed = sale.etims?.status === 'signed';
@@ -1769,7 +1771,7 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
       busy = false;
       if (s) setSale(s);
       if (!FISCAL_WAITING.includes(s?.etims?.status)) { clearInterval(t); setWaited(true); return; }
-      if (secs >= kra.waitSeconds) { clearInterval(t); setTimedOut(true); setWaited(true); }
+      if (secs >= waitLimitSeconds) { clearInterval(t); setTimedOut(true); setWaited(true); }
     }, 1000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1849,9 +1851,11 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
         {sale.etims && (
           <div className="mt-2 text-xs">
             {sale.etims.status === 'signed'
-              ? (sale.etims.device === 'etr' ? <Badge tone="green">Signed by the KRA ETR · CU invoice {sale.etims.cuInvoiceNo}</Badge> : <Badge tone="green">KRA eTIMS signed · CU {sale.etims.sdcId}/{sale.etims.rcptNo}</Badge>)
-              : ['failed', 'rejected', 'requires_reconciliation'].includes(sale.etims.status) ? <Badge tone="red">{sale.etims.device === 'etr' ? 'ETR' : 'eTIMS'} {sale.etims.status === 'requires_reconciliation' ? 'needs checking' : 'rejected'}: not a fiscal receipt yet, see Fiscal devices</Badge>
-              : waited ? <Badge tone="amber">{kra.printUnsigned ? 'Printed without the KRA stamp: it is added when KRA / the ETR answers; reprint then' : 'Waiting for the KRA stamp: print once it arrives'}</Badge> : null}
+              ? sale.etims.simulated
+                ? <Badge tone="blue">Simulator signed · {sale.etims.sdcId}/{sale.etims.rcptNo} · not sent to KRA</Badge>
+                : (sale.etims.device === 'etr' ? <Badge tone="green">Signed by the KRA ETR · CU invoice {sale.etims.cuInvoiceNo}</Badge> : <Badge tone="green">KRA eTIMS signed · CU {sale.etims.sdcId}/{sale.etims.rcptNo}</Badge>)
+              : ['failed', 'rejected', 'requires_reconciliation'].includes(sale.etims.status) ? <Badge tone="red">{sale.etims.simulated ? 'Simulator' : sale.etims.device === 'etr' ? 'ETR' : 'eTIMS'} {sale.etims.status === 'requires_reconciliation' ? 'needs checking' : 'rejected'}: not signed yet</Badge>
+              : waited ? <Badge tone="amber">{simulated ? 'Simulator did not finish; retry the receipt after it reconnects' : kra.printUnsigned ? 'Printed without the KRA stamp: it is added when KRA / the ETR answers; reprint then' : 'Waiting for the KRA stamp: print once it arrives'}</Badge> : null}
           </div>
         )}
         {!waited && (
@@ -1859,11 +1863,11 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
             <div className="flex items-center justify-center gap-3">
               <span className="relative inline-flex h-12 w-12 items-center justify-center">
                 <svg viewBox="0 0 36 36" className="absolute inset-0 -rotate-90"><circle cx="18" cy="18" r="16" fill="none" strokeWidth="3" className="stroke-emerald-100 dark:stroke-emerald-900" /><circle cx="18" cy="18" r="16" fill="none" strokeWidth="3" strokeLinecap="round" className="stroke-emerald-600 transition-all" strokeDasharray={`${Math.min(100, (elapsed / Math.max(1, kra.waitSeconds)) * 100)} 100`} pathLength={100} /></svg>
-                <span className="text-[10px] font-extrabold text-emerald-700">KRA</span>
+                <span className="text-[10px] font-extrabold text-emerald-700">{simulated ? 'SIM' : 'KRA'}</span>
               </span>
               <div className="text-left">
-                <div className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">Adding the KRA stamp and QR code…</div>
-                <div className="text-xs text-emerald-700/80">{Math.max(0, Math.ceil(kra.waitSeconds - elapsed))} s left · the receipt prints as soon as it is signed</div>
+                <div className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">{simulated ? 'Generating local simulator details…' : 'Adding the KRA stamp and QR code…'}</div>
+                <div className="text-xs text-emerald-700/80">{Math.max(0, Math.ceil(waitLimitSeconds - elapsed))} s left · the receipt prints as soon as it is signed</div>
               </div>
             </div>
             <div className="mt-2 text-center"><button type="button" className="text-xs font-medium text-emerald-800 underline" onClick={() => { setTimedOut(true); setWaited(true); }}>Print now without the stamp</button></div>

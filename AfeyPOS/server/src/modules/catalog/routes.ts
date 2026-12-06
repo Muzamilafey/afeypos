@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Types } from 'mongoose';
 import { decodeScaleBarcode, detectBarcode, gtinAliases, mergeCheckoutRules, normalizeIsbn, PRICE_LISTS, PRODUCT_FIELDS } from '@afeypos/shared';
-import { scaleFormatsFor } from './barcodes.js';
+import { deleteProductsSafely, scaleFormatsFor } from './barcodes.js';
 import { Brand, Category, CustomerPrice, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
@@ -390,11 +390,13 @@ router.put('/products/:id', requirePermission('products.manage'), async (req, re
 });
 
 router.delete('/products/:id', requirePermission('products.manage'), async (req, res) => {
-  // Products are archived, never deleted, to preserve history.
-  const p = await Product.findOneAndUpdate({ _id: idParam(req.params.id) }, { $set: { active: false } }, { new: true });
+  const id = idParam(req.params.id);
+  const p = await Product.findById(id).lean();
   if (!p) throw notFound('Product');
-  await audit(req, { action: 'product.archived', entity: 'Product', entityId: p._id });
-  res.json({ data: p });
+  const result = await deleteProductsSafely([id]);
+  if (!result.deletedIds.has(String(id))) throw new AppError(409, 'PRODUCT_HAS_HISTORY', 'This product is used by sales, stock, purchasing, or device history. Archive it to preserve those records.');
+  await audit(req, { action: 'product.deleted', entity: 'Product', entityId: p._id, details: { sku: p.sku } });
+  res.json({ data: { _id: p._id, name: p.name, sku: p.sku, deleted: true } });
 });
 
 // ---- customer-specific pricing ----

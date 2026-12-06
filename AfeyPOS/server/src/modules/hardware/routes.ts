@@ -265,30 +265,37 @@ const labelItems = z.array(z.object({
 })).min(1).max(500);
 
 /** A valid retail GTIN prints as a real EAN-13 symbol; everything else as Code 128. Returns the printer command. */
-function barcodeCommand(language: 'zpl' | 'tspl', raw: string, size: 'standard' | 'half' = 'standard'): string {
+function barcodeCommand(language: 'zpl' | 'tspl', raw: string, size: 'standard' | 'half' | 'compact' = 'standard'): string {
   const info = detectBarcode(raw);
   const ean13 = info.format === 'EAN-13' && info.checkDigitValid ? info.code : info.format === 'UPC-A' && info.checkDigitValid ? `0${info.code}` : info.format === 'UPC-E' && info.gtin13 ? info.gtin13 : null;
-  const height = size === 'half' ? 40 : 60;
+  const height = size === 'half' ? 40 : size === 'compact' ? 55 : 60;
   if (language === 'zpl') {
-    const y = size === 'half' ? 58 : ean13 ? 105 : 110;
+    const y = size === 'half' ? 58 : size === 'compact' ? 56 : ean13 ? 105 : 110;
+    const x = size === 'compact' ? 5 : ean13 ? 30 : 20;
     // ^BE = EAN-13 (give 13 digits, the printer validates the check); ^BC = Code 128. ^BY2 = ~0.25 mm module.
-    return ean13 ? `^FO30,${y}^BY2^BEN,${height},Y,N^FD${ean13}^FS` : `^FO20,${y}^BY2^BCN,${height},Y,N,N^FD${raw}^FS`;
+    return ean13 ? `^FO${x},${y}^BY2^BEN,${height},Y,N^FD${ean13}^FS` : `^FO${x},${y}^BY2^BCN,${height},Y,N,N^FD${raw}^FS`;
   }
   // TSPL: "EAN13" takes the 12-digit body (it computes the check); "128" is Code 128.
-  const y = size === 'half' ? 58 : ean13 ? 95 : 100;
-  return ean13 ? `BARCODE 40,${y - 5},"EAN13",${height},1,0,3,3,"${ean13.slice(0, 12)}"` : `BARCODE 20,${y},"128",${height},1,0,2,2,"${raw}"`;
+  const y = size === 'half' ? 58 : size === 'compact' ? 56 : ean13 ? 95 : 100;
+  const x = size === 'compact' ? 8 : ean13 ? 40 : 20;
+  return ean13 ? `BARCODE ${x},${y - 5},"EAN13",${height},1,0,3,3,"${ean13.slice(0, 12)}"` : `BARCODE ${x},${y},"128",${height},1,0,2,2,"${raw}"`;
 }
 
-/** 50 x 30 mm or half-height 50 x 15 mm labels in ZPL or TSPL. */
-function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems>, size: 'standard' | 'half' = 'standard') {
+/** 50 x 30, half-height 50 x 15, or compact 30 x 20 mm labels in ZPL or TSPL. */
+function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems>, size: 'standard' | 'half' | 'compact' = 'standard') {
   const clean = (s: string) => s.replace(/[\^~"\\]/g, '');
   const half = size === 'half';
+  const compact = size === 'compact';
   return items.map((i) =>
     language === 'zpl'
-      ? half
+      ? compact
+        ? `^XA^CI28^PW240^LL160^FO5,5^A0N,14,14^FD${clean(i.name).slice(0, 28)}^FS${i.unit ? `^FO5,22^A0N,10,10^FD${clean(i.unit).slice(0, 28)}^FS` : ''}^FO5,${i.unit ? 36 : 22}^A0N,18,18^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode, size)}^PQ${i.copies}^XZ`
+        : half
         ? `^XA^CI28^PW400^LL120^FO20,5^A0N,16,16^FD${clean(i.name).slice(0, 42)}^FS${i.unit ? `^FO20,22^A0N,12,12^FD${clean(i.unit).slice(0, 42)}^FS` : ''}^FO20,${i.unit ? 35 : 23}^A0N,20,20^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode, size)}^PQ${i.copies}^XZ`
         : `^XA^CI28^PW400^LL240^FO20,15^A0N,26,26^FD${clean(i.name)}^FS${i.unit ? `^FO20,45^A0N,20,20^FD${clean(i.unit)}^FS` : ''}^FO20,${i.unit ? 68 : 50}^A0N,34,34^FD${clean(i.price)}^FS${barcodeCommand('zpl', i.barcode, size)}^PQ${i.copies}^XZ`
-      : half
+      : compact
+        ? `SIZE 30 mm,20 mm\nGAP 2 mm,0\nCLS\nTEXT 5,5,"1",0,1,1,"${clean(i.name).slice(0, 28)}"\n${i.unit ? `TEXT 5,22,"1",0,1,1,"${clean(i.unit).slice(0, 28)}"\n` : ''}TEXT 5,${i.unit ? 37 : 22},"2",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode, size)}\nPRINT ${i.copies}\n`
+        : half
         ? `SIZE 50 mm,15 mm\nGAP 2 mm,0\nCLS\nTEXT 20,5,"1",0,1,1,"${clean(i.name).slice(0, 42)}"\n${i.unit ? `TEXT 20,20,"1",0,1,1,"${clean(i.unit).slice(0, 42)}"\n` : ''}TEXT 20,${i.unit ? 33 : 23},"2",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode, size)}\nPRINT ${i.copies}\n`
         : `SIZE 50 mm,30 mm\nGAP 2 mm,0\nCLS\nTEXT 20,10,"3",0,1,1,"${clean(i.name)}"\n${i.unit ? `TEXT 20,38,"2",0,1,1,"${clean(i.unit)}"\n` : ''}TEXT 20,${i.unit ? 58 : 45},"4",0,1,1,"${clean(i.price)}"\n${barcodeCommand('tspl', i.barcode, size)}\nPRINT ${i.copies}\n`,
   ).join('\n');
@@ -296,13 +303,13 @@ function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems
 
 /** Label data in ZPL or TSPL for label printers (browser labels are rendered client-side). */
 router.post('/hardware/labels', requirePermission('products.read'), async (req, res) => {
-  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half']).default('standard'), items: labelItems }), req.body);
+  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half', 'compact']).default('standard'), items: labelItems }), req.body);
   res.json({ data: { language: body.language, size: body.size, payload: labelPayload(body.language, body.items, body.size) } });
 });
 
 /** Prints labels from the server: to a printer installed on the Afey POS computer, or to a network label printer. */
 router.post('/hardware/labels/print', requirePermission('products.read'), async (req, res) => {
-  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half']).default('standard'), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional() }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
+  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half', 'compact']).default('standard'), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional() }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
   const data = Buffer.from(labelPayload(body.language, body.items, body.size), 'utf8');
   const count = body.items.reduce((a, i) => a + i.copies, 0);
   if (body.localPrinter) {

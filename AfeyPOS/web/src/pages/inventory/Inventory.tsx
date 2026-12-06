@@ -257,29 +257,50 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const unitLine = (r: LabelRow) => (r.factor === 1 ? '' : `${r.unitName} · ${r.factor} ${r.p.baseUnit}`);
 
-type LabelSize = 'standard' | 'half';
+type LabelSize = 'standard' | 'half' | 'compact';
+type LabelOutput = 'sticker' | 'shelf';
+type LabelDesign = 'supermarket' | 'medicine' | 'clean';
+type LabelColor = 'red' | 'blue' | 'green' | 'black';
 
-/** 50 x 30 mm or half-height 50 x 15 mm labels. Keep the barcode width intact for 1D scanners. */
-function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize } = {}) {
+/** Adhesive barcode labels or a styled price tag printed on ordinary 58/80 mm receipt paper. */
+function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize; output?: LabelOutput; design?: LabelDesign; color?: LabelColor; paperWidth?: 58 | 80; offerPercent?: number; offerName?: string } = {}) {
   const size = opts.size ?? 'standard';
-  const half = size === 'half';
-  const body = rows.flatMap((r) => {
-    // A real EAN/UPC symbol for GTIN codes, Code 128 otherwise. Half labels are shorter,
-    // but retain the full barcode width to stay readable by existing 1D scanners.
-    const svg = /^[\x20-\x7e]+$/.test(r.code!)
-      ? labelBarcodeSvg(r.code!, { heightMm: half ? 5 : 9, maxWidthMm: 46 })
-      : '<div class="barcode-error">Unsupported barcode characters</div>';
+  const output = opts.output ?? 'sticker';
+  const design = opts.design ?? 'supermarket';
+  const accent = ({ red: '#d8292f', blue: '#1681d2', green: '#16824b', black: '#202b37' } as const)[opts.color ?? 'red'];
+  const printRows = (r: LabelRow) => Array.from({ length: opts.preview ? 1 : r.copies }, () => r);
+  if (output === 'shelf') {
+    const width = opts.paperWidth ?? 58;
+    const body = rows.flatMap((r) => printRows(r).map(() => {
+      const offer = Number(opts.offerPercent) > 0;
+      const sale = offer ? Math.round(r.priceCents * (1 - Number(opts.offerPercent) / 100)) : r.priceCents;
+      const barcode = /^[\x20-\x7e]+$/.test(r.code!) ? labelBarcodeSvg(r.code!, { heightMm: 8, maxWidthMm: width - 8 }) : '';
+      const info = [r.p.sku, r.p.attributes?.department, unitLine(r)].filter(Boolean).join(' · ');
+      return `<article class="tag ${design}"><header><b>${escHtml(offer ? opts.offerName || 'SPECIAL OFFER' : 'PRICE TAG')}</b><span>${offer ? 'OFFER' : 'AFĖY POS'}</span></header><main><div class="name">${escHtml(r.p.name)}</div><div class="info">${escHtml(info)}</div><div class="pricebox">${offer ? `<del>${money(r.priceCents)}</del>` : ''}<strong>${money(sale)}</strong>${r.unitCode ? `<small>per ${escHtml(r.unitCode)}</small>` : ''}</div></main><section class="barcode">${barcode}<div>${escHtml(r.code!)}</div></section></article>`;
+    })).join('');
+    const tagStyle = `.tag{width:${width}mm;height:40mm;box-sizing:border-box;border:1mm solid ${accent};border-radius:2mm;padding:1mm 2mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;color:#111;background:#fff;font-family:Arial,sans-serif}.tag header{background:${accent};color:#fff;margin:-1mm -2mm 1mm;padding:1mm 2mm;display:flex;justify-content:space-between;align-items:center;font-size:11px}.tag main{display:grid;grid-template-columns:1fr auto;gap:1mm;align-items:center}.tag .name{font-size:12px;font-weight:700;line-height:1.1;max-height:8mm;overflow:hidden}.tag .info{font-size:7px;color:#444;grid-column:1}.tag .pricebox{grid-column:2;grid-row:1/3;background:#fff3a5;border-left:1mm solid ${accent};padding:1mm 2mm;text-align:center;display:flex;flex-direction:column;min-width:20mm}.tag .pricebox strong{font-size:17px;line-height:1.1}.tag .pricebox del{font-size:8px;color:#555}.tag .pricebox small{font-size:6px}.tag .barcode{height:11mm;text-align:center;font:6px monospace;line-height:1}.tag .barcode svg{height:8mm;max-height:8mm;margin:0 auto}.tag .barcode div{white-space:nowrap}.tag.medicine{border-color:${opts.color === 'red' ? '#16824b' : accent}}.tag.medicine header{background:${opts.color === 'red' ? '#16824b' : accent}}.tag.clean{border-width:.4mm;border-radius:0}.tag.clean header{background:#fff;color:${accent};border-bottom:.5mm solid ${accent}}`;
+    const style = `@page{size:${width}mm 40mm;margin:0}*{box-sizing:border-box}body{margin:0;font:10px Arial,sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.tag{${opts.preview ? 'box-shadow:0 1px 3px #0003;border-radius:4px' : 'page-break-after:always'}}${tagStyle}`;
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Shelf price tags</title><style>${style}</style></head><body>${body}</body></html>`;
+  }
+  const width = size === 'compact' ? 30 : 50;
+  const height = size === 'half' ? 15 : size === 'compact' ? 20 : 30;
+  const barHeight = size === 'half' ? 5 : 9;
+  const barcodeWidth = size === 'compact' ? 28.7 : 46;
+  const body = rows.flatMap((r) => printRows(r).map(() => {
+    const offer = Number(opts.offerPercent) > 0;
+    const sale = offer ? Math.round(r.priceCents * (1 - Number(opts.offerPercent) / 100)) : r.priceCents;
+    const svg = /^[\x20-\x7e]+$/.test(r.code!) ? labelBarcodeSvg(r.code!, { heightMm: barHeight, maxWidthMm: barcodeWidth }) : '<div class="barcode-error">Unsupported barcode characters</div>';
     const unit = unitLine(r) ? `<div class="u">${escHtml(unitLine(r))}</div>` : '';
-    const one = `<div class="l"><div class="n">${escHtml(r.p.name)}</div>${unit}<div class="p">KES ${(r.priceCents / 100).toFixed(2)}</div>${svg}<div class="c">${escHtml(r.code!)}</div></div>`;
-    return Array.from({ length: opts.preview ? 1 : r.copies }, () => one);
-  }).join('');
-  const width = 50; const height = half ? 15 : 30;
-  const compactStyle = half
+    const one = `<div class="l ${design}"><div class="n">${escHtml(offer ? `${opts.offerName || 'OFFER'} · ${r.p.name}` : r.p.name)}</div>${unit}<div class="p">${offer ? `<del>${money(r.priceCents)}</del> ` : ''}${money(sale)}</div>${svg}<div class="c">${escHtml(r.code!)}</div></div>`;
+    return one;
+  })).join('');
+  const compactStyle = size === 'half'
     ? '.l{display:flex;flex-direction:column;justify-content:center;gap:.15mm;padding:.5mm}.n{font-size:6px;line-height:1.05}.u{font-size:5px;line-height:1;font-weight:600;text-transform:uppercase}.p{font-size:9px;line-height:1.05;font-weight:700}svg{height:5mm;margin:0 auto;flex:none}.c{font-size:5px;line-height:1}'
-    : '.l{padding:2mm}.n{font-size:10px}.u{font-size:8px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700}svg{height:9mm;margin:0.5mm auto 0}.c{font-size:8px}';
-  // Never shrink a symbol with CSS: changing the narrow bar width makes it harder for scanners to read.
-  const style = `@page{size:${width}mm ${height}mm;margin:0}body{margin:0;font:10px sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:${width}mm;height:${height}mm;box-sizing:border-box;${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'};text-align:center;overflow:hidden}${compactStyle}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}svg{display:block;max-width:none}.c{white-space:nowrap}.barcode-error{color:#b91c1c;font-size:7px}`;
-  return `<!doctype html><html><head><title>Labels</title><style>${style}</style></head><body>${body}</body></html>`;
+    : size === 'compact'
+      ? '.l{display:flex;flex-direction:column;justify-content:center;gap:.25mm;padding:.6mm}.n{font-size:7px;line-height:1.05}.u{font-size:5px;line-height:1;font-weight:600;text-transform:uppercase}.p{font-size:9px;line-height:1.05;font-weight:700}svg{height:9mm;margin:0 auto;flex:none}.c{font-size:5px;line-height:1}'
+      : '.l{padding:2mm}.n{font-size:10px}.u{font-size:8px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700}svg{height:9mm;margin:0.5mm auto 0}.c{font-size:8px}';
+  const style = `@page{size:${width}mm ${height}mm;margin:0}body{margin:0;font:10px sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:${width}mm;height:${height}mm;box-sizing:border-box;border:.5mm solid ${accent};${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'};text-align:center;overflow:hidden}${compactStyle}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}svg{display:block;max-width:none}.c{white-space:nowrap}.barcode-error{color:#b91c1c;font-size:7px}.l.medicine{border-color:${accent};border-width:1mm}.l.clean{border-radius:0}.l.supermarket{border-radius:1.5mm;background:linear-gradient(180deg,${accent} 0 1mm,#fff 1mm)}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Labels</title><style>${style}</style></head><body>${body}</body></html>`;
 }
 
 type PrinterChoice = { id: string; label: string; group: string; via: 'browser' | 'bridge' | 'bridge-system' | 'server' | 'device'; name?: string; language?: 'zpl' | 'tspl' };
@@ -288,7 +309,7 @@ type PrinterChoice = { id: string; label: string; group: string; via: 'browser' 
  * Side panel to choose the printer and print the labels there: the print window on this PC, a printer through the
  * device bridge on this PC, a printer installed on the Afey POS computer, or a network label printer.
  */
-function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => void }) {
+function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean }) {
   const toast = useToast();
   const choices = useQuery({
     queryKey: ['label-printers'],
@@ -309,30 +330,61 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
   const saved = (() => { try { return JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); } catch { return {}; } })();
   const [choiceId, setChoiceId] = useState<string>(saved.id ?? 'browser');
   const [language, setLanguage] = useState<'zpl' | 'tspl'>(saved.language ?? 'zpl');
-  const [size, setSize] = useState<LabelSize>(saved.size === 'half' ? 'half' : 'standard');
+  const [size, setSize] = useState<LabelSize>(saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard');
+  const [output, setOutput] = useState<LabelOutput>('sticker');
+  const [design, setDesign] = useState<LabelDesign>('supermarket');
+  const [color, setColor] = useState<LabelColor>('red');
+  const [paperWidth, setPaperWidth] = useState<58 | 80>(58);
+  const [offer, setOffer] = useState(false);
+  const [offerName, setOfferName] = useState('Special offer');
+  const [offerPercent, setOfferPercent] = useState('10');
+  const [offerEndsAt, setOfferEndsAt] = useState(() => new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16));
+  const [promotionApplied, setPromotionApplied] = useState(false);
+  const [applyingOffer, setApplyingOffer] = useState(false);
   const [state, setState] = useState<{ state: 'printing' | 'done' | 'browser' | 'failed'; message?: string } | null>(null);
   const list = choices.data ?? [];
   const choice = list.find((c) => c.id === choiceId) ?? list[0];
   const direct = choice && choice.via !== 'browser';
   const total = rows.reduce((a, r) => a + r.copies, 0);
   const groups = [...new Set(list.map((c) => c.group))];
-  const items = rows.map((r) => ({ name: r.p.name.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${(r.priceCents / 100).toFixed(2)}`, barcode: r.code!, copies: r.copies }));
+  const pct = Math.max(0, Math.min(90, Number(offerPercent) || 0));
+  const offerPrice = (price: number) => Math.max(0, Math.round(price * (1 - pct / 100)));
+  const items = rows.map((r) => ({ name: `${offer && promotionApplied ? `${offerName}: ` : ''}${r.p.name}`.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${((offer && promotionApplied ? offerPrice(r.priceCents) : r.priceCents) / 100).toFixed(2)}`, barcode: r.code!, copies: r.copies }));
   const unsupportedBarcodes = rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? ''));
   const tooWideBarcodes = rows.filter((r) => {
     if (!r.code || !/^[\x20-\x7e]+$/.test(r.code)) return false;
-    const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm: 46 });
-    return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > 46;
+    const maxWidthMm = output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
+    const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm });
+    return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > maxWidthMm;
   });
+  const applyOfferNow = async () => {
+    const ends = new Date(offerEndsAt);
+    if (!canApplyOffer) { toast.error('Applying an offer needs prices.manage and the Promotions module'); return; }
+    if (!offerName.trim() || pct <= 0 || !Number.isFinite(ends.getTime()) || ends <= new Date()) { toast.error('Enter an offer name, a discount from 1% to 90%, and a future end date'); return; }
+    setApplyingOffer(true);
+    try {
+      await api('/promotions', { body: {
+        name: offerName.trim(), kind: 'percent', value: Math.round(pct * 100),
+        productIds: [...new Set(rows.map((r) => r.p._id))], categoryIds: [], branchIds: [], minQty: 0,
+        startsAt: new Date().toISOString(), endsAt: ends.toISOString(), active: true,
+      } });
+      setPromotionApplied(true);
+      toast.success(`Offer applied to ${new Set(rows.map((r) => r.p._id)).size} products in POS`);
+    } catch (e) { toast.error(e); }
+    finally { setApplyingOffer(false); }
+  };
   const print = async () => {
     if (!choice) return;
+    if (output === 'shelf' && choice.via !== 'browser') { toast.error('Choose “Print window on this computer” to print thermal shelf tags'); return; }
+    if (offer && !promotionApplied) { toast.error('Apply the offer to POS before printing offer prices'); return; }
     if (unsupportedBarcodes.length) { toast.error('Some barcodes contain characters this label format cannot print. Edit them to use standard printable characters, then retry.'); return; }
-    if (tooWideBarcodes.length) { toast.error('Some barcodes are too long for a scannable 50 mm label. Use a valid retail EAN/UPC or a shorter barcode, then retry.'); return; }
+    if (tooWideBarcodes.length) { toast.error(`Some barcodes are too wide for a scannable ${output === 'shelf' ? `${paperWidth} mm shelf tag` : size === 'compact' ? '30 mm compact label' : '50 mm label'}. Use a retail EAN/UPC or a shorter barcode.`); return; }
     try { localStorage.setItem('afey.labelPrinter', JSON.stringify({ id: choice.id, language, size })); } catch { /* ignore */ }
     if (direct && items.some((i) => !/^[A-Za-z0-9-]{1,40}$/.test(i.barcode))) { toast.error('A barcode has characters label printers cannot print: use the print window'); return; }
     setState({ state: 'printing' });
     try {
       if (choice.via === 'browser') {
-        await printHtmlString(labelsHtml(rows, { size }));
+        await printHtmlString(labelsHtml(rows, { size, output, design, color, paperWidth, offerPercent: offer && promotionApplied ? pct : 0, offerName }));
         setState({ state: 'browser' });
         return;
       }
@@ -349,17 +401,40 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
       setState({ state: 'failed', message: e?.message ?? 'The printer was not reached' });
     }
   };
+  const sizeLabel = size === 'half' ? '50 × 15 mm' : size === 'compact' ? '30 × 20 mm' : '50 × 30 mm';
+  const printDescription = output === 'shelf' ? `${paperWidth} mm roll shelf tags` : `${sizeLabel} labels`;
   return (
-    <Modal open onClose={onClose} title="Print labels" subtitle={`${total} label${total === 1 ? '' : 's'} · ${size === 'half' ? '50 × 15 mm' : '50 × 30 mm'}`} icon="printer" size="md"
-      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
+    <Modal open onClose={onClose} title="Print labels" subtitle={`${total} ${output === 'shelf' ? 'shelf tag' : 'label'}${total === 1 ? '' : 's'} · ${printDescription}`} icon="printer" size="lg"
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || (output === 'shelf' && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
       <div className="space-y-4" data-testid="print-labels-panel">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Label type"><Select value={output} onChange={(e) => setOutput(e.target.value as LabelOutput)} options={[{ value: 'sticker', label: 'Barcode sticker' }, { value: 'shelf', label: 'Shelf price tag (thermal roll)' }]} /></Field>
+          {output === 'shelf' ? <Field label="Thermal roll width"><Select value={String(paperWidth)} onChange={(e) => setPaperWidth(Number(e.target.value) as 58 | 80)} options={[{ value: '58', label: '58 mm roll' }, { value: '80', label: '80 mm roll' }]} /></Field>
+            : <Field label="Sticker size"><Select value={size} onChange={(e) => setSize(e.target.value as LabelSize)} options={[{ value: 'standard', label: 'Standard · 50 × 30 mm' }, { value: 'half', label: 'Half height · 50 × 15 mm' }, { value: 'compact', label: 'Compact · 30 × 20 mm' }]} /></Field>}
+          <Field label="Design"><Select value={design} onChange={(e) => setDesign(e.target.value as LabelDesign)} options={[{ value: 'supermarket', label: 'Supermarket price tag' }, { value: 'medicine', label: 'Medicine / clean' }, { value: 'clean', label: 'Minimal clean' }]} /></Field>
+          <Field label="Accent colour"><Select value={color} onChange={(e) => setColor(e.target.value as LabelColor)} options={[{ value: 'red', label: 'Red' }, { value: 'blue', label: 'Blue' }, { value: 'green', label: 'Green' }, { value: 'black', label: 'Black' }]} /></Field>
+        </div>
+        {output === 'shelf' && <p className="text-xs text-ink-500">Prints one shelf tag per product on ordinary receipt-roll thermal printers. Choose the matching roll in the print dialog. Color accents show on color printers; monochrome thermal printers print them in gray.</p>}
+        {output === 'shelf' && choice?.via !== 'browser' && <p className="text-xs text-amber-700">Choose “Print window on this computer” above for a receipt-roll thermal printer.</p>}
         <Field label="Printer">
           <select className="input" value={choice?.id ?? ''} onChange={(e) => { setChoiceId(e.target.value); const c = list.find((x) => x.id === e.target.value); if (c?.language) setLanguage(c.language); }} aria-label="Printer">
             {groups.map((g) => <optgroup key={g} label={g}>{list.filter((c) => c.group === g).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</optgroup>)}
           </select>
         </Field>
         {choices.isLoading && <p className="text-xs text-ink-500">Looking for printers…</p>}
-        {choice?.via === 'browser' && <p className="text-xs text-ink-500">Opens the print window: use {size === 'half' ? '50 x 15 mm' : '50 x 30 mm'} paper and print at 100% scale.</p>}
+        {choice?.via === 'browser' && output === 'sticker' && <p className="text-xs text-ink-500">Opens the print window: use {sizeLabel} labels and print at 100% scale.</p>}
+        {offer && <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/20">
+          <Checkbox label="Mark as offer and apply to POS now" checked={offer} onChange={(v) => { if (!promotionApplied) setOffer(v); }} />
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <Field label="Offer name"><Input disabled={promotionApplied} value={offerName} onChange={(e) => setOfferName(e.target.value)} /></Field>
+            <Field label="Discount %"><Input disabled={promotionApplied} type="number" min={1} max={90} step="0.5" value={offerPercent} onChange={(e) => setOfferPercent(e.target.value)} /></Field>
+            <Field label="Offer ends"><Input disabled={promotionApplied} type="datetime-local" value={offerEndsAt} onChange={(e) => setOfferEndsAt(e.target.value)} /></Field>
+          </div>
+          {!promotionApplied ? <Button className="mt-2" size="sm" disabled={!canApplyOffer || applyingOffer} loading={applyingOffer} onClick={applyOfferNow}>Apply offer to POS</Button>
+            : <p className="mt-2 text-xs font-semibold text-emerald-700">Offer is active in POS. These labels show the discounted price.</p>}
+          {!canApplyOffer && !promotionApplied && <p className="mt-2 text-xs text-amber-800">Applying offers needs the Promotions module and prices.manage permission.</p>}
+        </div>}
+        {!offer && <Checkbox label="Mark as offer and apply it in POS" checked={false} onChange={(v) => { if (v) setOffer(true); }} />}
         {direct && (
           <Field label="Printer language" hint="ZPL for Zebra, TSPL for TSC, Xprinter and most other thermal label printers">
             <Select value={language} onChange={(e) => setLanguage(e.target.value as 'zpl' | 'tspl')} options={[{ value: 'zpl', label: 'ZPL (Zebra)' }, { value: 'tspl', label: 'TSPL (TSC, Xprinter…)' }]} />
@@ -369,7 +444,7 @@ function PrintLabelsPanel({ rows, onClose }: { rows: LabelRow[]; onClose: () => 
         {state && <PrintingVisual state={state.state} message={state.message} />}
         <div>
           <div className="label">Preview (one of each)</div>
-          <iframe title="Label preview" srcDoc={labelsHtml(rows, { preview: true, size })} sandbox="" className="h-56 w-full rounded-md border border-ink-100 dark:border-ink-800" />
+          <iframe title="Label preview" srcDoc={labelsHtml(rows, { preview: true, size, output, design, color, paperWidth, offerPercent: offer ? pct : 0, offerName })} sandbox="" className="h-64 w-full rounded-md border border-ink-100 dark:border-ink-800" />
           {unsupportedBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{unsupportedBarcodes.length} barcode{unsupportedBarcodes.length === 1 ? '' : 's'} contain unsupported characters and cannot be printed.</p>}
           {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} need a shorter code to keep the bars scannable at full width.</p>}
         </div>
@@ -398,7 +473,7 @@ function labelRows(p: any): LabelRow[] {
 
 export function LabelsPage() {
   const toast = useToast();
-  const { can } = useAuth();
+  const { can, has } = useAuth();
   const [rows, setRows] = useState<LabelRow[]>([]);
   const [error, setError] = useState<unknown>(null);
   const upd = (key: string, patch: Partial<LabelRow>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -415,9 +490,9 @@ export function LabelsPage() {
   const products = [...new Map(rows.map((r) => [r.p._id, r.p])).values()];
   return (
     <div className="max-w-4xl">
-      <PageHeader title="Shelf labels & barcodes" subtitle="Prints 50 × 30 mm Code 128 labels from the browser: one line per unit the product is sold in (piece, pack, carton). ZPL/TSPL output is available through the hardware API."
+      <PageHeader title="Shelf labels & barcodes" subtitle="Print scannable barcode stickers, or styled shelf price tags on ordinary 58/80 mm thermal receipt rolls."
         actions={<Button onClick={() => setPanel(true)} disabled={!printable.length}><Icon name="printer" className="h-4 w-4" />Print {printable.reduce((a, r) => a + r.copies, 0) || ''} labels</Button>} />
-      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} />}
+      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} />}
       <Card>
         <ProductPicker onPick={add} />
         <div className="mt-3 space-y-3" data-testid="label-rows">

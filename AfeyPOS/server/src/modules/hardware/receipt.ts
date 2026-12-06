@@ -87,6 +87,15 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     out.push(rest);
     return out;
   };
+  if (e.simulated) {
+    return [
+      'LOCAL eTIMS SIMULATOR',
+      pad('Simulated invoice', String(e.invcNo ?? ''), width),
+      pad('Simulated receipt', `${e.sdcId ?? 'SIM'} / ${e.rcptNo ?? ''}`, width),
+      ...wrap('Simulation signature: ', e.rcptSign ?? ''),
+      ...(e.sdcDateTime ? [pad('Simulator date', etimsTime(e.sdcDateTime), width)] : []),
+    ];
+  }
   if (e.device === 'etr') {
     // Signed by the ETR device (TIMS control unit) on the Afey POS computer.
     const when = e.sdcDateTime && !/^\d{14}$/.test(e.sdcDateTime) && !Number.isNaN(Date.parse(e.sdcDateTime))
