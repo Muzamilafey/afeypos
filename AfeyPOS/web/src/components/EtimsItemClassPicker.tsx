@@ -18,11 +18,33 @@ interface KRAItemClassList {
   digitaxEnabled?: boolean;
 }
 
+const DIGITAX_COMMON_CLASSES = [
+  { code: '99000000', name: 'VAT Act' },
+  { code: '99010000', name: 'Goods' },
+  { code: '99011000', name: 'Exempt Goods (Paragraph 1–99)' },
+  { code: '99020000', name: 'Services' },
+  { code: '99022000', name: 'Zero-Rated Service' },
+  { code: '99030000', name: 'Goods or Service' },
+  { code: '50000000', name: 'Food, Beverage and Tobacco Products' },
+  { code: '53100000', name: 'Clothing' },
+  { code: '14000000', name: 'Paper Materials and Products' },
+  { code: '42120000', name: 'Veterinary Equipment and Supplies' },
+  { code: '81160000', name: 'Information Technology Service Delivery' },
+  { code: '78000000', name: 'Transportation, Storage and Mail Services' },
+  { code: '95000000', name: 'Land, Buildings and Structures' },
+  { code: '85000000', name: 'Healthcare Services' },
+  { code: '86000000', name: 'Education and Training Services' },
+  { code: '99021002', name: 'Insurance and Reinsurance Services' },
+  { code: '15000000', name: 'Fuels, Additives and Lubricants' },
+];
+
 /** Choose a KRA class and enter the separate DigiTax UNSPSC-based class. */
 export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxChange }: { value: string; onChange: (code: string) => void; digitaxValue?: string; onDigitaxChange?: (code: string) => void }) {
   const { can } = useAuth();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [digitaxOpen, setDigitaxOpen] = useState(false);
+  const [digitaxQuery, setDigitaxQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState('');
   const classes = useQuery({
@@ -35,6 +57,11 @@ export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxC
     const q = query.trim().toLowerCase();
     return options.filter((item) => !q || item.code.includes(q) || item.name.toLowerCase().includes(q));
   }, [options, query]);
+  const digitaxKnown = DIGITAX_COMMON_CLASSES.find((item) => item.code === digitaxValue);
+  const digitaxMatches = useMemo(() => {
+    const q = digitaxQuery.trim().toLowerCase();
+    return DIGITAX_COMMON_CLASSES.filter((item) => !q || item.code.includes(q) || item.name.toLowerCase().includes(q));
+  }, [digitaxQuery]);
 
   async function refresh() {
     setRefreshing(true);
@@ -55,19 +82,19 @@ export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxC
       <Field label="KRA item class (OSCU/VSCU)" hint="Use an active 10-digit KRA code for direct OSCU/VSCU registration. Optional for DigiTax-only setups.">
         <div className="space-y-2">
         <div className="flex gap-2">
-          <Input inputMode="numeric" maxLength={32} value={value} placeholder="Search or enter a code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 32))} />
+          <Input inputMode="numeric" maxLength={32} value={value} placeholder="Enter a KRA code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 32))} />
           <button type="button" onClick={() => setOpen((current) => !current)}
             className="shrink-0 rounded-md border border-ink-200 px-3 text-sm font-semibold text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800">
             {open ? 'Close' : 'Choose'}
           </button>
         </div>
-        {known && !open && <div className="text-xs text-emerald-600">{known.name} · {known.code}</div>}
+        {known && !open && <div className="text-xs text-emerald-600">Selected: {known.name} · {known.code}</div>}
         {value && !open && value.length !== 10 && <div className="text-xs text-amber-700">Saved for simulator/reference use. Live KRA VSCU needs an active 10-digit code.</div>}
         {value && !known && value.length === 10 && !open && <div className="text-xs text-amber-700">This code is not in the cached active KRA list. Confirm it before registering this product.</div>}
         {open && (
           <div className="rounded-lg border border-ink-100 bg-white p-2 dark:border-ink-800 dark:bg-ink-900">
             <div className="flex gap-2">
-              <Input autoFocus value={query} placeholder="Search KRA code or description" onChange={(e) => setQuery(e.target.value)} />
+              <Input autoFocus value={query} placeholder="Search by KRA name or code" onChange={(e) => setQuery(e.target.value)} />
               {can('integrations.manage') && <button type="button" onClick={refresh} disabled={refreshing}
                 className="shrink-0 rounded-md border border-ink-200 px-3 text-xs font-semibold text-ink-700 disabled:opacity-50 dark:border-ink-700 dark:text-ink-200">
                 {refreshing ? 'Syncing…' : 'Sync from KRA'}
@@ -91,8 +118,31 @@ export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxC
         </div>
       </Field>
       {classes.data?.digitaxEnabled && !classes.isFetching && onDigitaxChange && <>
-      <Field label="DigiTax item class code" hint="Enter an 8-digit UNSPSC-based code from DigiTax's classification table. Required when registering through DigiTax.">
-        <Input inputMode="numeric" maxLength={8} value={digitaxValue ?? ''} placeholder="e.g. 42140000" onChange={(e) => onDigitaxChange(e.target.value.replace(/\D/g, '').slice(0, 8))} />
+      <Field label="DigiTax item class" hint="Search the common classes by name or code, or enter another 8-digit code from DigiTax's classification table.">
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            <Input inputMode="numeric" maxLength={8} value={digitaxValue ?? ''} placeholder="Enter an 8-digit code" onChange={(e) => onDigitaxChange(e.target.value.replace(/\D/g, '').slice(0, 8))} />
+            <button type="button" onClick={() => setDigitaxOpen((current) => !current)}
+              className="shrink-0 rounded-md border border-ink-200 px-3 text-sm font-semibold text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800">
+              {digitaxOpen ? 'Close' : 'Choose'}
+            </button>
+          </div>
+          {digitaxKnown && !digitaxOpen && <div className="text-xs text-emerald-600">Selected: {digitaxKnown.name} · {digitaxKnown.code}</div>}
+          {digitaxValue && !digitaxKnown && !digitaxOpen && <div className="text-xs text-ink-500">Using custom DigiTax class code {digitaxValue}</div>}
+          {digitaxOpen && <div className="rounded-lg border border-ink-100 bg-white p-2 dark:border-ink-800 dark:bg-ink-900">
+            <Input autoFocus value={digitaxQuery} placeholder="Search by DigiTax class name or code" onChange={(e) => setDigitaxQuery(e.target.value)} />
+            {digitaxMatches.length === 0 && <div className="px-2 py-3 text-sm text-ink-500">No common classes match. Enter the verified 8-digit code above.</div>}
+            <div className="mt-2 max-h-64 overflow-y-auto">
+              {digitaxMatches.map((item) => (
+                <button key={item.code} type="button" onClick={() => { onDigitaxChange(item.code); setDigitaxOpen(false); setDigitaxQuery(''); }}
+                  className={`flex w-full items-start justify-between gap-3 rounded-md px-2 py-1.5 text-left text-sm hover:bg-brand-50 dark:hover:bg-ink-800 ${digitaxValue === item.code ? 'bg-brand-50 dark:bg-ink-800' : ''}`}>
+                  <span className="text-ink-700 dark:text-ink-200">{item.name}</span>
+                  <span className="shrink-0 font-mono text-xs text-ink-400">{item.code}</span>
+                </button>
+              ))}
+            </div>
+          </div>}
+        </div>
       </Field>
       <details className="rounded-md border border-ink-100 px-3 py-2 text-xs text-ink-600 dark:border-ink-800 dark:text-ink-300">
         <summary className="cursor-pointer font-semibold text-ink-700 dark:text-ink-200">Which DigiTax item class code should I use?</summary>
@@ -108,12 +158,7 @@ export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxC
             <table className="min-w-full text-left">
               <thead><tr><th className="pr-3">Code</th><th>Common class</th></tr></thead>
               <tbody>
-                {[
-                  ['99000000', 'VAT Act'], ['99010000', 'Goods'], ['99011000', 'Exempt goods'], ['99020000', 'Services'], ['99022000', 'Zero-rated service'], ['99030000', 'Goods or service'],
-                  ['50000000', 'Food, beverage and tobacco'], ['53100000', 'Clothing'], ['14000000', 'Paper materials and products'], ['42120000', 'Veterinary equipment and supplies'],
-                  ['81160000', 'Information technology service delivery'], ['78000000', 'Transportation, storage and mail'], ['95000000', 'Land, buildings and structures'], ['85000000', 'Healthcare services'],
-                  ['86000000', 'Education and training services'], ['99021002', 'Insurance and reinsurance services'], ['15000000', 'Fuels, additives and lubricants'],
-                ].map(([code, name]) => <tr key={code}><td className="pr-3 font-mono">{code}</td><td>{name}</td></tr>)}
+                {DIGITAX_COMMON_CLASSES.map(({ code, name }) => <tr key={code}><td className="pr-3 font-mono">{code}</td><td>{name}</td></tr>)}
               </tbody>
             </table>
           </div>
