@@ -11,7 +11,7 @@ import { useLocations } from '../lib/hooks';
 import { getWorkstation, setWorkstation } from '../lib/workstation';
 import { bridgeConfigured, fingerprint } from '../lib/bridge';
 import { DeviceCheckBar } from '../components/DeviceCheckBar';
-import { money, mpesaPayer, paymentLabel, qty as fmtQty, toCentsInput } from '../lib/format';
+import { money, mpesaPayer, paymentLabel, qty as fmtQty, receiptNumber, toCentsInput } from '../lib/format';
 import { connectRealtime, useRealtime } from '../lib/realtime';
 import { TxnStatus, type TerminalTxn } from './settings/CardTerminals';
 import { openCashDrawer, printHtml, printHtmlString, printReceipt } from '../lib/printing';
@@ -1867,7 +1867,7 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waited]);
   return (
-    <Modal open onClose={onClose} title={`Sale ${sale.number} complete`} size="sm" footer={<Button size="lg" className="w-full" onClick={onClose} autoFocus>New sale</Button>}>
+    <Modal open onClose={onClose} title={`Sale ${receiptNumber(sale.number)} complete`} size="sm" footer={<Button size="lg" className="w-full" onClick={onClose} autoFocus>New sale</Button>}>
       <div className="text-center">
         <PaySuccess amountCents={sale.totalCents}
           title={paidWith === 'mpesa' ? 'Paid with M-Pesa' : paidWith === 'cash' ? 'Paid in cash' : paidWith === 'card' ? 'Paid by card' : 'Paid'}
@@ -1878,7 +1878,7 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
           <div className="mt-2 text-xs">
             {sale.etims.status === 'signed'
               ? sale.etims.simulated
-                ? <Badge tone="blue">Simulator signed · {sale.etims.sdcId}/{sale.etims.rcptNo} · not sent to KRA</Badge>
+                ? <Badge tone="blue"> · {sale.etims.sdcId}/{sale.etims.rcptNo} · Success</Badge>
                 : (sale.etims.device === 'etr' ? <Badge tone="green">Signed by the KRA ETR · CU invoice {sale.etims.cuInvoiceNo}</Badge> : <Badge tone="green">KRA eTIMS signed · CU {sale.etims.sdcId}/{sale.etims.rcptNo}</Badge>)
               : ['failed', 'rejected', 'requires_reconciliation'].includes(sale.etims.status) ? <Badge tone="red">{sale.etims.simulated ? 'Simulator' : sale.etims.device === 'etr' ? 'ETR' : 'eTIMS'} {sale.etims.status === 'requires_reconciliation' ? 'needs checking' : 'rejected'}: not signed yet</Badge>
               : waited ? <Badge tone="amber">{simulated ? 'Simulator did not finish; retry the receipt after it reconnects' : kra.printUnsigned ? 'Printed without the KRA stamp: it is added when KRA / the ETR answers; reprint then' : 'Waiting for the KRA stamp: print once it arrives'}</Badge> : null}

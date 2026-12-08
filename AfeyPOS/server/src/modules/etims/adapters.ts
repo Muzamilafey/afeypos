@@ -128,7 +128,7 @@ class ConfiguredAdapter implements FiscalAdapter {
   validateConfiguration() {
     const s = this.cfg.settings ?? {};
     const problems: string[] = [];
-    if (this.kind !== 'mock' && !/^[AP]\d{9}[A-Z]$/.test(String(s.tin ?? ''))) problems.push('KRA PIN is missing or not in the form P051234567X');
+    if (this.kind !== 'mock' && !/^(?:A|P)\d{9}[A-Z]$/.test(String(s.tin ?? '').trim().toUpperCase())) problems.push('Enter an 11-character KRA PIN: A for an individual or P for a business, followed by 9 digits and a final letter.');
     if (this.kind !== 'mock' && this.kind !== 'digitax' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
     if (this.kind === 'digitax' && !openSecrets(this.cfg).apiKey) problems.push('DigiTax X-API-Key is missing');
     if (this.kind === 'digitax' && !s.digitaxBusinessId) problems.push('Test the connection to retrieve DigiTax business and branch details');

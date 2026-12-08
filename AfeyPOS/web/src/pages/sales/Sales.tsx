@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { api, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
-import { dateTime, money, paymentLabel, qty } from '../../lib/format';
+import { dateTime, money, paymentLabel, qty, receiptNumber } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
 import { ReturnWizard } from './Returns';
 import { printHtml, printReceipt } from '../../lib/printing';
@@ -30,7 +30,7 @@ export function SalesPage() {
         </div>
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[
-            { key: 'n', header: 'Receipt', render: (r: any) => <span className="font-medium">{r.number}</span> },
+            { key: 'n', header: 'Receipt', render: (r: any) => <span className="font-medium">{receiptNumber(r.number)}</span> },
             { key: 'd', header: 'Date', render: (r: any) => dateTime(r.completedAt) },
             { key: 'i', header: 'Items', render: (r: any) => r.lines.length },
             { key: 'p', header: 'Paid by', render: (r: any) => r.payments.map((p: any) => paymentLabel(p.method, p.provider)).join(', ') || '—' },
@@ -54,7 +54,7 @@ export function SaleDetailPage() {
   if (q.error) return <ErrorBox error={q.error} />;
   const s = q.data;
   const voidSale = async () => {
-    const ok = await confirm({ title: `Void ${s.number}?`, message: 'All items are returned to stock, cash is reversed and M-Pesa payments are released for re-use. This cannot be undone.', confirmLabel: 'Void sale', danger: true });
+    const ok = await confirm({ title: `Void receipt ${receiptNumber(s.number)}?`, message: 'All items are returned to stock, cash is reversed and M-Pesa payments are released for re-use. This cannot be undone.', confirmLabel: 'Void sale', danger: true });
     if (!ok) return;
     try {
       await api(`/sales/${s._id}/void`, { body: { clientRequestId: newRequestId(), reason: 'Voided from sales history' } });
@@ -64,7 +64,7 @@ export function SaleDetailPage() {
   };
   return (
     <div>
-      <PageHeader title={`Sale ${s.number}`} subtitle={dateTime(s.completedAt)} actions={<>
+      <PageHeader title={`Sale ${receiptNumber(s.number)}`} subtitle={dateTime(s.completedAt)} actions={<>
         <Button variant="secondary" onClick={() => printReceipt(s._id, { reprint: true }).then((how) => how === 'printer' && toast.success('Receipt printed')).catch(toast.error)}>Reprint</Button>
         <PdfButton kind="invoice" id={s._id} label="Invoice PDF" size="md" />
         <EmailDocButton kind="invoice" id={s._id} defaultTo={s.customer?.email} what="Invoice" label="Email invoice" size="md" />

@@ -12,7 +12,7 @@ import { checkout, checkoutSchema } from './checkout.js';
 import { mpesaPhoneOf, processReturn, returnPolicy, returnSchema, voidSale, voidSchema } from './returns.js';
 import { checkoutRulesOf, closeShift, hideExpected, openShift, recordCashDrop, recordCashMovement, shiftSummary } from './shifts.js';
 import { Shift } from '../../models/index.js';
-import { creditNoteAsReceipt, receiptContext, renderReceiptEscPos, renderReceiptHtml, renderReceiptText } from '../hardware/receipt.js';
+import { creditNoteAsReceipt, receiptContext, receiptDisplayNumber, renderReceiptEscPos, renderReceiptHtml, renderReceiptText } from '../hardware/receipt.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { audit } from '../../lib/audit.js';
 import { consumeOverride } from '../auth/routes.js';
@@ -43,7 +43,15 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
   }
   for (const k of ['status', 'customerId', 'tillId', 'shiftId'] as const) if (q[k]) filter[k] = q[k];
   if (q.from || q.to) filter.completedAt = { ...(q.from ? { $gte: q.from } : {}), ...(q.to ? { $lte: q.to } : {}) };
-  if (q.q) filter.$or = [{ number: new RegExp(escapeRegex(q.q), 'i') }, { 'payments.reference': q.q }, { 'lines.serials': q.q }];
+  if (q.q) {
+    const displayNumber = /^\d+$/.test(q.q) ? q.q.replace(/^0+(?=\d)/, '') : '';
+    filter.$or = [
+      { number: new RegExp(escapeRegex(q.q), 'i') },
+      ...(displayNumber ? [{ number: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
+      { 'payments.reference': q.q },
+      { 'lines.serials': q.q },
+    ];
+  }
   const [data, total] = await Promise.all([
     Sale.find(filter).sort({ completedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     Sale.countDocuments(filter),
@@ -53,12 +61,18 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
 
 /** Finds a sale for a return from a scanned or typed receipt number (the receipt barcode is the number). */
 router.get('/sales/lookup', requirePermission('sales.read'), async (req, res) => {
-  const { code } = parse(z.object({ code: z.string().trim().min(2).max(100) }), req.query);
-  const filter: Record<string, unknown> = { $or: [{ number: new RegExp(`^${escapeRegex(code)}$`, 'i') }, { 'payments.reference': code.toUpperCase() }, { 'lines.serials': code }] };
+  const { code } = parse(z.object({ code: z.string().trim().min(1).max(100) }), req.query);
+  const displayNumber = /^\d+$/.test(code) ? code.replace(/^0+(?=\d)/, '') : '';
+  const filter: Record<string, unknown> = { $or: [
+    { number: new RegExp(`^${escapeRegex(code)}$`, 'i') },
+    ...(displayNumber ? [{ number: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
+    { 'payments.reference': code.toUpperCase() },
+    { 'lines.serials': code },
+  ] };
   if (req.auth!.branchIds.length) filter.branchId = { $in: req.auth!.branchIds };
   if (!can(req, 'sales.read.all') && !can(req, 'sales.return')) filter.cashierId = req.auth!.userId;
   const sales = await Sale.find(filter, { number: 1, completedAt: 1, totalCents: 1, status: 1, customerId: 1, branchId: 1 }).sort({ completedAt: -1 }).limit(10).lean();
-  res.json({ data: sales });
+  res.json({ data: sales.map((sale) => ({ ...sale, receiptNumber: receiptDisplayNumber(sale.number) })) });
 });
 
 router.get('/sales/:id', requirePermission('sales.read'), async (req, res) => {
@@ -152,7 +166,7 @@ router.post('/sales/:id/send-receipt', requirePermission('sales.read'), async (r
   const tenant = (await Tenant.findById(req.tenant!._id).lean())!;
   const currency = tenant.settings?.currency ?? 'KES';
   const data = {
-    business: tenant.name, number: sale.number, total: formatMoney(sale.totalCents, currency), paid: formatMoney(sale.paidCents, currency),
+    business: tenant.name, number: receiptDisplayNumber(sale.number), total: formatMoney(sale.totalCents, currency), paid: formatMoney(sale.paidCents, currency),
     footer: tenant.settings?.receiptFooter ?? '', customer: 'Customer', receiptText: renderReceiptText(tenant as any, sale as any, await receiptContext(tenant as any, sale)),
   };
   const results: Record<string, unknown> = {};
@@ -281,11 +295,12 @@ router.get('/sales/:id/invoice', requirePermission('sales.read'), async (req, re
   const tenant = (await Tenant.findById(req.tenant!._id).lean())!;
   const customer = sale.customerId ? await Customer.findById(sale.customerId).lean() : null;
   const cur = tenant.settings?.currency ?? 'KES';
+  const displayNumber = receiptDisplayNumber(sale.number);
   const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const rows = sale.lines.map((l) => `<tr><td>${esc(l.sku)}</td><td>${esc(l.name)}</td><td class="r">${esc(l.qty)} ${esc(l.unitCode)}</td><td class="r">${esc(formatMoney(l.unitPriceCents ?? 0, cur))}</td><td class="r">${esc((l.taxRateBp ?? 0) / 100)}%</td><td class="r">${esc(formatMoney(l.totalCents ?? 0, cur))}</td></tr>`).join('');
-  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(sale.number)}</title><style>body{font:13px system-ui,sans-serif;margin:24px}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}.r{text-align:right}@media print{button{display:none}}</style></head><body>
+  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(displayNumber)}</title><style>body{font:13px system-ui,sans-serif;margin:24px}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}.r{text-align:right}@media print{button{display:none}}</style></head><body>
   <div style="display:flex;justify-content:space-between"><div><h1 style="margin:0">${esc(tenant.name)}</h1><div>${esc(tenant.settings?.taxPin ? 'PIN ' + tenant.settings.taxPin : '')}</div><div>${esc(tenant.contact?.phone ?? '')}</div></div>
-  <div style="text-align:right"><h2 style="margin:0">TAX INVOICE</h2><div>${esc(sale.number)}</div><div>${esc(new Date(sale.completedAt).toLocaleDateString('en-KE'))}</div>${sale.dueDate ? `<div>Due ${esc(new Date(sale.dueDate).toLocaleDateString('en-KE'))}</div>` : ''}</div></div>
+  <div style="text-align:right"><h2 style="margin:0">TAX INVOICE</h2><div>${esc(displayNumber)}</div><div>${esc(new Date(sale.completedAt).toLocaleDateString('en-KE'))}</div>${sale.dueDate ? `<div>Due ${esc(new Date(sale.dueDate).toLocaleDateString('en-KE'))}</div>` : ''}</div></div>
   <p><strong>Bill to:</strong> ${esc(customer?.name ?? 'Cash customer')}${customer?.taxPin ? ` · PIN ${esc(customer.taxPin)}` : ''}${customer?.address ? `<br>${esc(customer.address)}` : ''}</p>
   <table><thead><tr><th>SKU</th><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">VAT</th><th class="r">Amount</th></tr></thead><tbody>${rows}</tbody></table>
   <p class="r">Discounts: ${esc(formatMoney(sale.discountCents, cur))}<br>Tax: ${esc(formatMoney(sale.taxCents, cur))}<br><strong>Total: ${esc(formatMoney(sale.totalCents, cur))}</strong><br>Paid: ${esc(formatMoney(sale.paidCents, cur))}<br>On account: ${esc(formatMoney(sale.creditCents, cur))}</p>

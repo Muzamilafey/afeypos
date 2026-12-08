@@ -23,7 +23,7 @@ export const registrationSchema = z.object({
   country: z.string().length(2).default('KE'),
   currency: z.string().length(3).default('KES'),
   timezone: z.string().default('Africa/Nairobi'),
-  taxPin: z.string().trim().toUpperCase().regex(/^[AP]\d{9}[A-Z]$/, 'KRA PIN looks like P051234567X').optional().or(z.literal('').transform(() => undefined)),
+  taxPin: z.string().trim().toUpperCase().regex(/^(?:A|P)\d{9}[A-Z]$/, 'Enter an 11-character KRA PIN: A for an individual or P for a business, followed by 9 digits and a final letter.').optional().or(z.literal('').transform(() => undefined)),
 });
 
 export type RegistrationInput = z.infer<typeof registrationSchema>;

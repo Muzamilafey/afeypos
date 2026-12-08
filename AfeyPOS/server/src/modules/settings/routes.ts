@@ -464,7 +464,8 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
       body.settings = {};
       body.secrets = undefined;
     } else {
-      if (!/^[AP]\d{9}[A-Z]$/.test(String(body.settings.tin ?? '').toUpperCase())) throw badRequest('eTIMS: enter the KRA PIN, e.g. P051234567X');
+      const tin = String(body.settings.tin ?? '').trim().toUpperCase();
+      if (!/^(?:A|P)\d{9}[A-Z]$/.test(tin)) throw badRequest('eTIMS: enter an 11-character KRA PIN (A for an individual or P for a business, followed by 9 digits and a final letter).');
       if (body.provider !== 'digitax' && !/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
       if (body.provider === 'digitax' && !String(body.secrets?.apiKey ?? '').trim()) throw badRequest('DigiTax: enter the X-API-Key from the matching Test or LIVE business account');
       if (body.provider === 'vscu') {
@@ -472,7 +473,7 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
         try { assertVscuAddress(String(body.settings.baseUrl)); }
         catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
       }
-      body.settings.tin = String(body.settings.tin).toUpperCase();
+      body.settings.tin = tin;
       if (body.provider === 'etr') assertEtrSettings(body.settings, body.secrets ?? {});
       if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
     }
@@ -583,7 +584,7 @@ router.post('/settings/integrations/:id/test', requirePermission('integrations.m
       const digitax = new DigitaxClient(String(openSecrets(cfg).apiKey ?? ''));
       const info = await digitax.getEtimsInfo();
       if (!info?.business_id || !info?.tax_pin) throw new Error('DigiTax did not return business_id and tax_pin');
-      if (String(info.tax_pin).toUpperCase() !== String(cfg.settings?.tin ?? '').toUpperCase()) throw new Error('The DigiTax API key belongs to KRA PIN ' + String(info.tax_pin) + ', which does not match the configured PIN.');
+      if (String(info.tax_pin).trim().toUpperCase() !== String(cfg.settings?.tin ?? '').trim().toUpperCase()) throw new Error('The DigiTax API key belongs to KRA PIN ' + String(info.tax_pin) + ', which does not match the configured PIN.');
       const branches = await digitax.getBranches();
       cfg.settings = {
         ...(cfg.settings ?? {}),

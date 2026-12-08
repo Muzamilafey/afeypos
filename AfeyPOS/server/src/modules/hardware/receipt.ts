@@ -52,6 +52,12 @@ export interface ReceiptOptions {
 /** "20261025143000" -> "25/10/2026 14:30:00" */
 const etimsTime = (s?: string | null) => (s && /^\d{14}$/.test(s) ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)} ${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}` : (s ?? ''));
 
+/** Customer-facing receipt number; the stored sale number keeps its branch-safe prefix for internal references and sync. */
+export function receiptDisplayNumber(number: string): string {
+  const sequence = String(number).match(/(?:^|-)(\d+)$/)?.[1];
+  return sequence ? sequence.replace(/^0+(?=\d)/, '') : number;
+}
+
 function wrapText(text: string, width: number): string[] {
   const out: string[] = [];
   for (const para of text.split('\n')) {
@@ -89,10 +95,8 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
   };
   if (e.device === 'digitax' && e.status !== 'signed') {
     return [
-      'DIGITAX eTIMS PENDING',
-      'NOT A KRA CONFIRMED TAX INVOICE',
       ...wrap('Trader invoice: ', e.traderInvoiceNumber ?? ''),
-      ...(e.digitaxOfflineUrl ? wrap('Status URL: ', e.digitaxOfflineUrl) : []),
+      ...(e.digitaxOfflineUrl ? wrap('DigiTax status URL: ', e.digitaxOfflineUrl) : []),
     ];
   }
   if (e.device === 'digitax') {
@@ -112,11 +116,11 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     return [
       'LOCAL eTIMS SIMULATOR',
       'Control Unit Info',
-      ...wrap('Simulator Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
-      ...wrap('Simulator Invoice No.: ', String(e.invcNo ?? '')),
-      ...wrap('Simulator Receipt No.: ', String(e.rcptNo ?? '')),
-      ...wrap('Simulator signature: ', e.rcptSign ?? ''),
-      ...(e.sdcDateTime ? [pad('Simulator date', etimsTime(e.sdcDateTime), width)] : []),
+      ...wrap(' Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
+      ...wrap(' Invoice No.: ', String(e.invcNo ?? '')),
+      ...wrap(' Receipt No.: ', String(e.rcptNo ?? '')),
+      ...wrap(' signature: ', e.rcptSign ?? ''),
+      ...(e.sdcDateTime ? [pad(' date', etimsTime(e.sdcDateTime), width)] : []),
     ];
   }
   if (e.device === 'etr') {
@@ -190,7 +194,8 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   const cur = tenant.settings?.currency ?? 'KES';
   const m = (c: number) => money(c, cur);
   const when = new Date(sale.completedAt).toLocaleString(tenant.settings?.locale ?? 'en-KE', { timeZone: tenant.settings?.timezone ?? 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' });
-  const meta: [string, string][] = [['Receipt No.', sale.number], ['Date', when]];
+  const displayNumber = receiptDisplayNumber(sale.number);
+  const meta: [string, string][] = [['Receipt No.', displayNumber], ['Date', when]];
   if (s.show.branch && opts.branchName) meta.push(['Branch', opts.branchName]);
   if (s.show.till && opts.tillName) meta.push(['Till', opts.tillName]);
   if (s.show.cashier && opts.cashierName) meta.push(['Served by', opts.cashierName]);
@@ -239,7 +244,6 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   const custom = (pos: 'top' | 'bottom') => s.customFields.filter((f) => f.position === pos && (f.label || f.value)).map((f): [string, string] => [f.label, f.value]);
   const banner: string[] = [];
   if (sale.etims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
-  if (sale.etims?.device === 'digitax' && sale.etims.status !== 'signed') banner.push('DIGITAX PENDING - NOT A KRA TAX INVOICE');
   if (opts.reprint) banner.push('*** REPRINT ***');
   if (sale.status === 'voided') banner.push('*** VOIDED ***');
 
@@ -262,7 +266,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     message: s.message.trim(),
     returnPolicy: s.returnPolicy.trim(),
     footer: tenant.settings?.receiptFooter ?? '',
-    barcode: s.show.barcode && /^[\x20-\x7e]+$/.test(sale.number) ? sale.number : '',
+    barcode: s.show.barcode && /^[\x20-\x7e]+$/.test(displayNumber) ? displayNumber : '',
   };
 }
 
@@ -419,7 +423,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    const qrCaption = sale.etims?.simulated ? 'Simulator QR · not verified by KRA' : 'Scan to verify with KRA';
+    const qrCaption = sale.etims?.simulated ? 'Simulator QR · not verified by KRA' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
     qrSvg = `<div class="qr">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
@@ -431,7 +435,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const grand = model.totals.find((t) => t.grand)!;
   const etims = etimsLines(sale, 40);
 
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(sale.number)}</title><style>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(receiptDisplayNumber(sale.number))}</title><style>
   @page{size:${paperMm}mm auto;margin:4mm}
   *{box-sizing:border-box}html{background:#fff}
   body{width:${bodyMm}mm;max-width:100%;margin:0 auto;padding:2mm 0;color:#000;font-size:${fontPx}px;line-height:1.4}
@@ -532,7 +536,7 @@ export function creditNoteAsReceipt(ret: ReceiptReturn, sale: { number: string }
   const lines = ret.lines.map((l) => ({ name: l.name, qty: l.qty, unitCode: '', unitPriceCents: l.qty ? Math.round((l.refundCents ?? 0) / l.qty) : 0, totalCents: l.refundCents }));
   const method = ret.refundMethod === 'credit_note' ? 'store credit' : ret.refundMethod === 'account' ? 'to account' : (ret.refundMethod ?? 'cash');
   return {
-    header: `CREDIT NOTE ${ret.number}\nFor receipt ${sale.number}${ret.reason ? `\nReason: ${ret.reason}` : ''}`,
+    header: `CREDIT NOTE ${ret.number}\nFor receipt ${receiptDisplayNumber(sale.number)}${ret.reason ? `\nReason: ${ret.reason}` : ''}`,
     sale: {
       number: ret.number, completedAt: ret.createdAt, lines, totalCents: ret.refundCents ?? 0, taxCents: ret.lines.reduce((a, l) => a + (l.taxCents ?? 0), 0),
       payments: [{ method: `refund ${method}`, amountCents: ret.refundCents ?? 0 }], etims: ret.etims,

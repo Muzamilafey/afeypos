@@ -165,7 +165,8 @@ async function customerFields(customerId: unknown) {
   if (!customerId) return {};
   const c: any = await Customer.findById(customerId, { name: 1, taxPin: 1 }).lean();
   if (!c) return {};
-  return { ...(c.taxPin ? { customer_tin: String(c.taxPin).toUpperCase() } : {}), ...(c.name ? { customer_name: String(c.name).slice(0, 200) } : {}) };
+  const customerPin = String(c.taxPin ?? '').trim().toUpperCase();
+  return { ...(customerPin ? { customer_tin: customerPin } : {}), ...(c.name ? { customer_name: String(c.name).slice(0, 200) } : {}) };
 }
 
 export async function buildDigitaxSalePayload(sale: any, cfg: Cfg, traderInvoiceNumber: string) {

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useLocations } from '../lib/hooks';
-import { dateTime, money } from '../lib/format';
+import { dateTime, money, receiptNumber } from '../lib/format';
 import { getWorkstation } from '../lib/workstation';
 import { useRealtime } from '../lib/realtime';
 import { DataTable } from '../components/DataTable';
@@ -84,7 +84,7 @@ function OrderModal({ id, onClose }: { id: string; onClose: () => void }) {
     if (await confirm({ title: `Cancel ${o.number}?`, message: o.payment?.status === 'paid' ? 'The stock is released and an M-Pesa refund is prepared for approval.' : 'The stock is released.', confirmLabel: 'Cancel order', danger: true })) move('cancelled', reason || undefined);
   };
   const complete = () => api<{ data: any; sale: any }>(`/online-orders/${id}/complete`, { body: { tillId, payments: o.payment?.status === 'paid' ? [] : [{ method: pay.method, amountCents: pay.amountCents ?? 0, reference: pay.reference || undefined }] } })
-    .then((r) => { toast.success(`Completed: sale ${r.sale.number}`); setCompleting(false); refresh(); })
+    .then((r) => { toast.success(`Completed: sale ${receiptNumber(r.sale.number)}`); setCompleting(false); refresh(); })
     .catch(setError);
   const actions: { label: string; status: string; show: boolean }[] = [
     { label: 'Accept', status: 'accepted', show: o.status === 'placed' },

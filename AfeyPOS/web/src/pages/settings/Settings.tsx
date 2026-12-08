@@ -462,7 +462,7 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
   africastalking: { settings: [['username', 'Username'], ['senderId', 'Sender ID / short code']], secrets: [['apiKey', 'API key']] },
   smtp: { settings: [['host', 'SMTP host'], ['port', 'Port'], ['user', 'Username'], ['from', 'From address']], secrets: [['password', 'Password']] },
   console: { settings: [], secrets: [] },
-  digitax: { settings: [['tin', 'KRA PIN (must match DigiTax business)']], secrets: [['apiKey', 'DigiTax X-API-Key (Test or LIVE business key)']] },
+  digitax: { settings: [['tin', 'KRA PIN (A for individual, P for business; must match DigiTax business)']], secrets: [['apiKey', 'DigiTax X-API-Key (Test or LIVE business key)']] },
   oscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)']], secrets: [] },
   vscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)'], ['baseUrl', 'VSCU address on your network, e.g. http://192.168.1.5:8088']], secrets: [] },
   etr: {

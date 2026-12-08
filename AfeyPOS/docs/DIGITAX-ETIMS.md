@@ -16,7 +16,7 @@ The DigiTax key selects the API environment. AfeyPOS does not switch Test/LIVE b
 1. Open **Settings > Integrations > Add integration > KRA eTIMS**.
 2. Choose **DigiTax** as the provider, enter a recognizable name, and paste the API key. Do not paste a key into a product note, browser URL, or support ticket.
 3. Select the branch or branches that this integration serves. Use one branch-scoped integration when each branch has its own DigiTax/KRA context.
-4. Save the configuration and choose **Test connection**. AfeyPOS calls DigiTax's `/etims-info` and `/branches` endpoints, checks the returned KRA PIN against the configured business PIN, and stores the returned business and branch metadata. This test does not submit a tax invoice.
+4. Enter the business KRA PIN (`A` prefix for an individual or `P` for a business; both use 9 digits and a final letter), save the configuration, and choose **Test connection**. AfeyPOS calls DigiTax's `/etims-info` and `/branches` endpoints, checks the returned KRA PIN against the configured business PIN, and stores the returned business and branch metadata. This test does not submit a tax invoice.
 5. Resolve any PIN or branch mismatch with the DigiTax account administrator before enabling sales submission.
 
 DigiTax does not use the VSCU/OSCU device initializer used by other AfeyPOS providers. Do not press device initialization for this provider.

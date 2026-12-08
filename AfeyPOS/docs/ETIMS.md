@@ -12,7 +12,7 @@ Afey POS sends every sale, return and void to the Kenya Revenue Authority's elec
 
 1. Register the business on the KRA eTIMS portal, apply for OSCU or VSCU, and wait for KRA approval. KRA issues a **device serial number** for each branch (`bhfId`: `00` is head office, then `01`, `02`...).
 2. In *Settings → Integrations → Add KRA eTIMS*, enter:
-   - the KRA PIN (`P051234567X`),
+   - the KRA PIN (`A123456789Z` for an individual or `P051234567X` for a business),
    - the branch id,
    - the device serial number,
    - for VSCU, the VSCU address,

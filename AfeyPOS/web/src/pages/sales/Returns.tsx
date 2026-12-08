@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { api, ApiError, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
-import { dateTime, money, qty } from '../../lib/format';
+import { dateTime, money, qty, receiptNumber } from '../../lib/format';
 import { getWorkstation } from '../../lib/workstation';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Modal, PageHeader, Select, useToast } from '../../components/ui';
@@ -41,11 +41,11 @@ export function ReturnsPage() {
   const open = async (id: string) => {
     const s = await api<{ data: any }>(`/sales/${id}`).then((r) => r.data);
     setMatches(null);
-    if (s.status === 'voided' || s.status === 'returned') toast.error(`${s.number} has already been ${s.status === 'voided' ? 'voided' : 'fully returned'}`);
+    if (s.status === 'voided' || s.status === 'returned') toast.error(`Receipt ${receiptNumber(s.number)} has already been ${s.status === 'voided' ? 'voided' : 'fully returned'}`);
     else setSale(s);
   };
   const find = async () => {
-    if (code.trim().length < 2) return;
+    if (code.trim().length < 1) return;
     try {
       const r = await api<{ data: any[] }>('/sales/lookup', { query: { code: code.trim() } });
       if (!r.data.length) toast.error(`No sale found for "${code.trim()}"`);
@@ -62,14 +62,14 @@ export function ReturnsPage() {
       <PageHeader title="Returns" subtitle="Scan the receipt barcode or type the receipt number, M-Pesa code or serial number" />
       <Card className="mb-4">
         <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); find(); }}>
-          <Field label="Receipt"><Input ref={input} autoFocus className="w-72" data-testid="return-lookup" placeholder="e.g. RCP-000123" value={code} onChange={(e) => setCode(e.target.value)} /></Field>
+          <Field label="Receipt"><Input ref={input} autoFocus className="w-72" data-testid="return-lookup" placeholder="e.g. 123" value={code} onChange={(e) => setCode(e.target.value)} /></Field>
           <Button type="submit"><Icon name="barcode" className="h-4 w-4" />Find sale</Button>
         </form>
         {matches && (
           <ul className="mt-3 divide-y divide-ink-100 text-sm dark:divide-ink-800">
             {matches.map((m) => (
               <li key={m._id} className="flex items-center justify-between py-2">
-                <span>{m.number} · {dateTime(m.completedAt)} · {money(m.totalCents)}</span>
+                <span>{m.receiptNumber ?? m.number} · {dateTime(m.completedAt)} · {money(m.totalCents)}</span>
                 <Button size="sm" variant="secondary" onClick={() => open(m._id)}>Return items</Button>
               </li>
             ))}
@@ -159,7 +159,7 @@ export function ReturnWizard({ sale, onClose, onDone }: { sale: any; onClose: ()
   ];
 
   return (
-    <Modal open onClose={onClose} title={`Return from ${sale.number}`} size="xl" footer={<>
+    <Modal open onClose={onClose} title={`Return from receipt ${receiptNumber(sale.number)}`} size="xl" footer={<>
       <span className="mr-auto text-lg font-semibold tabular-nums" data-testid="return-total">Refund {money(refund)}</span>
       <Button variant="secondary" onClick={onClose}>Cancel</Button>
       <Button onClick={() => submit()} disabled={busy || !chosen.length || !reasonCode || (method === 'cash' && !tillId)}>Process return</Button>

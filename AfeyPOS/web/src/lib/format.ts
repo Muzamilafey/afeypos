@@ -28,6 +28,12 @@ export const date = (d: string | Date | null | undefined) => (d ? new Date(d).to
 
 export const qty = (n: number | null | undefined) => (n ?? 0).toLocaleString(locale, { maximumFractionDigits: 3 });
 
+/** Short customer-facing receipt number; retain branch prefixes in the stored sale reference. */
+export function receiptNumber(number: string): string {
+  const sequence = String(number).match(/(?:^|-)(\d+)$/)?.[1];
+  return sequence ? sequence.replace(/^0+(?=\d)/, '') : number;
+}
+
 export function todayLocal(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
