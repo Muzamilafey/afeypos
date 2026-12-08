@@ -5,7 +5,7 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Types } from 'mongoose';
-import { FiscalDeviceState, FiscalTransaction, IntegrationConfig, Sale, SaleReturn } from '../../models/index.js';
+import { Branch, FiscalDeviceState, FiscalTransaction, IntegrationConfig, Sale, SaleReturn, Till, User } from '../../models/index.js';
 import { idParam, objectId, parse } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
@@ -96,7 +96,28 @@ const listQuery = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   branchId: objectId.optional(),
+  tillId: objectId.optional(),
+  cashierId: objectId.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
+});
+
+router.get('/fiscal/filter-options', VIEW, async (req, res) => {
+  const visibleBranches = req.auth!.branchIds.length ? { _id: { $in: req.auth!.branchIds } } : {};
+  const visibleTills = req.auth!.branchIds.length ? { branchId: { $in: req.auth!.branchIds } } : {};
+  const fiscalOnly = { 'etims.status': { $exists: true }, ...(req.auth!.branchIds.length ? { branchId: { $in: req.auth!.branchIds } } : {}) };
+  const [branches, tills, salesCashiers, returnCashiers] = await Promise.all([
+    Branch.find(visibleBranches, { name: 1, code: 1 }).sort({ name: 1 }).lean(),
+    Till.find(visibleTills, { name: 1, code: 1, branchId: 1 }).sort({ name: 1 }).lean(),
+    Sale.distinct('cashierId', fiscalOnly),
+    SaleReturn.distinct('processedBy', fiscalOnly),
+  ]);
+  const ids = [...new Set([...salesCashiers, ...returnCashiers].filter(Boolean).map(String))];
+  const cashiers = ids.length ? await User.find({ _id: { $in: ids } }, { name: 1 }).sort({ name: 1 }).lean() : [];
+  res.json({ data: {
+    branches: branches.map((b: any) => ({ id: String(b._id), name: b.name, code: b.code })),
+    tills: tills.map((t: any) => ({ id: String(t._id), name: t.name, code: t.code, branchId: String(t.branchId) })),
+    cashiers: cashiers.map((u: any) => ({ id: String(u._id), name: u.name })),
+  } });
 });
 
 function statusFilter(s?: string) {
@@ -117,16 +138,40 @@ router.get('/fiscal/transactions', VIEW, async (req, res) => {
     if (q.configId) m['etims.configId'] = q.configId;
     if (p) m[at] = { $gte: p.start, $lt: p.end };
     if (q.branchId) m.branchId = q.branchId;
+    if (q.cashierId) m[kind === 'sale' ? 'cashierId' : 'processedBy'] = q.cashierId;
+    if (q.tillId) {
+      if (kind === 'sale') m.tillId = q.tillId;
+      else {
+        const sourceSales = await Sale.find({ tillId: q.tillId, ...(q.branchId ? { branchId: q.branchId } : {}) }, { _id: 1 }).lean();
+        if (!sourceSales.length) continue;
+        m.saleId = { $in: sourceSales.map((sale: any) => sale._id) };
+      }
+    }
     if (q.q) {
       const n = Number(q.q);
-      m.$or = [{ number: { $regex: q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } }, ...(Number.isInteger(n) ? [{ 'etims.invcNo': n }] : []), { 'etims.cuInvoiceNo': q.q }, { 'etims.rcptSign': q.q }];
+      const escaped = q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      m.$or = [
+        { number: { $regex: escaped, $options: 'i' } },
+        ...(Number.isInteger(n) ? [{ 'etims.invcNo': n }] : []),
+        { 'etims.cuInvoiceNo': q.q }, { 'etims.rcptSign': q.q },
+        { 'etims.traderInvoiceNumber': q.q }, { 'etims.digitaxInvoiceNo': q.q }, { 'etims.digitaxId': q.q },
+      ];
     }
-    const docs = await fiscalModel(kind).find(m, { number: 1, totalCents: 1, refundCents: 1, completedAt: 1, createdAt: 1, branchId: 1, tillId: 1, etims: 1 }).sort({ [at]: -1 }).limit(q.limit).lean();
-    for (const d of docs as any[]) rows.push({ kind, id: d._id, number: d.number, at: d[at], amountCents: kind === 'sale' ? d.totalCents : d.refundCents, branchId: d.branchId, tillId: d.tillId, etims: { ...d.etims, claimUntil: undefined } });
+    const docs = await fiscalModel(kind).find(m, { number: 1, totalCents: 1, refundCents: 1, completedAt: 1, createdAt: 1, branchId: 1, tillId: 1, cashierId: 1, processedBy: 1, etims: 1 }).sort({ [at]: -1 }).limit(q.limit).lean();
+    for (const d of docs as any[]) rows.push({ kind, id: d._id, number: d.number, at: d[at], amountCents: kind === 'sale' ? d.totalCents : d.refundCents, branchId: d.branchId, tillId: d.tillId, cashierId: kind === 'sale' ? d.cashierId : d.processedBy, etims: { ...d.etims, claimUntil: undefined } });
   }
   rows.sort((a, b) => +new Date(b.at) - +new Date(a.at));
-  const names = new Map((await IntegrationConfig.find({ kind: 'etims' }, { name: 1 }).lean()).map((c) => [String(c._id), c.name]));
-  res.json({ data: rows.slice(0, q.limit).map((r) => ({ ...r, deviceName: names.get(String(r.etims.configId)) ?? '' })) });
+  const [names, branches, tills, cashiers] = await Promise.all([
+    IntegrationConfig.find({ kind: 'etims' }, { name: 1 }).lean(),
+    Branch.find({}, { name: 1, code: 1 }).lean(),
+    Till.find({}, { name: 1, code: 1 }).lean(),
+    User.find({ _id: { $in: rows.map((r) => r.cashierId).filter(Boolean) } }, { name: 1 }).lean(),
+  ]);
+  const deviceNames = new Map(names.map((c: any) => [String(c._id), c.name]));
+  const branchNames = new Map(branches.map((b: any) => [String(b._id), b.code ? `${b.name} (${b.code})` : b.name]));
+  const tillNames = new Map(tills.map((t: any) => [String(t._id), t.code ? `${t.name} (${t.code})` : t.name]));
+  const cashierNames = new Map(cashiers.map((u: any) => [String(u._id), u.name]));
+  res.json({ data: rows.slice(0, q.limit).map((r) => ({ ...r, deviceName: deviceNames.get(String(r.etims.configId)) ?? '', branchName: branchNames.get(String(r.branchId)) ?? '', tillName: tillNames.get(String(r.tillId)) ?? '', cashierName: cashierNames.get(String(r.cashierId)) ?? '' })) });
 });
 
 async function loadDoc(kind: 'sale' | 'return', id: Types.ObjectId) {
@@ -185,6 +230,7 @@ router.post('/fiscal/transactions/:kind/:id/reconcile', MANAGE, async (req, res)
     await model.updateOne({ _id: doc._id }, { $set: { 'etims.status': 'pending', 'etims.resendConfirmedBy': req.auth!.userId, 'etims.statusChangedAt': now, 'etims.reconcileNote': body.note }, $unset: { 'etims.error': 1 } });
     outcome = 'pending';
   } else if (body.action === 'record') {
+    if (cfg.provider === 'digitax') throw unprocessable('DigiTax confirmation must be retrieved and verified from its API; it cannot be marked signed from manually entered fields.', 'DIGITAX_MANUAL_SIGN_BLOCKED');
     const etr = cfg.provider === 'etr';
     if (etr && !body.cuInvoiceNo) throw badRequest('Enter the CU invoice number shown by the ETR device');
     if (!etr && !body.rcptSign) throw badRequest('Enter the receipt signature shown by KRA eTIMS');

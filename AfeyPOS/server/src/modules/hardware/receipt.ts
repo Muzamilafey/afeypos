@@ -31,7 +31,7 @@ interface ReceiptSale {
   creditCents?: number | null;
   status?: string;
   loyalty?: { earned?: number | null; redeemed?: number | null } | null;
-  etims?: { status?: string | null; simulated?: boolean | null; invcNo?: number | null; rcptNo?: number | null; totRcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; sdcId?: string | null; mrcNo?: string | null; sdcDateTime?: string | null; qrUrl?: string | null; device?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null } | null;
+  etims?: { status?: string | null; simulated?: boolean | null; invcNo?: number | null; rcptNo?: number | null; totRcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; sdcId?: string | null; mrcNo?: string | null; sdcDateTime?: string | null; qrUrl?: string | null; device?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null; traderInvoiceNumber?: string | null; digitaxInvoiceNo?: string | null; digitaxSerialNo?: string | null; digitaxDate?: string | null; digitaxTime?: string | null; digitaxOfflineUrl?: string | null; digitaxId?: string | null } | null;
 }
 
 export interface ReceiptOptions {
@@ -76,7 +76,7 @@ function wrapText(text: string, width: number): string[] {
 /** KRA eTIMS details are printed only after the invoice has been signed. */
 export function etimsLines(sale: ReceiptSale, width: number): string[] {
   const e = sale.etims;
-  if (!e || e.status !== 'signed') return [];
+  if (!e) return [];
   const wrap = (label: string, v: string) => {
     const out: string[] = [];
     let rest = `${label}${v}`;
@@ -87,6 +87,27 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     out.push(rest);
     return out;
   };
+  if (e.device === 'digitax' && e.status !== 'signed') {
+    return [
+      'DIGITAX eTIMS PENDING',
+      'NOT A KRA CONFIRMED TAX INVOICE',
+      ...wrap('Trader invoice: ', e.traderInvoiceNumber ?? ''),
+      ...(e.digitaxOfflineUrl ? wrap('Status URL: ', e.digitaxOfflineUrl) : []),
+    ];
+  }
+  if (e.device === 'digitax') {
+    return [
+      'KRA eTIMS - DIGITAX',
+      ...wrap('KRA invoice no.: ', e.digitaxInvoiceNo ?? ''),
+      ...wrap('DigiTax transaction: ', e.digitaxId ?? ''),
+      ...wrap('CU serial no.: ', e.digitaxSerialNo ?? ''),
+      ...wrap('Date: ', e.digitaxDate ?? ''),
+      ...wrap('Time: ', e.digitaxTime ?? ''),
+      ...wrap('Internal data: ', e.intrlData ?? ''),
+      ...wrap('Receipt signature: ', e.rcptSign ?? ''),
+    ];
+  }
+  if (e.status !== 'signed') return [];
   if (e.simulated) {
     return [
       'LOCAL eTIMS SIMULATOR',
@@ -218,6 +239,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   const custom = (pos: 'top' | 'bottom') => s.customFields.filter((f) => f.position === pos && (f.label || f.value)).map((f): [string, string] => [f.label, f.value]);
   const banner: string[] = [];
   if (sale.etims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
+  if (sale.etims?.device === 'digitax' && sale.etims.status !== 'signed') banner.push('DIGITAX PENDING - NOT A KRA TAX INVOICE');
   if (opts.reprint) banner.push('*** REPRINT ***');
   if (sale.status === 'voided') banner.push('*** VOIDED ***');
 
@@ -234,7 +256,9 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     savings: s.show.savings && saved > 0 ? `You saved ${m(saved)} today!` : '',
     loyalty,
     customerBalance: s.show.customer && opts.customer ? m(opts.customer.balanceCents ?? 0) : '',
-    qrUrl: (s.show.qr || sale.etims?.simulated) && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : '',
+    qrUrl: sale.etims?.device === 'digitax' && sale.etims.status !== 'signed'
+      ? (s.show.qr && sale.etims.digitaxOfflineUrl ? sale.etims.digitaxOfflineUrl : '')
+      : ((s.show.qr || sale.etims?.simulated) && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : ''),
     message: s.message.trim(),
     returnPolicy: s.returnPolicy.trim(),
     footer: tenant.settings?.receiptFooter ?? '',

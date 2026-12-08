@@ -81,8 +81,8 @@ router.get('/etims/devices', requirePermission('sales.create'), async (req, res)
   const devices = await etimsDevicesForTill(till?.branchId, till?._id);
   res.json({
     data: devices.map((c, i) => ({
-      id: c._id, name: c.name, mode: c.provider === 'vscu' ? 'vscu' : c.provider === 'etr' ? 'etr' : c.provider === 'mock' ? 'simulator' : 'oscu', environment: c.environment, isDefault: i === 0,
-      tin: c.settings?.tin ?? '', bhfId: c.settings?.bhfId ?? '00', serial: c.settings?.dvcSrlNo ?? c.settings?.cuSerial ?? c.settings?.sdcId ?? '', initialised: Boolean(c.settings?.initializedAt || c.settings?.sdcId),
+      id: c._id, name: c.name, mode: c.provider === 'vscu' ? 'vscu' : c.provider === 'digitax' ? 'digitax' : c.provider === 'etr' ? 'etr' : c.provider === 'mock' ? 'simulator' : 'oscu', environment: c.environment, isDefault: i === 0,
+      tin: c.settings?.tin ?? '', bhfId: c.settings?.bhfId ?? '00', serial: c.settings?.dvcSrlNo ?? c.settings?.cuSerial ?? c.settings?.sdcId ?? '', initialised: c.provider === 'digitax' ? Boolean(c.settings?.digitaxBusinessId) : Boolean(c.settings?.initializedAt || c.settings?.sdcId),
     })),
   });
 });
@@ -171,7 +171,7 @@ router.get('/etims/status', requirePermission('reports.financial'), async (_req,
   ]);
   res.json({
     data: {
-      configs: configs.map((c) => ({ id: c._id, name: c.name, provider: c.provider, environment: c.environment, branchIds: c.branchIds, tin: c.settings?.tin, bhfId: c.settings?.bhfId, sdcId: c.settings?.sdcId, mrcNo: c.settings?.mrcNo, initializedAt: c.settings?.initializedAt, enabled: c.enabled })),
+      configs: configs.map((c) => ({ id: c._id, name: c.name, provider: c.provider, environment: c.environment, branchIds: c.branchIds, tin: c.settings?.tin, bhfId: c.settings?.bhfId, sdcId: c.settings?.sdcId, mrcNo: c.settings?.mrcNo, digitaxBusinessId: c.settings?.digitaxBusinessId, digitaxBranchName: c.settings?.digitaxBranchName, digitaxBranchId: c.settings?.digitaxBranchId, initializedAt: c.settings?.initializedAt, enabled: c.enabled })),
       sales: Object.fromEntries(sales.map((s) => [s._id, s.n])),
       returns: Object.fromEntries(returns.map((s) => [s._id, s.n])),
       failed: [...failedSales.map((s) => ({ kind: 'sale', ...s })), ...failedReturns.map((s) => ({ kind: 'return', ...s }))],
@@ -187,6 +187,9 @@ router.post('/etims/retry', requirePermission('reports.financial'), async (req, 
   const model = body.kind === 'sale' ? Sale : SaleReturn;
   // An invoice that may already be recorded is not simply resent: it goes through reconciliation.
   const doc: any = await (model as typeof Sale).findById(body.id, { etims: 1 }).lean();
+  const linkedConfig = doc?.etims?.configId ? await IntegrationConfig.findById(doc.etims.configId, { provider: 1 }).lean() : null;
+  const digitaxRetry = linkedConfig?.provider === 'digitax';
+  if (digitaxRetry && doc.etims.digitaxMayHaveReached && doc.etims.digitaxStatus !== 'FAILED') throw new AppError(409, 'FISCAL_RECONCILE', 'DigiTax may already have this invoice. Check DigiTax and use Fiscal devices reconciliation before any resend.');
   if (doc?.etims?.status === 'requires_reconciliation') throw new AppError(409, 'FISCAL_RECONCILE', 'This invoice may already be recorded on the device. Open it under Fiscal devices → Transactions to reconcile it.');
   if (doc?.etims?.status === 'processing') throw new AppError(409, 'FISCAL_BUSY', 'This invoice is being sent right now');
   // Older ETR attempts classified a 2xx answer without a recognized CU invoice as "rejected".
@@ -195,7 +198,7 @@ router.post('/etims/retry', requirePermission('reports.financial'), async (req, 
   const savedEtrAnswer = doc?.etims?.status === 'awaiting_confirmation' && String(doc?.etims?.error ?? '').startsWith('ETR program answered without a recognized CU invoice number:');
   const preserveEtrAnswer = unparsedEtrAnswer || savedEtrAnswer;
   const next = doc?.etims?.status === 'awaiting_confirmation' || unparsedEtrAnswer ? 'awaiting_confirmation' : 'pending';
-  const update: Record<string, unknown> = { $set: { 'etims.status': next, 'etims.statusChangedAt': new Date() } };
+  const update: Record<string, unknown> = { $set: { 'etims.status': next, 'etims.statusChangedAt': new Date(), ...(digitaxRetry && doc?.etims?.digitaxStatus === 'FAILED' ? { 'etims.resendConfirmedBy': req.auth!.userId } : {}) } };
   if (!preserveEtrAnswer) update.$unset = { 'etims.error': 1 };
   const r = await (model as typeof Sale).updateOne({ _id: body.id, 'etims.status': { $in: ['failed', 'rejected', 'pending', 'device_disconnected', 'awaiting_confirmation'] } }, update);
   if (!r.matchedCount) throw notFound('Unsigned invoice');

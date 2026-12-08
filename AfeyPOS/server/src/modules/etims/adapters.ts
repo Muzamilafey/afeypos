@@ -11,12 +11,14 @@ import {
   FiscalUnsupportedError, type DeviceInfo, type DeviceStatus, type FiscalAdapter, type FiscalCapabilities, type FiscalKind, type FiscalSignature, type StatusAnswer,
 } from '../../integrations/fiscal/adapter.js';
 import { openSecrets } from '../integrations/configs.js';
+import { DigitaxClient } from '../../integrations/digitax/client.js';
 
 type Cfg = InstanceType<typeof IntegrationConfig>;
 
 export function fiscalKind(cfg: { provider: string; settings?: any }): FiscalKind {
   if (cfg.provider === 'mock') return 'mock';
   if (cfg.provider === 'vscu') return 'vscu';
+  if (cfg.provider === 'digitax') return 'digitax';
   if (cfg.provider === 'etr') {
     const c = cfg.settings?.connection;
     return c === 'folder' ? 'etr_folder' : c === 'simulator' ? 'etr_simulator' : ['tremol', 'tremol_g03'].includes(c) ? 'etr_tremol' : cfg.settings?.protocol === 'imaster_v2' ? 'etr_imaster_v2' : 'etr_http';
@@ -25,7 +27,7 @@ export function fiscalKind(cfg: { provider: string; settings?: any }): FiscalKin
 }
 
 export const KIND_LABEL: Record<FiscalKind, string> = {
-  oscu: 'KRA eTIMS OSCU (online)', vscu: 'KRA eTIMS VSCU (shop network)', etr_http: 'ETR device: maker\'s program (web address)', etr_imaster_v2: 'ETR device: Maulex iMaster Print Server (V2)', etr_folder: 'ETR device: maker\'s program (folders)', etr_tremol: 'ETR device: Tremol (ZFP Lab Server)', etr_simulator: 'ETR simulator', mock: 'eTIMS simulator',
+  oscu: 'KRA eTIMS OSCU (online)', vscu: 'KRA eTIMS VSCU (shop network)', digitax: 'DigiTax Kenya eTIMS OSCU', etr_http: 'ETR device: maker\'s program (web address)', etr_imaster_v2: 'ETR device: Maulex iMaster Print Server (V2)', etr_folder: 'ETR device: maker\'s program (folders)', etr_tremol: 'ETR device: Tremol (ZFP Lab Server)', etr_simulator: 'ETR simulator', mock: 'eTIMS simulator',
 };
 
 const NONE: FiscalCapabilities = { submitInvoice: false, submitCreditNote: false, submitDebitNote: false, cancelTransaction: false, transactionStatus: false, lastFiscalReceipt: false, deviceInfo: true, initialize: false, itemRegistration: false, safeResend: false, localOnly: false };
@@ -40,6 +42,7 @@ export function fiscalCapabilities(cfg: { provider: string; settings?: any }): F
   switch (k) {
     // KRA refuses a second invoice with the same invoice number, and Afey POS always resends the same number.
     case 'oscu': return { ...NONE, ...sells, initialize: true, itemRegistration: true, safeResend: true };
+    case 'digitax': return { ...NONE, ...sells, transactionStatus: true, itemRegistration: true };
     case 'vscu': return { ...NONE, ...sells, initialize: true, itemRegistration: true, safeResend: true, localOnly: true };
     // Status query only where the installer set the program's documented status address.
     case 'etr_http':
@@ -54,9 +57,23 @@ export function fiscalCapabilities(cfg: { provider: string; settings?: any }): F
   }
 }
 
+class DigitaxEtimsGateway implements EtimsGateway {
+  private client: DigitaxClient;
+  constructor(cfg: Cfg) { this.client = new DigitaxClient(String(openSecrets(cfg).apiKey ?? '')); }
+  async initialize(): Promise<never> { throw new FiscalUnsupportedError('KRA device initialization', 'DigiTax OSCU'); }
+  async testConnection() {
+    const info = await this.client.getEtimsInfo();
+    if (!info?.business_id || !info?.tax_pin) throw new Error('DigiTax returned no business_id or tax_pin');
+    return 'DigiTax API authenticated for ' + String(info.tax_pin) + ' (' + String(info.branch_office_name ?? 'branch') + ')';
+  }
+  async saveItem() { throw new FiscalUnsupportedError('Generic KRA item registration', 'DigiTax OSCU'); }
+  async saveSale(_sale: EtimsSale): Promise<never> { throw new FiscalUnsupportedError('Generic immediate-signature sale submission', 'DigiTax OSCU'); }
+}
+
 export function etimsGateway(cfg: Cfg): EtimsGateway {
   if (cfg.provider === 'mock') return new MockEtimsGateway(String(cfg._id));
   const s = cfg.settings ?? {};
+  if (cfg.provider === 'digitax') return new DigitaxEtimsGateway(cfg);
   if (cfg.provider === 'etr' && ['tremol', 'tremol_g03'].includes(s.connection)) {
     // Tremol G03 through ZFP Lab Server. The ETR Connect profile additionally configures the physical serial/TCP link.
     const etrConnect = s.connection === 'tremol_g03';
@@ -112,7 +129,9 @@ class ConfiguredAdapter implements FiscalAdapter {
     const s = this.cfg.settings ?? {};
     const problems: string[] = [];
     if (this.kind !== 'mock' && !/^[AP]\d{9}[A-Z]$/.test(String(s.tin ?? ''))) problems.push('KRA PIN is missing or not in the form P051234567X');
-    if (this.kind !== 'mock' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
+    if (this.kind !== 'mock' && this.kind !== 'digitax' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
+    if (this.kind === 'digitax' && !openSecrets(this.cfg).apiKey) problems.push('DigiTax X-API-Key is missing');
+    if (this.kind === 'digitax' && !s.digitaxBusinessId) problems.push('Test the connection to retrieve DigiTax business and branch details');
     if ((this.kind === 'mock' || this.kind === 'etr_simulator') && this.cfg.environment === 'production') problems.push('A simulator cannot be used in production');
     if (this.kind === 'mock' && !s.initializedAt) problems.push('KRA eTIMS simulator is not initialised yet (press Initialise device)');
     if (this.kind === 'oscu' || this.kind === 'vscu') {
@@ -138,7 +157,7 @@ class ConfiguredAdapter implements FiscalAdapter {
   async getDeviceInfo(): Promise<DeviceInfo> {
     const s = this.cfg.settings ?? {};
     return {
-      kind: this.kind, label: this.kind === 'etr_tremol' && s.connection === 'tremol_g03' ? 'ETR device: Tremol G03 (ETR Connect)' : KIND_LABEL[this.kind], serial: s.dvcSrlNo ?? s.cuSerial ?? s.sdcId ?? undefined, sdcId: s.sdcId, mrcNo: s.mrcNo, taxpayer: s.registeredName, branch: s.branchName,
+      kind: this.kind, label: this.kind === 'etr_tremol' && s.connection === 'tremol_g03' ? 'ETR device: Tremol G03 (ETR Connect)' : KIND_LABEL[this.kind], serial: s.dvcSrlNo ?? s.cuSerial ?? s.sdcId ?? undefined, sdcId: s.sdcId, mrcNo: s.mrcNo, taxpayer: s.digitaxTaxPin ?? s.registeredName ?? s.tin, branch: s.digitaxBranchName ?? s.branchName,
       endpoint: this.kind === 'etr_folder' ? `${s.inbox} → ${s.outbox}` : ['etr_http', 'etr_imaster_v2'].includes(this.kind) ? s.url : this.kind === 'etr_tremol' ? (s.url || 'http://127.0.0.1:4444/') : this.kind === 'vscu' ? s.baseUrl : this.kind === 'oscu' ? (s.baseUrl || (this.cfg.environment === 'production' ? 'KRA eTIMS (production)' : 'KRA eTIMS (sandbox)')) : 'simulator',
     };
   }
@@ -172,6 +191,9 @@ class ConfiguredAdapter implements FiscalAdapter {
         try { return { state: 'online', message: await this.gw.testConnection() }; }
         catch (err: any) { return { state: 'offline', message: `VSCU not reached (${String(err?.message ?? err)})` }; }
       }
+      case 'digitax':
+        try { return { state: 'online', message: await this.gw.testConnection() }; }
+        catch (err: any) { return { state: 'offline', message: 'DigiTax not reached (' + String(err?.message ?? err) + ')' }; }
       case 'oscu':
         // KRA's API is not polled: its state comes from the invoices actually sent.
         return openSecrets(this.cfg).cmcKey ? { state: 'unknown', message: 'Judged from the invoices sent' } : { state: 'offline', message: 'Not initialised' };
@@ -182,6 +204,10 @@ class ConfiguredAdapter implements FiscalAdapter {
   async testConnection(): Promise<DeviceStatus> {
     if (this.kind === 'etr_tremol') {
       try { return { state: 'online', message: await (this.gw as TremolGateway).testConnection() }; }
+      catch (err: any) { return { state: 'offline', message: String(err?.message ?? err) }; }
+    }
+    if (this.kind === 'digitax') {
+      try { return { state: 'online', message: await this.gw.testConnection() }; }
       catch (err: any) { return { state: 'offline', message: String(err?.message ?? err) }; }
     }
     if (this.kind === 'vscu') {

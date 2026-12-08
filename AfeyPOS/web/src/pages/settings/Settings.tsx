@@ -462,6 +462,7 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
   africastalking: { settings: [['username', 'Username'], ['senderId', 'Sender ID / short code']], secrets: [['apiKey', 'API key']] },
   smtp: { settings: [['host', 'SMTP host'], ['port', 'Port'], ['user', 'Username'], ['from', 'From address']], secrets: [['password', 'Password']] },
   console: { settings: [], secrets: [] },
+  digitax: { settings: [['tin', 'KRA PIN (must match DigiTax business)']], secrets: [['apiKey', 'DigiTax X-API-Key (Test or LIVE business key)']] },
   oscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)']], secrets: [] },
   vscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)'], ['baseUrl', 'VSCU address on your network, e.g. http://192.168.1.5:8088']], secrets: [] },
   etr: {
@@ -478,7 +479,7 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
 };
 
 const providerLabel = (kind: string, p: string) =>
-  kind === 'payment' ? PAYMENT_PROVIDER_INFO[p as PaymentProviderKey]?.label ?? p : p === 'oscu' ? 'OSCU (online, KRA servers)' : p === 'vscu' ? 'VSCU (KRA software on your network)' : p === 'etr' ? 'ETR device on the Afey POS computer' : p === 'mock' ? 'Simulator (testing)' : p === 'console' ? 'Development log (no delivery)' : p === 'daraja' ? 'Safaricom Daraja' : p;
+  kind === 'payment' ? PAYMENT_PROVIDER_INFO[p as PaymentProviderKey]?.label ?? p : p === 'oscu' ? 'OSCU (online, KRA servers)' : p === 'vscu' ? 'VSCU (KRA software on your network)' : p === 'etr' ? 'ETR device on the Afey POS computer' : p === 'digitax' ? 'DigiTax Kenya eTIMS' : p === 'mock' ? 'Simulator (testing)' : p === 'console' ? 'Development log (no delivery)' : p === 'daraja' ? 'Safaricom Daraja' : p;
 
 type IntegrationKind = 'mpesa' | 'payment' | 'etims' | 'sms' | 'email';
 const KIND_INFO: Record<IntegrationKind, { label: string; icon: string; blurb: string }> = {
@@ -497,6 +498,7 @@ const CATEGORIES: { key: IntegrationTab; label: string; kinds: IntegrationKind[]
 ];
 const OTHER_PROVIDERS: Record<string, string> = {
   daraja: 'Safaricom Daraja: STK push, Paybill / Buy Goods confirmations, B2C payouts.',
+  digitax: 'DigiTax Kenya API (OSCU). The API key selects its Test or LIVE business account. Pending sales stay in the durable AfeyPOS queue; only a completed response is marked fiscalized.',
   oscu: 'Online signing with KRA servers. Needs internet at the till.',
   vscu: 'KRA software running on your shop network. Keeps signing when the internet is down.',
   etr: 'A KRA ETR device (TIMS) connected through the maker’s program. For Tremol, the ZFP Lab Server must return KRA CU invoice details for Afey POS to mark a receipt signed.',
@@ -627,7 +629,7 @@ export function IntegrationsPage() {
     setError(null);
     setEtrDiscovery(null);
     setTremolDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);
@@ -754,7 +756,7 @@ export function IntegrationsPage() {
                   <Button size="sm" onClick={() => { setTestTo(''); setTesting(r); }}><Icon name="check" className="h-3.5 w-3.5" />Test</Button>
                   <Button size="sm" variant="secondary" onClick={() => { setError(null); setTremolDiscovery(null); setFindingTremol(false); setEdit({ ...r, settings: r.kind === 'etims' && r.provider !== 'mock' ? { ...r.settings, tin: r.settings?.tin || me?.tenant.settings?.taxPin || '', bhfId: r.settings?.bhfId || '00' } : r.settings, secrets: {} }); }}>Configure</Button>
                   {r.kind === 'mpesa' && <Button size="sm" variant="secondary" onClick={() => setC2b(r)}>Register C2B URLs</Button>}
-                  {r.kind === 'etims' && <Button size="sm" variant="secondary" onClick={() => api<{ data: any }>(`/settings/integrations/${r.id}/etims/initialize`, { body: {} }).then((x) => { toast.success(x.data.cuSerial ? `Tremol connected: CU ${x.data.cuSerial}` : `eTIMS device initialised: SCU ${x.data.sdcId ?? 'ready'}`); q.refetch(); }).catch((err) => { q.refetch(); toast.error(err); })}>Initialise device</Button>}
+                  {r.kind === 'etims' && r.provider !== 'digitax' && <Button size="sm" variant="secondary" onClick={() => api<{ data: any }>(`/settings/integrations/${r.id}/etims/initialize`, { body: {} }).then((x) => { toast.success(x.data.cuSerial ? `Tremol connected: CU ${x.data.cuSerial}` : `eTIMS device initialised: SCU ${x.data.sdcId ?? 'ready'}`); q.refetch(); }).catch((err) => { q.refetch(); toast.error(err); })}>Initialise device</Button>}
                   {r.enabled
                     ? <Button size="sm" variant="ghost" onClick={async () => { if (await confirm({ title: `Turn off ${r.name}?`, message: 'It stops being used. Nothing is deleted and you can turn it on again.', confirmLabel: 'Turn off' })) api(`/settings/integrations/${r.id}`, { method: 'DELETE' }).then(() => { q.refetch(); toast.success('Turned off'); }).catch(toast.error); }}>Turn off</Button>
                     : <Button size="sm" variant="secondary" onClick={() => api(`/settings/integrations/${r.id}`, { method: 'PATCH', body: { enabled: true } }).then(() => { q.refetch(); toast.success('Turned on'); }).catch(toast.error)}>Turn on</Button>}
@@ -837,7 +839,9 @@ export function IntegrationsPage() {
               <div role="radiogroup" aria-label="Environment" className="grid gap-2 sm:grid-cols-2">
                 {(edit.kind === 'etims' && edit.provider === 'mock'
                   ? [{ v: 'sandbox', t: 'Test mode', d: 'Local simulator only; no KRA requests or real tax receipts' }]
-                  : [{ v: 'sandbox', t: 'Test mode', d: 'Sandbox credentials, no real money or messages' }, { v: 'production', t: 'Live', d: 'Real payments, real messages' }]).map((o) => (
+                  : edit.kind === 'etims' && edit.provider === 'digitax'
+                    ? [{ v: 'sandbox', t: 'DigiTax Test key', d: 'Use when the API key below belongs to the DigiTax Test account. The key determines the API destination.' }, { v: 'production', t: 'DigiTax LIVE key', d: 'Use only after production activation and when the API key below belongs to the LIVE account. The key determines the API destination.' }]
+                    : [{ v: 'sandbox', t: 'Test mode', d: 'Sandbox credentials, no real money or messages' }, { v: 'production', t: 'Live', d: 'Real payments, real messages' }]).map((o) => (
                   <button key={o.v} type="button" role="radio" aria-checked={edit.environment === o.v} onClick={() => setEdit({ ...edit, environment: o.v })}
                     className={cx('rounded-lg border p-3 text-left transition', edit.environment === o.v ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500 dark:bg-brand-500/10' : 'border-ink-200 hover:border-ink-300 dark:border-ink-700')}>
                     <span className="block text-sm font-semibold">{o.t}</span><span className="block text-xs text-ink-500">{o.d}</span>
@@ -924,6 +928,15 @@ export function IntegrationsPage() {
               {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test item setup, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, serial number, VSCU address, or keys. Simulated receipts show a scannable local Afey POS QR and are marked as simulations; the QR is not a KRA verification link.</p>}
               {edit.kind === 'mpesa' && edit.provider === 'daraja' && <Checkbox label="Double-check every callback with an STK status query" checked={Boolean(edit.settings?.verifyCallbacksWithQuery)} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, verifyCallbacksWithQuery: v } })} />}
             </fieldset>
+            {edit.provider === 'digitax' && (() => {
+              const saved = rows.find((r) => r.id === edit.id);
+              const s = saved?.settings ?? {};
+              return <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100">
+                <p className="font-semibold">DigiTax API key selects Test or LIVE.</p>
+                <p className="mt-1">Choose the matching account label above and use a key generated for that same account. Saving the integration does not send invoices; Test connection retrieves the business and branch information.</p>
+                {s.digitaxBusinessId && <p className="mt-2">Business {s.digitaxBusinessId} Â· {s.digitaxTaxPin} Â· {s.digitaxBranchName || 'branch'} (branch {s.digitaxBranchId || '?'}) Â· {s.digitaxBranchCount ?? 0} branches Â· checked {s.digitaxInfoCheckedAt ? new Date(s.digitaxInfoCheckedAt).toLocaleString() : 'not yet'}</p>}
+              </div>;
+            })()}
             {((edit.kind === 'payment' && info?.fields.some((f) => f.secret)) || (PROVIDER_FIELDS[edit.provider]?.secrets ?? []).length > 0) && (
               <fieldset className="space-y-3 rounded-lg border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900 dark:bg-amber-950/20">
                 <legend className="px-1 text-xs font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300"><Icon name="shield" className="mr-1 inline h-3.5 w-3.5" />Secret credentials</legend>

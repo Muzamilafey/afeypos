@@ -16,6 +16,8 @@ import { EtrGateway, type EtrSignature } from '../../integrations/etims/etr.js';
 import { FISCAL_OPEN, statusForError, type FiscalSignature, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
 import { configsForTill, findActiveConfig, openSecrets } from '../integrations/configs.js';
 import { etimsGateway, fiscalAdapter } from './adapters.js';
+import { digitaxCompletedSignature, digitaxOfflineUrl, digitaxStatus, type DigitaxRecord } from '../../integrations/digitax/client.js';
+import { buildDigitaxCreditNotePayload, buildDigitaxSalePayload, digitaxClientForConfig, digitaxTraderReference, ensureDigitaxItem } from './digitaxFiscal.js';
 import { logFiscal, recordHealth, withDeviceLock } from './fiscal.js';
 
 type Cfg = InstanceType<typeof IntegrationConfig>;
@@ -61,6 +63,7 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
 }
 
 function canReserveFiscalNumbers(cfg: Cfg) {
+  if (cfg.provider === 'digitax') return Boolean(openSecrets(cfg).apiKey && cfg.settings?.digitaxBusinessId);
   if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
   if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
   if (cfg.provider === 'mock') return Boolean(cfg.settings?.initializedAt);
@@ -104,11 +107,21 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
   const selected = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find(canReserveFiscalNumbers);
   const cfg = selected && canReserveFiscalNumbers(selected) ? selected : null;
   if (!cfg) return;
-  // If every item on the sale is marked "do not send to KRA", reserve no invoice number (no gap in the sequence).
-  if (!(await saleHasSendableLine(saleId))) return;
+  // DigiTax invoices cannot omit a sale line. Reject checkout before committing a sale with excluded items.
+  if (cfg.provider === 'digitax') {
+    const sale: any = await Sale.findById(saleId, { lines: 1 }).lean();
+    const ids = (sale?.lines ?? []).map((line: any) => line.productId).filter(Boolean);
+    const excluded = new Set((await Product.find({ _id: { $in: ids }, 'etims.doNotSend': true }, { _id: 1 }).lean()).map((p: any) => String(p._id)));
+    if (excluded.size) throw new IntegrationError('This sale includes a product excluded from KRA eTIMS. Map every DigiTax invoice line to a KRA item before completing the sale.', undefined, { productIds: [...excluded] }, false);
+  } else if (!(await saleHasSendableLine(saleId))) {
+    // Other fiscal providers retain the existing option to leave excluded lines off the tax receipt.
+    return;
+  }
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
-  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg) } } });
+  const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('sale', saleId) : undefined;
+  const offlineUrl = cfg.provider === 'digitax' ? digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), String(traderInvoiceNumber ?? '')) : undefined;
+  await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg), ...(traderInvoiceNumber ? { device: 'digitax', traderInvoiceNumber, digitaxStatus: 'PENDING', digitaxOfflineUrl: offlineUrl, qrUrl: offlineUrl } : {}) } } });
   await enqueue('etims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `etims:sale:${saleId}` });
 }
 
@@ -119,7 +132,9 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
   if (!cfg) return;
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
-  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg) } } });
+  const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('return', returnId) : undefined;
+  const offlineUrl = cfg.provider === 'digitax' ? digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), String(traderInvoiceNumber ?? '')) : undefined;
+  await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: sale.etims.invcNo, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg), ...(traderInvoiceNumber ? { device: 'digitax', traderInvoiceNumber, digitaxStatus: 'PENDING', digitaxOfflineUrl: offlineUrl, qrUrl: offlineUrl } : {}) } } });
   await enqueue('etims.submit', { kind: 'return', id: String(returnId) }, { maxAttempts: 60, dedupeKey: `etims:return:${returnId}` });
 }
 
@@ -265,7 +280,8 @@ export function fiscalModel(kind: 'sale' | 'return') {
 }
 
 export async function buildFiscalPayload(kind: 'sale' | 'return', doc: any, cfg?: Cfg) {
-  const requireKraClassification = !cfg || !isEtimsSimulator(cfg);
+  // Only OSCU/VSCU submit KRA eTIMS item classifications. TIMS ETR devices use their programmed PLUs.
+  const requireKraClassification = !cfg || ['oscu', 'vscu'].includes(cfg.provider);
   return kind === 'sale' ? buildSale(doc, requireKraClassification) : buildCreditNote(doc, requireKraClassification);
 }
 
@@ -301,6 +317,133 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
   const caps = adapter.getCapabilities();
   const operation = kind === 'sale' ? 'invoice' : 'credit_note';
   const settle = (set: Record<string, unknown>, inc = true) => model.updateOne({ _id: id }, { $set: { 'etims.statusChangedAt': new Date(), ...set }, $unset: { 'etims.claimUntil': 1 }, ...(inc ? { $inc: { 'etims.attempts': 1 } } : {}) });
+
+  if (cfg.provider === 'digitax') {
+    let mayHaveReached = Boolean(doc.etims.digitaxMayHaveReached);
+    try {
+      await withDeviceLock(cfg._id, LEASE_MS, async () => {
+        const client = digitaxClientForConfig(cfg);
+        const traderInvoiceNumber = String(doc.etims.traderInvoiceNumber || digitaxTraderReference(kind, doc._id));
+        const at = new Date(kind === 'sale' ? (doc.completedAt ?? doc.createdAt ?? new Date()) : (doc.createdAt ?? new Date()));
+        let record: DigitaxRecord | null = null;
+        const hadReached = mayHaveReached;
+
+        if (kind === 'sale' && doc.etims.digitaxId) record = await client.getSale(String(doc.etims.digitaxId));
+        else if (hadReached || doc.etims.digitaxId) {
+          record = kind === 'sale'
+            ? await client.findSaleByTrader(traderInvoiceNumber, at)
+            : await client.findCreditNoteByTrader(traderInvoiceNumber);
+        }
+
+        // DigiTax permits a failed trader reference to be retried. Only the explicit administrator retry action sets this marker.
+        if (record && digitaxStatus(record) === 'FAILED' && doc.etims.resendConfirmedBy) record = null;
+
+        const persistRecord = async (answer: DigitaxRecord, via: 'device' | 'status_query') => {
+          const status = digitaxStatus(answer);
+          const externalId = String(answer.id ?? answer.digitax_id ?? answer.sale_id ?? doc.etims.digitaxId ?? '');
+          const offline = String(answer.offline_url ?? doc.etims.digitaxOfflineUrl ?? '');
+          const common: Record<string, unknown> = {
+            'etims.digitaxMayHaveReached': true, 'etims.digitaxStatus': status, 'etims.digitaxResponse': answer,
+            'etims.digitaxPolledAt': new Date(), ...(externalId ? { 'etims.digitaxId': externalId } : {}),
+            ...(offline ? { 'etims.digitaxOfflineUrl': offline } : {}),
+          };
+          if (status === 'PENDING') {
+            await settle({ ...common, 'etims.status': 'awaiting_confirmation', 'etims.error': 'DigiTax has queued this invoice. It is not yet confirmed by KRA; AfeyPOS will check again automatically.' });
+            await model.updateOne({ _id: id }, { $set: { 'etims.qrUrl': offline || doc.etims.qrUrl || '' }, $unset: { 'etims.resendConfirmedBy': 1 } });
+            await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'pending', ok: true, request: { trader_invoice_number: traderInvoiceNumber }, response: answer });
+            await recordHealth(cfg._id, true, 'DigiTax queued an invoice; waiting for eTIMS status');
+            return;
+          }
+          if (status === 'FAILED') {
+            const message = String(answer.kra_response_message ?? answer.error_message ?? answer.message ?? 'DigiTax reports that eTIMS rejected this transaction.');
+            await settle({ ...common, 'etims.status': 'rejected', 'etims.error': message });
+            await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'rejected', ok: false, request: { trader_invoice_number: traderInvoiceNumber }, response: answer });
+            return;
+          }
+          if (status === 'SUBMITTED' || status === 'UNKNOWN') {
+            const message = status === 'SUBMITTED'
+              ? 'DigiTax reports SUBMITTED without final eTIMS data. Contact DigiTax support before any retry.'
+              : 'DigiTax returned an unrecognized or incomplete status. Review the saved response before retrying.';
+            await settle({ ...common, 'etims.status': 'requires_reconciliation', 'etims.error': message });
+            await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'requires_reconciliation', ok: false, request: { trader_invoice_number: traderInvoiceNumber }, response: answer });
+            return;
+          }
+          const signature = digitaxCompletedSignature(answer);
+          if (!signature) {
+            await settle({ ...common, 'etims.status': 'requires_reconciliation', 'etims.error': 'DigiTax reported COMPLETED without the required KRA invoice number, signature, internal data, or eTIMS URL. Review the saved response.' });
+            await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'requires_reconciliation', ok: false, response: answer });
+            return;
+          }
+          await model.updateOne({ _id: id }, {
+            $set: {
+              ...common, 'etims.status': 'signed', 'etims.device': 'digitax', 'etims.via': via,
+              'etims.digitaxStatus': 'COMPLETED', 'etims.digitaxInvoiceNo': signature.invoiceNumber,
+              'etims.digitaxSerialNo': signature.serialNumber ?? '', 'etims.digitaxDate': signature.date, 'etims.digitaxTime': signature.time,
+              'etims.digitaxOfflineUrl': signature.offlineUrl ?? offline, 'etims.intrlData': signature.internalData,
+              'etims.rcptSign': signature.signature, 'etims.rcptNo': signature.receiptNumber ?? 0,
+              'etims.sdcId': signature.serialNumber ?? '', 'etims.sdcDateTime': signature.date + ' ' + signature.time,
+              'etims.qrUrl': signature.etimsUrl, 'etims.signedAt': new Date(), 'etims.statusChangedAt': new Date(),
+            },
+            $unset: { 'etims.error': 1, 'etims.claimUntil': 1, 'etims.resendConfirmedBy': 1 },
+            $inc: { 'etims.attempts': 1 },
+          });
+          await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'signed', ok: true, request: { trader_invoice_number: traderInvoiceNumber }, response: answer });
+          await recordHealth(cfg._id, true, 'DigiTax returned completed KRA invoice data');
+        };
+
+        if (record) { await persistRecord(record, 'status_query'); return; }
+        if (hadReached && !doc.etims.resendConfirmedBy) {
+          const message = 'DigiTax has no visible record yet for this trader invoice reference. AfeyPOS will not submit it again automatically; check the DigiTax dashboard and reconcile it here.';
+          await settle({ 'etims.status': 'requires_reconciliation', 'etims.digitaxStatus': 'UNKNOWN', 'etims.error': message });
+          await logFiscal({ cfg, operation: 'status_query', doc: ref, outcome: 'requires_reconciliation', ok: false, request: { trader_invoice_number: traderInvoiceNumber }, response: { found: false }, error: message });
+          return;
+        }
+
+        let payload: DigitaxRecord;
+        if (kind === 'sale') payload = await buildDigitaxSalePayload(doc, cfg, traderInvoiceNumber);
+        else {
+          const original = await Sale.findById(doc.saleId).lean();
+          if (!original || original.etims?.status !== 'signed' || original.etims?.digitaxStatus !== 'COMPLETED' || !original.etims?.digitaxId) {
+            await settle({ 'etims.status': 'awaiting_confirmation', 'etims.digitaxStatus': 'PENDING', 'etims.error': 'Waiting for the original sale to receive DigiTax COMPLETED status before this credit note can be sent.' }, false);
+            return;
+          }
+          doc.etims.digitaxOriginalSaleId = String(original.etims.digitaxId);
+          payload = await buildDigitaxCreditNotePayload(doc, cfg, traderInvoiceNumber, original);
+        }
+
+        const offline = digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), traderInvoiceNumber);
+        await model.updateOne({ _id: id }, {
+          $set: {
+            'etims.traderInvoiceNumber': traderInvoiceNumber, 'etims.digitaxOriginalSaleId': doc.etims.digitaxOriginalSaleId,
+            'etims.digitaxMayHaveReached': true, 'etims.digitaxStatus': 'PENDING', 'etims.digitaxOfflineUrl': offline,
+            'etims.qrUrl': offline, 'etims.lastAttemptAt': new Date(),
+          },
+          // Consume the audited resend authorization before POST so a process crash cannot reuse it.
+          ...(doc.etims.resendConfirmedBy ? { $unset: { 'etims.resendConfirmedBy': 1 } } : {}),
+        });
+        mayHaveReached = true;
+        let submitting = true;
+        try {
+          const created = kind === 'sale' ? await client.createSale(payload) : await client.createCreditNote(payload);
+          submitting = false;
+          await persistRecord(created, 'device');
+        } catch (err: any) {
+          if (submitting && Number(err?.status) >= 400 && Number(err?.status) < 500 && Number(err?.status) !== 429) mayHaveReached = false;
+          if (submitting && err?.fiscal === 'disconnected') mayHaveReached = false;
+          throw err;
+        }
+      });
+    } catch (err: any) {
+      const { status, retry } = statusForError(err);
+      const next = status === 'pending' ? (mayHaveReached ? 'awaiting_confirmation' : 'pending') : status;
+      const message = String(err?.message ?? err).slice(0, 300);
+      await settle({ 'etims.status': next, 'etims.error': message, 'etims.digitaxMayHaveReached': mayHaveReached, 'etims.digitaxStatus': mayHaveReached ? 'UNKNOWN' : 'NOT_SUBMITTED' });
+      await logFiscal({ cfg, operation, doc: ref, outcome: next, ok: false, error: message, response: (err as any)?.body });
+      if (next === 'device_disconnected') await recordHealth(cfg._id, false, message);
+      if (retry) throw err;
+    }
+    return;
+  }
 
   let payload: EtimsSale;
   try {
@@ -434,6 +577,10 @@ registerJob('etims.item', async ({ productId }: { productId: string }) => {
   const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $ne: 'etr' } });
   try {
     for (const cfg of configs) {
+      if (cfg.provider === 'digitax') {
+        await ensureDigitaxItem(p, cfg);
+        continue;
+      }
       const configuredClass = String(p.etims?.itemClsCd ?? '');
       if (!isEtimsSimulator(cfg) && !/^\d{10}$/.test(configuredClass)) {
         throw new IntegrationError(`KRA item classification is missing or invalid for ${p.name}. Choose an active 10-digit code from the synced KRA list before registering this item.`, undefined, undefined, false);

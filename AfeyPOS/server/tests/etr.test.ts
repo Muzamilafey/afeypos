@@ -69,7 +69,7 @@ describe('ETR device on the Afey POS computer', () => {
     expect((await addEtr('Bad', { connection: 'folder', inbox: 'C:\\ETR\\in' })).status).toBe(400);
   });
 
-  it('simulator: the sale is signed and the receipt carries the CU invoice number', async () => {
+  it('simulator: the sale is signed and the receipt is clearly marked as local simulation', async () => {
     const cfg = await addEtr('ETR simulator', { connection: 'simulator', cuSerial: 'KRAMW004012345' });
     expect(cfg.status).toBe(201);
     expect((await t.client.post(`/settings/integrations/${cfg.body.data.id}/test`, {})).body.data).toMatchObject({ ok: true });
@@ -81,14 +81,15 @@ describe('ETR device on the Afey POS computer', () => {
     const signed = (await t.client.get(`/sales/${sale.body.data._id}`)).body.data.etims;
     expect(signed).toMatchObject({ status: 'signed', device: 'etr', cuSerial: 'KRAMW004012345' });
     expect(signed.cuInvoiceNo).toMatch(/^\d{19}$/);
-    expect(signed.qrUrl).toMatch(/^https:\/\/itax\.kra\.go\.ke\//);
+    expect(signed.qrUrl).toMatch(/^afeypos-sim:\/\/receipt\?mode=etr-simulator/);
     const sent = EtrGateway.simulated.at(-1)!;
     expect(sent).toMatchObject({ type: 'sale', invoiceNumber: sale.body.data.number, seller: { pin: 'P051234567X' }, totals: { total: 232 } });
     expect(sent.seller.name).toBeTruthy();
     expect(sent.items[0]).toMatchObject({ name: 'Sugar 1kg', quantity: 2, taxCode: 'B', taxRate: 16 });
     const text = (await t.client.get(`/sales/${sale.body.data._id}/receipt?format=text`)).text;
-    expect(text).toContain('KRA TIMS · ETR');
-    expect(text).toContain(signed.cuInvoiceNo.slice(0, 10));
+    expect(text).toContain('LOCAL eTIMS SIMULATOR');
+    expect(text).toContain('Simulator Serial No.: KRAMW004012345');
+    expect(text).toContain('Simulator signature:');
     expect(text).not.toContain('Receipt signature');
   });
 

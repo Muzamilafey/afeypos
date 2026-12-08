@@ -87,7 +87,7 @@ describe('signing sales, credit notes and voids', () => {
     expect((await t.client.get(`/products/${product._id}`)).body.data.etims.itemCd).toBe(item.itemCd);
   });
 
-  it('signs a sale after checkout and prints the KRA details', async () => {
+  it('signs a sale in the local simulator and prints clearly marked simulator details', async () => {
     const r = await t.client.post('/sales', { clientRequestId: rid(), tillId: till, lines: [{ productId: product._id, qty: 2 }], payments: [{ method: 'cash', amountCents: 46400, tenderedCents: 50000 }] });
     expect(r.status).toBe(201);
     saleId = r.body.data._id;
@@ -96,12 +96,12 @@ describe('signing sales, credit notes and voids', () => {
     await runJobs();
     s = (await t.client.get(`/sales/${saleId}`)).body.data;
     expect(s.etims).toMatchObject({ status: 'signed', rcptSign: 'SIMSIGN000000001', sdcId: 'KRACU0100000001' });
-    expect(s.etims.qrUrl).toBe('');
+    expect(s.etims.qrUrl).toMatch(/^afeypos-sim:\/\/receipt\?mode=etims-simulator/);
     const sent = MockEtimsGateway.sales.at(-1)!;
     expect(sent).toMatchObject({ rcptTyCd: 'S', invcNo: 1, orgInvcNo: 0, pmtTyCd: '01', trdInvcNo: s.number, taxblAmtB: 464, taxRtB: 16, taxAmtB: 64, totAmt: 464, totItemCnt: 1 });
     expect(sent.itemList[0]).toMatchObject({ qty: 2, prc: 232, splyAmt: 464, taxTyCd: 'B', taxblAmt: 464, taxAmt: 64 });
     const text = await t.client.get(`/sales/${saleId}/receipt?format=text`);
-    expect(text.text).toContain('CU Invoice No.');
+    expect(text.text).toContain('Simulator Invoice No.');
     expect(text.text).toContain('SIMSIGN000000001');
     expect(text.text).toContain('SIMULATION - NOT A KRA RECEIPT');
     const html = await t.client.get(`/sales/${saleId}/receipt?format=html`);

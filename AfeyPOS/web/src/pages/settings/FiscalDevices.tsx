@@ -96,30 +96,84 @@ function DevicesTab() {
   );
 }
 
+type FiscalFilterOptions = {
+  branches: { id: string; name: string; code?: string }[];
+  tills: { id: string; name: string; code?: string; branchId: string }[];
+  cashiers: { id: string; name: string }[];
+};
+
+function csvCell(value: unknown) {
+  let text = String(value ?? '');
+  if (/^[=+@\-\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadFiscalCsv(rows: any[]) {
+  const columns: [string, (row: any) => unknown][] = [
+    ['Type', (r) => r.kind === 'sale' ? 'Sale' : 'Credit note'], ['Number', (r) => r.number], ['Date', (r) => r.at],
+    ['Branch', (r) => r.branchName], ['Till', (r) => r.tillName], ['Cashier', (r) => r.cashierName], ['Device', (r) => r.deviceName],
+    ['Trader reference', (r) => r.etims.traderInvoiceNumber], ['KRA invoice number', (r) => r.etims.digitaxInvoiceNo ?? r.etims.cuInvoiceNo ?? r.etims.invcNo],
+    ['Status', (r) => r.etims.status], ['Provider status', (r) => r.etims.digitaxStatus], ['Amount (cents)', (r) => r.amountCents], ['Last error', (r) => r.etims.error],
+  ];
+  const csv = [columns.map(([title]) => csvCell(title)).join(','), ...rows.map((row) => columns.map(([, get]) => csvCell(get(row))).join(','))].join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `fiscal-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function TransactionsTab() {
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [branchId, setBranchId] = useState('');
+  const [tillId, setTillId] = useState('');
+  const [cashierId, setCashierId] = useState('');
   const [open, setOpen] = useState<{ kind: string; id: string } | null>(null);
-  const params = new URLSearchParams({ ...(status ? { status } : {}), ...(search ? { q: search } : {}) });
-  const q = useQuery({ queryKey: ['fiscal-tx', status, search], queryFn: () => api<{ data: any[] }>(`/fiscal/transactions?${params}`).then((r) => r.data), refetchInterval: 15_000 });
+  const filters = useQuery({ queryKey: ['fiscal-filter-options'], queryFn: () => api<{ data: FiscalFilterOptions }>('/fiscal/filter-options').then((r) => r.data), staleTime: 60_000 });
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (search.trim()) params.set('q', search.trim());
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  if (branchId) params.set('branchId', branchId);
+  if (tillId) params.set('tillId', tillId);
+  if (cashierId) params.set('cashierId', cashierId);
+  params.set('limit', '500');
+  const q = useQuery({ queryKey: ['fiscal-tx', status, search, from, to, branchId, tillId, cashierId], queryFn: () => api<{ data: any[] }>(`/fiscal/transactions?${params}`).then((r) => r.data), refetchInterval: 15_000 });
+  const tills = (filters.data?.tills ?? []).filter((t) => !branchId || t.branchId === branchId);
+  const rows = q.data?.map((r) => ({ ...r, _id: r.id })) ?? [];
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <Field label="Status"><Select aria-label="Fiscal status" value={status} onChange={(e) => setStatus(e.target.value)} options={[{ value: '', label: 'All' }, { value: 'open', label: 'On the way' }, { value: 'attention', label: 'Needs attention' }, ...Object.entries(FISCAL_LABEL).map(([value, label]) => ({ value, label }))]} /></Field>
-        <Field label="Search"><Input aria-label="Search fiscal transactions" placeholder="Receipt, invoice no., CU invoice" value={search} onChange={(e) => setSearch(e.target.value)} /></Field>
+        <Field label="From"><Input type="date" aria-label="From date" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To"><Input type="date" aria-label="To date" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+        <Field label="Branch"><Select aria-label="Fiscal branch" value={branchId} onChange={(e) => { setBranchId(e.target.value); setTillId(''); }} options={[{ value: '', label: 'All branches' }, ...(filters.data?.branches ?? []).map((b) => ({ value: b.id, label: b.code ? `${b.name} (${b.code})` : b.name }))]} /></Field>
+        <Field label="Till"><Select aria-label="Fiscal till" value={tillId} onChange={(e) => setTillId(e.target.value)} options={[{ value: '', label: 'All tills' }, ...tills.map((t) => ({ value: t.id, label: t.code ? `${t.name} (${t.code})` : t.name }))]} /></Field>
+        <Field label="Cashier"><Select aria-label="Fiscal cashier" value={cashierId} onChange={(e) => setCashierId(e.target.value)} options={[{ value: '', label: 'All cashiers' }, ...(filters.data?.cashiers ?? []).map((u) => ({ value: u.id, label: u.name }))]} /></Field>
+        <Field label="Invoice / receipt"><Input aria-label="Search fiscal transactions" placeholder="AfeyPOS no., DigiTax ref. or invoice" value={search} onChange={(e) => setSearch(e.target.value)} /></Field>
+        <Button size="sm" variant="secondary" disabled={!rows.length} onClick={() => downloadFiscalCsv(rows)}>Download CSV ({rows.length}{rows.length === 500 ? '+' : ''})</Button>
       </div>
       <Card bodyClassName="p-0">
-        <DataTable rows={q.data?.map((r) => ({ ...r, _id: r.id }))} loading={q.isLoading} error={q.error} empty="No fiscal transactions" onRowClick={(r) => setOpen({ kind: r.kind, id: r.id })} columns={[
+        <DataTable rows={rows} loading={q.isLoading} error={q.error ?? filters.error} empty="No fiscal transactions" onRowClick={(r) => setOpen({ kind: r.kind, id: r.id })} columns={[
           { key: 'n', header: 'Document', render: (r) => `${r.kind === 'sale' ? 'Sale' : 'Credit note'} ${r.number}` },
           { key: 'd', header: 'Time', render: (r) => dateTime(r.at) },
+          { key: 'b', header: 'Branch', render: (r) => r.branchName },
+          { key: 't', header: 'Till', render: (r) => r.tillName },
+          { key: 'u', header: 'Cashier', render: (r) => r.cashierName },
           { key: 'v', header: 'Device', render: (r) => r.deviceName },
-          { key: 'i', header: 'Invoice no.', className: 'num', render: (r) => r.etims.invcNo },
+          { key: 'i', header: 'Invoice / trader ref', className: 'num', render: (r) => r.etims.digitaxInvoiceNo ?? r.etims.traderInvoiceNumber ?? r.etims.invcNo },
           { key: 'a', header: 'Amount', className: 'num', render: (r) => money(r.amountCents ?? 0) },
           { key: 's', header: 'Status', render: (r) => <FiscalStatusBadge status={r.etims.status} /> },
-          { key: 'c', header: 'Fiscal number', render: (r) => <span className="font-mono text-xs">{r.etims.cuInvoiceNo ?? r.etims.rcptSign ?? ''}</span> },
+          { key: 'c', header: 'Fiscal number', render: (r) => <span className="font-mono text-xs">{r.etims.digitaxInvoiceNo ?? r.etims.cuInvoiceNo ?? r.etims.rcptSign ?? ''}</span> },
           { key: 'e', header: 'Last error', render: (r) => <span className="text-xs text-red-600">{r.etims.error ?? ''}</span> },
         ]} />
       </Card>
+      <p className="mt-1 text-xs text-ink-500">The list and CSV include up to 500 matching transactions.</p>
       {open && <TransactionModal kind={open.kind} id={open.id} onClose={() => { setOpen(null); q.refetch(); }} />}
     </div>
   );
@@ -133,6 +187,7 @@ function TransactionModal({ kind, id, onClose }: { kind: string; id: string; onC
   const [f, setF] = useState<Record<string, string>>({});
   const d = q.data;
   const etr = d?.device?.kind?.startsWith('etr');
+  const digitax = d?.device?.kind === 'digitax';
   const send = async (body: Record<string, unknown>) => {
     try {
       const r = await api<{ data: { status: string } }>(`/fiscal/transactions/${kind}/${id}/reconcile`, { body });
@@ -143,7 +198,7 @@ function TransactionModal({ kind, id, onClose }: { kind: string; id: string; onC
   };
   const canAct = can('integrations.manage') && d && d.etims.status !== 'signed';
   return (
-    <Modal open onClose={onClose} size="xl" title={d ? `${kind === 'sale' ? 'Sale' : 'Credit note'} ${d.number}` : 'Fiscal transaction'} subtitle={d ? `${d.device?.name ?? 'Removed device'} · invoice no. ${d.etims.invcNo}` : undefined}>
+    <Modal open onClose={onClose} size="xl" title={d ? `${kind === 'sale' ? 'Sale' : 'Credit note'} ${d.number}` : 'Fiscal transaction'} subtitle={d ? (d.device?.name ?? 'Removed device') + ' - ' + (digitax ? 'trader ref. ' + (d.etims.traderInvoiceNumber ?? '') : 'invoice no. ' + d.etims.invcNo) : undefined}>
       {d && (
         <div className="space-y-4 text-sm">
           <div className="flex flex-wrap items-center gap-2">
@@ -152,10 +207,12 @@ function TransactionModal({ kind, id, onClose }: { kind: string; id: string; onC
             <span>{money(d.amountCents ?? 0)} · {dateTime(d.at)} · {d.etims.attempts ?? 0} attempts</span>
           </div>
           {d.etims.error && <p className="rounded bg-red-50 p-2 text-xs text-red-700 dark:bg-red-500/10">{d.etims.error}</p>}
+          {digitax && <dl className="grid grid-cols-2 gap-x-3 text-xs"><dt className="text-ink-500">Trader invoice reference</dt><dd className="font-mono">{d.etims.traderInvoiceNumber}</dd><dt className="text-ink-500">DigiTax status</dt><dd>{d.etims.digitaxStatus ?? 'PENDING'}</dd><dt className="text-ink-500">DigiTax transaction ID</dt><dd className="font-mono">{d.etims.digitaxId ?? 'not assigned yet'}</dd></dl>}
           {d.etims.status === 'signed' && (
             <dl className="grid grid-cols-2 gap-x-3 text-xs">
               {etr ? <><dt className="text-ink-500">CU invoice no.</dt><dd className="font-mono">{d.etims.cuInvoiceNo}</dd><dt className="text-ink-500">CU serial</dt><dd className="font-mono">{d.etims.cuSerial}</dd></>
                 : <><dt className="text-ink-500">Receipt signature</dt><dd className="font-mono">{d.etims.rcptSign}</dd><dt className="text-ink-500">SCU / receipt</dt><dd className="font-mono">{d.etims.sdcId} / {d.etims.rcptNo}</dd></>}
+              {digitax && <><dt className="text-ink-500">KRA invoice no.</dt><dd className="font-mono">{d.etims.digitaxInvoiceNo}</dd><dt className="text-ink-500">Serial no.</dt><dd className="font-mono">{d.etims.digitaxSerialNo}</dd><dt className="text-ink-500">Verification URL</dt><dd><a className="break-all text-brand-600 underline" href={d.etims.qrUrl} target="_blank" rel="noreferrer">{d.etims.qrUrl}</a></dd></>}
               {d.etims.reconcileNote && <><dt className="text-ink-500">Note</dt><dd>{d.etims.reconcileNote}</dd></>}
             </dl>
           )}
@@ -163,9 +220,9 @@ function TransactionModal({ kind, id, onClose }: { kind: string; id: string; onC
             <div className="rounded-lg border border-ink-100 p-3 dark:border-ink-800">
               <div className="mb-2 font-semibold">Reconcile</div>
               <div className="flex flex-wrap gap-2">
-                {d.device?.capabilities?.transactionStatus && <Button size="sm" variant="secondary" onClick={() => send({ action: 'check' })}>Ask the device again</Button>}
+                {d.device?.capabilities?.transactionStatus && <Button size="sm" variant="secondary" onClick={() => send({ action: 'check' })}>{digitax ? 'Ask DigiTax again' : 'Ask the device again'}</Button>}
                 <Button size="sm" variant="secondary" onClick={() => setAction('resend')}>Not on the device: send again</Button>
-                <Button size="sm" variant="secondary" onClick={() => setAction('record')}>Found on the device / KRA: record it</Button>
+                {!digitax && <Button size="sm" variant="secondary" onClick={() => setAction('record')}>Found on the device / KRA: record it</Button>}
                 <Button size="sm" variant="secondary" onClick={() => setAction('mark_failed')}>Mark as not fiscalized</Button>
               </div>
               {action && (
@@ -177,7 +234,7 @@ function TransactionModal({ kind, id, onClose }: { kind: string; id: string; onC
                   <div className="sm:col-span-2"><Button size="sm" onClick={() => send({ action, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')), ...(f.rcptNo ? { rcptNo: Number(f.rcptNo) } : {}) })}>Confirm</Button></div>
                 </div>
               )}
-              <p className="mt-2 text-xs text-ink-500">Only record numbers shown by the device or KRA. Afey POS never makes up a fiscal number, signature or QR code.</p>
+              <p className="mt-2 text-xs text-ink-500">{digitax ? 'DigiTax status is fetched from its API. Before resending, check the DigiTax dashboard and confirm this reference can be retried.' : 'Only record numbers shown by the device or KRA. Afey POS never makes up a fiscal number, signature or QR code.'}</p>
             </div>
           )}
           <div>

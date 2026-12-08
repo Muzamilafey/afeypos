@@ -78,6 +78,11 @@ export function ProductWizardPage() {
   const [supplierId, setSupplierId] = useState('');
   const [plu, setPlu] = useState('');
   const [itemClsCd, setItemClsCd] = useState('');
+  const [taxTyCd, setTaxTyCd] = useState('');
+  const [itemTyCd, setItemTyCd] = useState('2');
+  const [qtyUnitCd, setQtyUnitCd] = useState('');
+  const [pkgUnitCd, setPkgUnitCd] = useState('NT');
+  const [originNationCd, setOriginNationCd] = useState('KE');
   const [etimsSend, setEtimsSend] = useState(true);
   const [labelCopies, setLabelCopies] = useState('1');
   const [labelPrice, setLabelPrice] = useState(true);
@@ -188,7 +193,7 @@ export function ProductWizardPage() {
         trackStock: type === 'stock' && trackStock, trackBatches, trackSerials, allowFractional: fractional && !trackSerials, soldByWeight: weighed,
         reorderLevel: Number(reorderLevel) || 0, reorderQty: Number(reorderQty) || 0, maxStock: Number(maxStock) || 0, binLocation: binLocation || undefined,
         supplierId: supplierId || null, plu: plu || null, scaleIds: scaleIds.length ? scaleIds : undefined, label: { copies: Number(labelCopies) || 1, showPrice: labelPrice }, online: online ? { enabled: true } : undefined,
-        etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), doNotSend: !etimsSend } : undefined,
+        etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
       };
       const wh = warehouseId || defaultWh?._id;
       if (type === 'stock' && Number(openingQty) > 0 && wh) {
@@ -432,9 +437,20 @@ export function ProductWizardPage() {
           {caps.modules.includes('etims') && (
             <div className="mt-4 max-w-md space-y-2">
               <Checkbox label="Send this product to KRA (eTIMS)" checked={etimsSend} onChange={setEtimsSend} />
-              {etimsSend
-                ? <EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} />
-                : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product will not be registered with KRA and is left off fiscal receipts.</p>}
+              {etimsSend ? <>
+                <EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} />
+                <Field label="DigiTax item type" hint="Choose the KRA item type that matches this product.">
+                  <Select value={type === 'service' && itemTyCd === '2' ? '3' : itemTyCd} onChange={(e) => setItemTyCd(e.target.value)} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
+                </Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Package unit"><Select value={pkgUnitCd} onChange={(e) => setPkgUnitCd(e.target.value)} options={[{ value: 'NT', label: 'NT - net/other' }, { value: 'PA', label: 'PA - packet' }, { value: 'CT', label: 'CT - carton' }, { value: 'BG', label: 'BG - bag' }, { value: 'BX', label: 'BX - box' }, { value: 'CA', label: 'CA - can' }, { value: 'BL', label: 'BL - bale' }]} /></Field>
+                  <Field label="Quantity unit"><Select value={qtyUnitCd} onChange={(e) => setQtyUnitCd(e.target.value)} placeholder={`Automatic (${baseUnit})`} options={[{ value: 'U', label: 'U - pieces' }, { value: 'KG', label: 'KG - kilogram' }, { value: 'GRM', label: 'GRM - gram' }, { value: 'LTR', label: 'LTR - litre' }, { value: 'MLT', label: 'MLT - millilitre' }, { value: 'MTR', label: 'MTR - metre' }, { value: 'PA', label: 'PA - packet' }, { value: 'CT', label: 'CT - carton' }, { value: 'BX', label: 'BX - box' }, { value: 'DZ', label: 'DZ - dozen' }]} /></Field>
+                </div>
+                <Field label="Origin country code" hint="Two-letter DigiTax/KRA country code."><Input maxLength={2} value={originNationCd} onChange={(e) => setOriginNationCd(e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2))} /></Field>
+                <Field label="KRA tax type" hint="A 0% rate needs an explicit exempt, zero-rated or non-VAT category.">
+                  <Select value={taxTyCd} onChange={(e) => setTaxTyCd(e.target.value)} placeholder="Automatic from VAT rate" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
+                </Field>
+              </> : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product is excluded from KRA item registration. A DigiTax invoice containing it will be blocked until the product is mapped; AfeyPOS will not omit an invoice line.</p>}
             </div>
           )}
           {plu && (labelScales.data ?? []).length > 0 && (

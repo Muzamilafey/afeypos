@@ -49,7 +49,7 @@ describe('checkout', () => {
     expect(await stock(p._id)).toBe(8);
     const receipt = await cashier.get(`/sales/${s._id}/receipt?format=text`);
     expect(receipt.text).toContain(s.number);
-    expect(receipt.text).toContain('Change');
+    expect(receipt.text).toMatch(/CHANGE/i);
     const escpos = await cashier.get(`/sales/${s._id}/receipt?format=escpos`);
     expect(Buffer.from(escpos.body.data.base64, 'base64')[0]).toBe(0x1b);
   });

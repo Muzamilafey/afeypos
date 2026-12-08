@@ -29,6 +29,7 @@ import { partyRoutes } from './modules/parties/routes.js';
 import { purchasingRoutes } from './modules/purchasing/routes.js';
 import { mpesaCallbackRoutes, mpesaRoutes } from './modules/payments/mpesa.js';
 import { gatewayCallbackRoutes, gatewayRoutes } from './modules/payments/gateways.js';
+import { digitaxCallbackRoutes } from './modules/etims/digitaxCallback.js';
 import { payoutRoutes } from './modules/payments/payouts.js';
 import { etimsRoutes } from './modules/etims/routes.js';
 import { dashboardRoutes } from './modules/dashboard/routes.js';
@@ -135,6 +136,7 @@ export function createApp() {
   v1.use('/public/bridge', bridgeDownloadRoutes);
   // Neutral path: Safaricom rejects callback URLs containing words such as "mpesa".
   v1.use('/hooks/pay', mpesaCallbackRoutes, gatewayCallbackRoutes);
+  v1.use('/hooks/etims', digitaxCallbackRoutes);
   v1.use('/hooks/terminal', terminalHookRoutes);
 
   const tenant = Router();

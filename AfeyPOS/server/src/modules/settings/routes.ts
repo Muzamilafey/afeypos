@@ -14,6 +14,7 @@ import { runAsPlatform } from '../../lib/context.js';
 import { nextNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
 import { etimsGateway } from '../etims/service.js';
+import { DigitaxClient } from '../../integrations/digitax/client.js';
 import { assertVscuAddress } from '../../integrations/etims/client.js';
 import { revokeAllSessions } from '../auth/service.js';
 import { passwordSchema } from '../tenants/provisioning.js';
@@ -362,7 +363,7 @@ const integrationSchema = z.object({
 const PROVIDERS: Record<string, string[]> = {
   mpesa: ['daraja', 'mock'],
   payment: PAYMENT_PROVIDERS.filter((p) => PAYMENT_PROVIDER_INFO[p].availability === 'available'),
-  etims: ['oscu', 'vscu', 'etr', 'mock'],
+  etims: ['oscu', 'vscu', 'digitax', 'etr', 'mock'],
   sms: ['talksasa', 'africastalking', 'console'],
   email: ['smtp', 'console'],
 };
@@ -464,7 +465,8 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
       body.secrets = undefined;
     } else {
       if (!/^[AP]\d{9}[A-Z]$/.test(String(body.settings.tin ?? '').toUpperCase())) throw badRequest('eTIMS: enter the KRA PIN, e.g. P051234567X');
-      if (!/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
+      if (body.provider !== 'digitax' && !/^\d{2}$/.test(String(body.settings.bhfId ?? ''))) throw badRequest('eTIMS: branch id is two digits, "00" for head office');
+      if (body.provider === 'digitax' && !String(body.secrets?.apiKey ?? '').trim()) throw badRequest('DigiTax: enter the X-API-Key from the matching Test or LIVE business account');
       if (body.provider === 'vscu') {
         if (!body.settings.baseUrl) throw badRequest('eTIMS: enter the VSCU address on your network');
         try { assertVscuAddress(String(body.settings.baseUrl)); }
@@ -577,6 +579,25 @@ router.post('/settings/integrations/:id/test', requirePermission('integrations.m
       message = `Daraja OAuth token obtained (${done.join(' and ')})`;
     } else if (cfg.kind === 'payment') {
       message = await paymentGatewayFor(cfg).testCredentials();
+    } else if (cfg.kind === 'etims' && cfg.provider === 'digitax') {
+      const digitax = new DigitaxClient(String(openSecrets(cfg).apiKey ?? ''));
+      const info = await digitax.getEtimsInfo();
+      if (!info?.business_id || !info?.tax_pin) throw new Error('DigiTax did not return business_id and tax_pin');
+      if (String(info.tax_pin).toUpperCase() !== String(cfg.settings?.tin ?? '').toUpperCase()) throw new Error('The DigiTax API key belongs to KRA PIN ' + String(info.tax_pin) + ', which does not match the configured PIN.');
+      const branches = await digitax.getBranches();
+      cfg.settings = {
+        ...(cfg.settings ?? {}),
+        digitaxBusinessId: String(info.business_id),
+        digitaxBranchId: String(info.branch_office_id ?? info.id ?? ''),
+        digitaxBranchName: String(info.branch_office_name ?? ''),
+        digitaxBranchStatusCode: String(info.branch_status_code ?? ''),
+        digitaxTaxPin: String(info.tax_pin),
+        digitaxBranchCount: branches.length,
+        digitaxInfoCheckedAt: new Date().toISOString(),
+      };
+      cfg.markModified('settings');
+      await cfg.save();
+      message = 'DigiTax API key verified for ' + String(info.tax_pin) + ' - ' + String(info.branch_office_name ?? 'branch') + ' - business ' + String(info.business_id) + ' - ' + branches.length + ' branches listed. The API key determines Test/LIVE account mode.';
     } else if (cfg.kind === 'etims' && cfg.provider === 'etr') {
       // An ETR device: its program must answer (or its folders be usable) on this computer.
       await etimsGateway(cfg).initialize();

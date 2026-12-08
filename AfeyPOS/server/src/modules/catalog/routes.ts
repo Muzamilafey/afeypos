@@ -78,6 +78,8 @@ const productSchema = z.object({
     // Keep local/simulator codes flexible. Live VSCU payloads are separately checked against KRA's 10-digit format.
     itemClsCd: z.string().trim().regex(/^\d{1,32}$/, 'Item classification must contain 1 to 32 digits').optional().or(z.literal('')),
     taxTyCd: z.enum(['A', 'B', 'C', 'D', 'E']).optional().or(z.literal('')),
+    itemTyCd: z.enum(['1', '2', '3']).optional(),
+    originNationCd: z.string().trim().regex(/^[A-Z]{2}$/, 'Origin nation must be a two-letter country code').optional(),
     pkgUnitCd: z.string().trim().max(5).optional(),
     qtyUnitCd: z.string().trim().max(5).optional(),
     doNotSend: z.boolean().optional(),

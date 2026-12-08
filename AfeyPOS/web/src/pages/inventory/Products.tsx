@@ -271,7 +271,7 @@ export function ProductEditPage() {
                 onChange={(v) => set('etims', { ...p.etims, doNotSend: !v })} />
               {p.etims?.doNotSend ? (
                 <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
-                  This product is not registered with KRA and is left off fiscal receipts. Make sure leaving it off is allowed for your business.
+                  This product is excluded from KRA item registration. A DigiTax invoice containing it will be blocked until the product is mapped; AfeyPOS will not omit an invoice line.
                 </p>
               ) : (
                 <>
@@ -280,7 +280,16 @@ export function ProductEditPage() {
                     <Select value={p.etims?.taxTyCd ?? ''} onChange={(e) => set('etims', { ...p.etims, taxTyCd: e.target.value })} placeholder="Automatic (from VAT rate)"
                       options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                   </Field>
-                  {p.etims?.itemCd && <div className="text-xs text-ink-500">Item code {p.etims.itemCd}{p.etims.registeredAt ? ' · registered with KRA' : ' · not registered yet'}</div>}
+                  <Field label="DigiTax item type" hint="Raw material, finished product, or service without stock.">
+                    <Select value={p.etims?.itemTyCd ?? (p.type === 'service' ? '3' : '2')} onChange={(e) => set('etims', { ...p.etims, itemTyCd: e.target.value })} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Field label="Package unit"><Select value={p.etims?.pkgUnitCd ?? 'NT'} onChange={(e) => set('etims', { ...p.etims, pkgUnitCd: e.target.value })} options={[{ value: 'NT', label: 'NT - net/other' }, { value: 'PA', label: 'PA - packet' }, { value: 'CT', label: 'CT - carton' }, { value: 'BG', label: 'BG - bag' }, { value: 'BX', label: 'BX - box' }, { value: 'CA', label: 'CA - can' }, { value: 'BL', label: 'BL - bale' }]} /></Field>
+                    <Field label="Quantity unit"><Select value={p.etims?.qtyUnitCd ?? ''} onChange={(e) => set('etims', { ...p.etims, qtyUnitCd: e.target.value })} placeholder={`Automatic (${p.baseUnit})`} options={[{ value: 'U', label: 'U - pieces' }, { value: 'KG', label: 'KG - kilogram' }, { value: 'GRM', label: 'GRM - gram' }, { value: 'LTR', label: 'LTR - litre' }, { value: 'MLT', label: 'MLT - millilitre' }, { value: 'MTR', label: 'MTR - metre' }, { value: 'PA', label: 'PA - packet' }, { value: 'CT', label: 'CT - carton' }, { value: 'BX', label: 'BX - box' }, { value: 'DZ', label: 'DZ - dozen' }]} /></Field>
+                  </div>
+                  <Field label="Origin country code" hint="Two-letter country code, for example KE."><Input maxLength={2} value={p.etims?.originNationCd ?? 'KE'} onChange={(e) => set('etims', { ...p.etims, originNationCd: e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) })} /></Field>
+                  {(p.etims?.digitaxItems ?? []).length > 0 && <div className="space-y-1 text-xs text-ink-500">{(p.etims?.digitaxItems ?? []).map((m: any) => <div key={m.configId}>{m.itemId || m.barcode || 'Unlinked'}: {m.status}{m.etimsItemCode ? ` / KRA item ${m.etimsItemCode}` : ''}</div>)}</div>}
+                  {p.etims?.itemCd && <div className="text-xs text-ink-500">Item code {p.etims.itemCd}{p.etims.registeredAt ? ' ? registered with KRA' : ' ? not registered yet'}</div>}
                   {p.etims?.error && <div className="text-xs text-red-600">{p.etims.error}</div>}
                 </>
               )}

@@ -239,6 +239,14 @@ describe('monitoring, reports and isolation', () => {
     expect(all.length).toBeGreaterThan(5);
     expect(all.every((r: any) => r.etims.status && r.deviceName)).toBe(true);
     const manual = all.find((r: any) => r.etims.via === 'manual');
+    expect(manual).toMatchObject({ branchName: expect.any(String), tillName: expect.any(String), cashierName: expect.any(String) });
+    const filterOptions = (await t.client.get('/fiscal/filter-options')).body.data;
+    expect(filterOptions.branches.some((b: any) => b.id === String(manual.branchId))).toBe(true);
+    expect(filterOptions.tills.some((x: any) => x.id === String(manual.tillId))).toBe(true);
+    expect(filterOptions.cashiers.some((x: any) => x.id === String(manual.cashierId))).toBe(true);
+    const day = new Date(manual.at).toISOString().slice(0, 10);
+    const narrowed = (await t.client.get(`/fiscal/transactions?q=${manual.number}&from=${day}&to=${day}&branchId=${manual.branchId}&tillId=${manual.tillId}&cashierId=${manual.cashierId}`)).body.data;
+    expect(narrowed).toHaveLength(1);
     expect((await t.client.get(`/fiscal/transactions?q=${manual.number}`)).body.data).toHaveLength(1);
     expect((await t.client.get('/fiscal/transactions?status=attention')).body.data.every((r: any) => ['rejected', 'failed', 'requires_reconciliation'].includes(r.etims.status))).toBe(true);
 

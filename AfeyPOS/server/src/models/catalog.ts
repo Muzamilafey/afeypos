@@ -97,9 +97,13 @@ const productSchema = new Schema(
       itemCd: String,
       itemClsCd: String,
       taxTyCd: { type: String, enum: ['A', 'B', 'C', 'D', 'E'] },
+      itemTyCd: { type: String, enum: ['1', '2', '3'] },
+      originNationCd: String,
       pkgUnitCd: String,
       qtyUnitCd: String,
       registeredAt: Date,
+      /** Per-DigiTax-configuration item IDs; one business may use several branch API keys. */
+      digitaxItems: { type: [{ configId: ObjectId, itemId: String, etimsItemCode: String, status: String, registeredAt: Date, error: String, response: Schema.Types.Mixed, barcode: String, creationMayHaveReached: Boolean, _id: false }], default: undefined },
       error: String,
       /** When true the item is NOT sent to KRA eTIMS (not registered, and its lines are left off fiscal invoices). */
       doNotSend: { type: Boolean, default: false },

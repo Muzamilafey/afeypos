@@ -8,11 +8,11 @@ import { Badge, Button, Card, Loading, PageHeader, Stat, useToast } from '../com
 import { FiscalStatusBadge } from './settings/FiscalDevices';
 
 interface Status {
-  configs: { id: string; name: string; provider: string; environment: string; tin?: string; bhfId?: string; sdcId?: string; mrcNo?: string; initializedAt?: string; enabled: boolean }[];
+  configs: { id: string; name: string; provider: string; environment: string; tin?: string; bhfId?: string; sdcId?: string; mrcNo?: string; digitaxBusinessId?: string; digitaxBranchName?: string; digitaxBranchId?: string; initializedAt?: string; enabled: boolean }[];
   sales: Record<string, number>;
   returns: Record<string, number>;
-  failed: { kind: 'sale' | 'return'; _id: string; number: string; totalCents?: number; refundCents?: number; completedAt?: string; createdAt?: string; etims: { invcNo: number; error?: string; attempts: number; status: string } }[];
-  pending: { _id: string; number: string; totalCents: number; completedAt: string; etims: { invcNo: number; error?: string; attempts: number; status: string } }[];
+  failed: { kind: 'sale' | 'return'; _id: string; number: string; totalCents?: number; refundCents?: number; completedAt?: string; createdAt?: string; etims: { invcNo: number; traderInvoiceNumber?: string; digitaxInvoiceNo?: string; digitaxStatus?: string; digitaxMayHaveReached?: boolean; error?: string; attempts: number; status: string } }[];
+  pending: { _id: string; number: string; totalCents: number; completedAt: string; etims: { invcNo: number; traderInvoiceNumber?: string; digitaxInvoiceNo?: string; digitaxStatus?: string; digitaxMayHaveReached?: boolean; error?: string; attempts: number; status: string } }[];
   unregisteredProducts: number;
 }
 
@@ -38,21 +38,21 @@ export function EtimsPage() {
       <Card title="Devices" className="mb-4">
         <DataTable rows={d.configs} empty="No devices" columns={[
           { key: 'n', header: 'Name', render: (c) => c.name },
-          { key: 'm', header: 'Type', render: (c) => (c.provider === 'vscu' ? 'VSCU' : c.provider === 'oscu' ? 'OSCU' : c.provider === 'etr' ? 'ETR device' : 'Simulator') },
+          { key: 'm', header: 'Type', render: (c) => (c.provider === 'vscu' ? 'VSCU' : c.provider === 'oscu' ? 'OSCU' : c.provider === 'etr' ? 'ETR device' : c.provider === 'digitax' ? 'DigiTax (OSCU)' : 'Simulator') },
           { key: 'e', header: 'Mode', render: (c) => <Badge tone={c.environment === 'production' ? 'green' : 'amber'}>{c.environment}</Badge> },
           { key: 't', header: 'KRA PIN / branch', render: (c) => `${c.tin ?? ''} / ${c.bhfId ?? ''}` },
-          { key: 's', header: 'SCU / MRC', render: (c) => (c.sdcId ? `${c.sdcId} / ${c.mrcNo ?? ''}` : <Badge tone="amber">not initialised</Badge>) },
+          { key: 's', header: 'Device / branch', render: (c) => c.provider === 'digitax' ? <span>{c.digitaxBusinessId ?? 'not verified'} / {c.digitaxBranchName ?? c.digitaxBranchId ?? ''}</span> : (c.sdcId ? `${c.sdcId} / ${c.mrcNo ?? ''}` : <Badge tone="amber">not initialised</Badge>) },
         ]} />
       </Card>
       {d.failed.length > 0 && (
         <Card title="Need attention" className="mb-4">
           <DataTable rows={d.failed} columns={[
             { key: 'n', header: 'Document', render: (r) => `${r.kind === 'sale' ? 'Sale' : 'Credit note'} ${r.number}` },
-            { key: 'i', header: 'Invoice no.', render: (r) => r.etims.invcNo },
+            { key: 'i', header: 'Invoice no.', render: (r) => r.etims.digitaxInvoiceNo ?? r.etims.traderInvoiceNumber ?? r.etims.invcNo },
             { key: 'a', header: 'Amount', className: 'num', render: (r) => money(r.totalCents ?? r.refundCents ?? 0) },
             { key: 's', header: 'Status', render: (r) => <FiscalStatusBadge status={r.etims.status} /> },
             { key: 'e', header: 'Reason', render: (r) => <span className="text-xs text-red-600">{r.etims.error}</span> },
-            { key: 'x', header: '', render: (r) => (r.etims.status === 'requires_reconciliation' ? <Link className="text-xs underline" to="/settings/fiscal">Reconcile</Link> : <Button size="sm" variant="secondary" onClick={() => retry(r.kind, r._id)}>Retry</Button>) },
+            { key: 'x', header: '', render: (r) => (r.etims.status === 'requires_reconciliation' || (r.etims.digitaxMayHaveReached && r.etims.digitaxStatus !== 'FAILED') ? <Link className="text-xs underline" to="/settings/fiscal">Reconcile</Link> : <Button size="sm" variant="secondary" onClick={() => retry(r.kind, r._id)}>Retry</Button>) },
           ]} />
         </Card>
       )}
@@ -60,7 +60,7 @@ export function EtimsPage() {
         <DataTable rows={d.pending} empty="Nothing waiting: every sale is signed" columns={[
           { key: 'n', header: 'Sale', render: (r) => r.number },
           { key: 'd', header: 'Time', render: (r) => dateTime(r.completedAt) },
-          { key: 'i', header: 'Invoice no.', render: (r) => r.etims.invcNo },
+          { key: 'i', header: 'Invoice no.', render: (r) => r.etims.digitaxInvoiceNo ?? r.etims.traderInvoiceNumber ?? r.etims.invcNo },
           { key: 'a', header: 'Amount', className: 'num', render: (r) => money(r.totalCents) },
           { key: 's', header: 'Status', render: (r) => <FiscalStatusBadge status={r.etims.status} /> },
           { key: 't', header: 'Attempts', className: 'num', render: (r) => r.etims.attempts },
