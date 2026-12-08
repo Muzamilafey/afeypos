@@ -59,7 +59,7 @@ async function saveItemMapping(product: any, cfg: Cfg, item: { id: string; code?
 }
 
 /** Creates/finds one DigiTax item without blind duplicate creates and waits for its real eTIMS item code. */
-export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemId: string; etimsItemCode: string }> {
+export async function ensureDigitaxItem(product: any, cfg: Cfg, options: { refreshByBarcode?: boolean } = {}): Promise<{ itemId: string; etimsItemCode: string }> {
   if (product.etims?.doNotSend) throw new IntegrationError('This product is excluded from eTIMS.', undefined, undefined, false);
   const digitaxClassCode = String(product.etims?.digitaxItemClassCode ?? '').trim();
   const kraClassCode = String(product.etims?.itemClsCd ?? '').trim();
@@ -90,7 +90,7 @@ export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemI
   const mappings = Array.isArray(product.etims?.digitaxItems) ? product.etims.digitaxItems : [];
   const mapping = mappings.find((m: any) => String(m.configId) === String(cfg._id));
   let remote: DigitaxRecord | null = null;
-  if (mapping?.itemId) {
+  if (mapping?.itemId && !options.refreshByBarcode) {
     try { remote = await client.getItem(String(mapping.itemId)); }
     catch (err: any) { if (Number(err?.status) !== 404) throw err; }
   }
@@ -109,8 +109,10 @@ export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemI
     }
   }
   if (!remote) throw new IntegrationError('DigiTax returned an empty item response; registration needs reconciliation.', undefined, undefined, true);
-  const itemId = String(remote.id ?? remote.item_id ?? remote.digitax_id ?? mapping?.itemId ?? '');
-  if (!itemId) throw new IntegrationError('DigiTax item response has no documented item id; the item is saved for reconciliation.', undefined, remote, true);
+  // Sales require DigiTax's catalog ID. `item_id` may be a different identifier (for example, a KRA item ID),
+  // so never use it as a fallback for the DigiTax record ID.
+  const itemId = String(remote.id ?? remote.digitax_id ?? '');
+  if (!itemId) throw new IntegrationError('DigiTax returned an item without its DigiTax record ID. Reconcile the item in DigiTax before submitting this sale.', undefined, remote, true);
   const remoteStatus = digitaxStatus(remote);
   const code = String(remote.etims_item_code ?? remote.item_code ?? mapping?.etimsItemCode ?? '');
   await saveItemMapping(product, cfg, { id: itemId, code: code || undefined, status: remoteStatus, response: remote });
@@ -136,7 +138,7 @@ function paymentType(payments: any[]): string {
   return '07';
 }
 
-async function digitaxItems(lines: any[], cfg: Cfg, documentId: string, getAmounts: (line: any) => { qty: number; totalCents: number; taxCents: number; discountCents: number; rateBp: number }) {
+async function digitaxItems(lines: any[], cfg: Cfg, documentId: string, getAmounts: (line: any) => { qty: number; totalCents: number; taxCents: number; discountCents: number; rateBp: number }, options: { refreshItemIds?: boolean } = {}) {
   const productIds = lines.map((l) => l.productId).filter(Boolean);
   const products = new Map((await Product.find({ _id: { $in: productIds } }).lean()).map((p: any) => [String(p._id), p]));
   const items: DigitaxRecord[] = [];
@@ -145,7 +147,7 @@ async function digitaxItems(lines: any[], cfg: Cfg, documentId: string, getAmoun
     const product: any = products.get(String(line.productId));
     if (!product) throw new IntegrationError('A sale product was removed before DigiTax submission; contact an administrator.', undefined, undefined, false);
     if (product.etims?.doNotSend) throw new IntegrationError(`Product ${product.name} is excluded from eTIMS. DigiTax invoice lines cannot be omitted; map it to the correct KRA tax type or resolve the exclusion before submission.`, undefined, undefined, false);
-    const mapped = await ensureDigitaxItem(product, cfg);
+    const mapped = await ensureDigitaxItem(product, cfg, { refreshByBarcode: options.refreshItemIds });
     const amounts = getAmounts(line);
     const code = digitaxTaxType(amounts.rateBp, product.etims?.taxTyCd);
     if (code !== 'A') allExempt = false;
@@ -175,11 +177,11 @@ async function customerFields(customerId: unknown) {
   return { ...(customerPin ? { customer_tin: customerPin } : {}), ...(c.name ? { customer_name: String(c.name).slice(0, 200) } : {}) };
 }
 
-export async function buildDigitaxSalePayload(sale: any, cfg: Cfg, traderInvoiceNumber: string) {
+export async function buildDigitaxSalePayload(sale: any, cfg: Cfg, traderInvoiceNumber: string, options: { refreshItemIds?: boolean } = {}) {
   const { items, allExempt } = await digitaxItems(sale.lines ?? [], cfg, String(sale._id ?? traderInvoiceNumber), (l) => ({
     qty: Number(l.qty ?? 0), totalCents: Number(l.totalCents ?? 0), taxCents: Number(l.taxCents ?? 0),
     discountCents: Number(l.discountCents ?? 0) + Number(l.cartDiscountCents ?? 0), rateBp: Number(l.taxRateBp ?? 0),
-  }));
+  }), options);
   const callbackUrl = await digitaxCallbackUrl(cfg);
   return {
     sale_date: digitaxDate(new Date(sale.completedAt ?? sale.createdAt ?? new Date())),

@@ -22,6 +22,11 @@ import { logFiscal, recordHealth, withDeviceLock } from './fiscal.js';
 
 type Cfg = InstanceType<typeof IntegrationConfig>;
 
+function isDigitaxItemIdNotFound(err: any) {
+  const message = String(err?.body?.message ?? err?.body?.error?.message ?? err?.message ?? '');
+  return Number(err?.status) === 400 && /item_id\s+item\s+not\s+found/i.test(message);
+}
+
 export { etimsGateway } from './adapters.js';
 
 export function isEtimsSimulator(cfg: { provider: string; settings?: Record<string, any> | null }) {
@@ -424,7 +429,19 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
         mayHaveReached = true;
         let submitting = true;
         try {
-          const created = kind === 'sale' ? await client.createSale(payload) : await client.createCreditNote(payload);
+          let created: DigitaxRecord;
+          if (kind === 'sale') {
+            try { created = await client.createSale(payload); }
+            catch (err: any) {
+              // A 400 item lookup rejection is definitive: DigiTax did not queue this invoice. Refresh each
+              // product's DigiTax ID by its AfeyPOS barcode, then make one corrected attempt.
+              if (!isDigitaxItemIdNotFound(err)) throw err;
+              mayHaveReached = false;
+              payload = await buildDigitaxSalePayload(doc, cfg, traderInvoiceNumber, { refreshItemIds: true });
+              mayHaveReached = true;
+              created = await client.createSale(payload);
+            }
+          } else created = await client.createCreditNote(payload);
           submitting = false;
           await persistRecord(created, 'device');
         } catch (err: any) {
