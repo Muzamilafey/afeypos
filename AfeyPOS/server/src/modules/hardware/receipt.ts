@@ -94,10 +94,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     return out;
   };
   if (e.device === 'digitax' && e.status !== 'signed') {
-    return [
-      ...wrap('Trader invoice: ', e.traderInvoiceNumber ?? ''),
-      ...(e.digitaxOfflineUrl ? wrap('DigiTax status URL: ', e.digitaxOfflineUrl) : []),
-    ];
+    return wrap('Trader invoice: ', e.traderInvoiceNumber ?? '');
   }
   if (e.device === 'digitax') {
     return [
