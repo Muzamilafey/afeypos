@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Types } from 'mongoose';
 import { decodeScaleBarcode, detectBarcode, gtinAliases, mergeCheckoutRules, normalizeIsbn, PRICE_LISTS, PRODUCT_FIELDS } from '@afeypos/shared';
 import { deleteProductsPermanently, scaleFormatsFor } from './barcodes.js';
-import { Brand, Category, CustomerPrice, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
+import { Brand, Category, CustomerPrice, IntegrationConfig, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
 import { withTransaction } from '../../db/connection.js';
@@ -388,7 +388,7 @@ router.put('/products/:id', requirePermission('products.manage'), async (req, re
   const { etims, ...rest } = data;
   const etimsSet = Object.fromEntries(Object.entries(etims ?? {}).map(([k, v]) => [`etims.${k}`, v || undefined]));
   const update: Record<string, unknown> = { $set: { ...rest, ...etimsSet } };
-  if ((before.etims?.itemClsCd ?? '') !== (data.etims?.itemClsCd ?? '')) update.$unset = { 'etims.registeredAt': 1, 'etims.error': 1 };
+  if ((before.etims?.itemClsCd ?? '') !== (data.etims?.itemClsCd ?? '') || (before.etims?.digitaxItemClassCode ?? '') !== (data.etims?.digitaxItemClassCode ?? '')) update.$unset = { 'etims.registeredAt': 1, 'etims.error': 1 };
   const p = await Product.findOneAndUpdate({ _id: id }, update, { new: true, runValidators: true });
   if (p) await queueItemRegistration(p._id, req.capabilities!);
   await audit(req, { action: 'product.updated', entity: 'Product', entityId: id, details: { pricesBefore: before.prices, pricesAfter: data.prices, costBefore: before.costCents, costAfter: data.costCents } });
@@ -477,13 +477,23 @@ router.get('/products-export.csv', requirePermission('products.read'), async (re
  * happen or what is wrong, so the review page can show it; nothing is saved unless every row is valid.
  */
 const importCell = z.union([z.string(), z.number(), z.boolean(), z.null()]).transform((v) => (v === null ? '' : String(v).trim()));
+const importClassification = z.object({
+  itemClsCd: z.string().trim().regex(/^\d{1,32}$/).optional(),
+  digitaxItemClassCode: z.string().trim().regex(/^[1-9]\d{7}$/).optional(),
+}).partial();
 router.post('/products-import', requirePermission('products.manage'), async (req, res) => {
   const body = parse(z.object({
     csv: z.string().min(1).max(5_000_000).optional(),
     rows: z.array(z.record(z.string(), importCell)).max(10_000).optional(),
+    classification: importClassification.optional(),
     openingWarehouseId: objectId.optional(),
     commit: z.boolean().default(false),
   }).refine((b) => b.csv || b.rows, 'Send a file'), req.body);
+  const hasClassification = Boolean(body.classification?.itemClsCd || body.classification?.digitaxItemClassCode);
+  if (hasClassification && !req.capabilities!.modules.includes('etims')) throw badRequest('Product classification assignment requires eTIMS to be enabled');
+  if (body.classification?.digitaxItemClassCode && !(await IntegrationConfig.exists({ kind: 'etims', provider: 'digitax', enabled: true }))) {
+    throw badRequest('DigiTax classification assignment requires an enabled DigiTax integration');
+  }
   const rows = body.rows ?? parseCsv(body.csv!);
   if (rows.length > 10000) throw badRequest('Import at most 10,000 rows at a time');
   if (!rows.length) throw badRequest('The file has no products');
@@ -501,6 +511,10 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const barcodeOwner = new Map<string, typeof barcodeProducts[number]>();
   for (const product of barcodeProducts) for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
   const results: { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }[] = [];
+  const etimsDefaults = {
+    ...(body.classification?.itemClsCd ? { itemClsCd: body.classification.itemClsCd } : {}),
+    ...(body.classification?.digitaxItemClassCode ? { digitaxItemClassCode: body.classification.digitaxItemClassCode } : {}),
+  };
   const toMoney = (v: string | undefined) => (v === undefined || v === '' ? undefined : Math.round(Number(String(v).replace(/[, ]/g, '')) * 100));
   const prepared: { sku: string; data: Record<string, unknown>; exists: boolean; openingStock: number }[] = [];
   const skus = new Map<string, number>();
@@ -586,10 +600,13 @@ router.post('/products-import', requirePermission('products.manage'), async (req
     if (prepared.some((p) => !p.exists && p.openingStock > 0) && body.openingWarehouseId && !(await Warehouse.exists({ _id: body.openingWarehouseId }))) throw notFound('Warehouse');
     await withTransaction(async () => {
       for (const p of prepared) {
-        if (p.exists) await Product.updateOne({ sku: p.sku }, { $set: p.data });
+        if (p.exists) await Product.updateOne({ sku: p.sku }, {
+          $set: { ...p.data, ...(etimsDefaults.itemClsCd ? { 'etims.itemClsCd': etimsDefaults.itemClsCd } : {}), ...(etimsDefaults.digitaxItemClassCode ? { 'etims.digitaxItemClassCode': etimsDefaults.digitaxItemClassCode } : {}) },
+          ...(hasClassification ? { $unset: { 'etims.registeredAt': 1, 'etims.error': 1 } } : {}),
+        });
         else {
           const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, ...rest } = p.data as any;
-          const [product] = await Product.create([{ sku: p.sku, units: [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1 }], prices: { retail, wholesale, contractor }, ...rest }]);
+          const [product] = await Product.create([{ sku: p.sku, units: [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1 }], prices: { retail, wholesale, contractor }, ...rest, ...(hasClassification ? { etims: etimsDefaults } : {}) }]);
           if (p.openingStock > 0 && body.openingWarehouseId) {
             const stockInput = { productId: product._id, warehouseId: body.openingWarehouseId, qty: p.openingStock, unitCostCents: product.costCents ?? 0, reason: 'Opening stock from product import', ref: { type: 'Product', id: product._id, number: product.sku }, userId: req.auth!.userId };
             if (env().DEPLOYMENT_MODE === 'hq' && !(await ownsWarehouse(body.openingWarehouseId))) await requestRemoteStock(stockInput);
@@ -598,6 +615,10 @@ router.post('/products-import', requirePermission('products.manage'), async (req
         }
       }
     });
+    if (hasClassification && req.capabilities!.modules.includes('etims')) {
+      const imported = await Product.find({ sku: { $in: prepared.map((p) => p.sku) } }, { _id: 1 }).lean();
+      await Promise.all(imported.map((p) => queueItemRegistration(p._id, req.capabilities!)));
+    }
     await audit(req, { action: 'product.imported', details: { rows: prepared.length, created: results.filter((r) => r.action === 'create').length, updated: results.filter((r) => r.action === 'update').length } });
   }
   res.json({ data: { committed: body.commit && errors === 0, errors, results } });

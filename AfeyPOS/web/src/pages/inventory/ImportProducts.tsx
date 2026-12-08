@@ -8,6 +8,7 @@ import { money } from '../../lib/format';
 import { buildTemplate, COLUMNS, photoToBase64, readProductFile, type ImportRow } from '../../lib/productSheet';
 import { Badge, Button, cx, ErrorBox, Field, PageHeader, Select, Spinner, Stat, Tabs, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
+import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
 
 interface Checked { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }
 interface Line extends ImportRow { id: number; result?: Checked; photoUrl?: string }
@@ -39,8 +40,11 @@ export function ImportProductsPage() {
   const [page, setPage] = useState(1);
   const [done, setDone] = useState<{ created: number; updated: number; photos: number } | null>(null);
   const [openingWarehouseId, setOpeningWarehouseId] = useState('');
+  const [itemClsCd, setItemClsCd] = useState('');
+  const [digitaxItemClassCode, setDigitaxItemClassCode] = useState('');
   const photoInput = useRef<HTMLInputElement>(null);
   const photoFor = useRef<number | null>(null);
+  const hasEtims = me!.capabilities.modules.includes('etims');
 
   useEffect(() => () => lines.forEach((l) => l.photoUrl && URL.revokeObjectURL(l.photoUrl)), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -69,7 +73,7 @@ export function ImportProductsPage() {
     setBusy('check');
     setError(null);
     try {
-      const r = await api<{ data: { results: Checked[] } }>('/products-import', { body: { rows: ls.map((l) => ({ ...l.values, _row: String(l.id) })), commit: false } });
+      const r = await api<{ data: { results: Checked[] } }>('/products-import', { body: { rows: ls.map((l) => ({ ...l.values, _row: String(l.id) })), ...(hasEtims ? { classification: { itemClsCd: itemClsCd || undefined, digitaxItemClassCode: digitaxItemClassCode || undefined } } : {}), commit: false } });
       const byRow = new Map(r.data.results.map((x) => [x.row, x]));
       setLines(ls.map((l) => ({ ...l, result: byRow.get(l.id) })));
       setStale(false);
@@ -143,7 +147,7 @@ export function ImportProductsPage() {
         image.set(l.id, r.data.url);
       }
       setBusy('import');
-      const r = await api<{ data: { committed: boolean; results: Checked[] } }>('/products-import', { body: { rows: lines.map((l) => ({ ...l.values, ...(image.has(l.id) ? { image: image.get(l.id)! } : {}), _row: String(l.id) })), ...(needsOpeningWarehouse ? { openingWarehouseId: selectedOpeningWarehouseId } : {}), commit: true } });
+      const r = await api<{ data: { committed: boolean; results: Checked[] } }>('/products-import', { body: { rows: lines.map((l) => ({ ...l.values, ...(image.has(l.id) ? { image: image.get(l.id)! } : {}), _row: String(l.id) })), ...(needsOpeningWarehouse ? { openingWarehouseId: selectedOpeningWarehouseId } : {}), ...(hasEtims ? { classification: { itemClsCd: itemClsCd || undefined, digitaxItemClassCode: digitaxItemClassCode || undefined } } : {}), commit: true } });
       if (!r.data.committed) {
         const byRow = new Map(r.data.results.map((x) => [x.row, x]));
         setLines((ls) => ls.map((l) => ({ ...l, result: byRow.get(l.id) })));
@@ -223,6 +227,14 @@ export function ImportProductsPage() {
             <Stat label="Need fixing" value={String(counts.error)} color={counts.error ? 'red' : 'purple'} icon="alert" />
             <Stat label="With photo" value={`${counts.photo} / ${counts.all}`} color="yellow" icon="image" />
           </div>
+          {hasEtims && <section className="card p-3" aria-label="Classify all imported products">
+            <h2 className="font-semibold">Apply classification to all imported products</h2>
+            <p className="mb-3 text-xs text-ink-500">Optional. Any class you choose here is assigned to every new or updated product in this import. Changing it requires another check before importing.</p>
+            <div className="max-w-2xl">
+              <EtimsItemClassPicker value={itemClsCd} onChange={(code) => { setItemClsCd(code); setStale(true); }}
+                digitaxValue={digitaxItemClassCode} onDigitaxChange={(code) => { setDigitaxItemClassCode(code); setStale(true); }} />
+            </div>
+          </section>}
           <div className="card">
             <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3 dark:border-ink-800">
               <Tabs value={filter} onChange={(k) => { setFilter(k); setPage(1); }} tabs={[{ key: 'all', label: `All (${counts.all})` }, { key: 'error', label: `Need fixing (${counts.error})` }, { key: 'create', label: `New (${counts.create})` }, { key: 'update', label: `Updates (${counts.update})` }, { key: 'photo', label: `No photo (${counts.all - counts.photo})` }]} />
