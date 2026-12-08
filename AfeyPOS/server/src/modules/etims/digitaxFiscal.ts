@@ -136,7 +136,7 @@ function paymentType(payments: any[]): string {
   return '07';
 }
 
-async function digitaxItems(lines: any[], cfg: Cfg, getAmounts: (line: any) => { qty: number; totalCents: number; taxCents: number; discountCents: number; rateBp: number }) {
+async function digitaxItems(lines: any[], cfg: Cfg, documentId: string, getAmounts: (line: any) => { qty: number; totalCents: number; taxCents: number; discountCents: number; rateBp: number }) {
   const productIds = lines.map((l) => l.productId).filter(Boolean);
   const products = new Map((await Product.find({ _id: { $in: productIds } }).lean()).map((p: any) => [String(p._id), p]));
   const items: DigitaxRecord[] = [];
@@ -154,8 +154,10 @@ async function digitaxItems(lines: any[], cfg: Cfg, getAmounts: (line: any) => {
     const total = Math.abs(amounts.totalCents);
     const discount = Math.abs(amounts.discountCents);
     const preDiscount = total + discount;
+    const sourceLineId = String(line._id ?? line.lineId ?? '');
+    if (!sourceLineId) throw new IntegrationError('A sale line has no ID for DigiTax submission.', undefined, undefined, false);
     items.push({
-      item_id: mapped.itemId, quantity: qty, unit_price: r2(preDiscount / qty), total_amount: r2(total),
+      id: `${documentId}:${sourceLineId}`, item_id: mapped.itemId, quantity: qty, unit_price: r2(preDiscount / qty), total_amount: r2(total),
       taxable_amount: r2(total - Math.abs(amounts.taxCents)), tax_amount: r2(Math.abs(amounts.taxCents)),
       tax_rate: TAX_RATE[code], tax_type_code: code, discount_rate: preDiscount ? Math.round((discount / preDiscount) * 10000) / 100 : 0,
       discount_amount: r2(discount), etims_item_code: mapped.etimsItemCode, is_stockable: Boolean(product.trackStock),
@@ -174,7 +176,7 @@ async function customerFields(customerId: unknown) {
 }
 
 export async function buildDigitaxSalePayload(sale: any, cfg: Cfg, traderInvoiceNumber: string) {
-  const { items, allExempt } = await digitaxItems(sale.lines ?? [], cfg, (l) => ({
+  const { items, allExempt } = await digitaxItems(sale.lines ?? [], cfg, String(sale._id ?? traderInvoiceNumber), (l) => ({
     qty: Number(l.qty ?? 0), totalCents: Number(l.totalCents ?? 0), taxCents: Number(l.taxCents ?? 0),
     discountCents: Number(l.discountCents ?? 0) + Number(l.cartDiscountCents ?? 0), rateBp: Number(l.taxRateBp ?? 0),
   }));
@@ -192,7 +194,7 @@ export async function buildDigitaxCreditNotePayload(ret: any, cfg: Cfg, traderIn
   const byLine = new Map((sale?.lines ?? []).map((l: any) => [String(l._id), l]));
   const originalSaleId = String(original?.etims?.digitaxId ?? '');
   if (!originalSaleId || original.etims?.digitaxStatus !== 'COMPLETED') throw new IntegrationError('DigiTax credit notes can only reference a confirmed original DigiTax sale.', undefined, undefined, false);
-  const { items } = await digitaxItems(ret.lines ?? [], cfg, (l) => {
+  const { items } = await digitaxItems(ret.lines ?? [], cfg, String(ret._id ?? traderInvoiceNumber), (l) => {
     const source: any = byLine.get(String(l.lineId));
     return { qty: Number(l.qty ?? 0), totalCents: Number(l.refundCents ?? 0), taxCents: Number(l.taxCents ?? 0), discountCents: 0, rateBp: Number(source?.taxRateBp ?? 0) };
   });

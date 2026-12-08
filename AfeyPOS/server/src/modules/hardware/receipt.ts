@@ -111,7 +111,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
   if (e.status !== 'signed') return [];
   if (e.simulated) {
     return [
-      'LOCAL eTIMS SIMULATOR',
+      '',
       'Control Unit Info',
       ...wrap(' Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
       ...wrap(' Invoice No.: ', String(e.invcNo ?? '')),
@@ -420,7 +420,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    const qrCaption = sale.etims?.simulated ? 'Simulator QR · not verified by KRA' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
+    const qrCaption = sale.etims?.simulated ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
     qrSvg = `<div class="qr">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
