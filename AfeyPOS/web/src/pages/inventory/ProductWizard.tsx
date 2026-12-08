@@ -78,6 +78,7 @@ export function ProductWizardPage() {
   const [supplierId, setSupplierId] = useState('');
   const [plu, setPlu] = useState('');
   const [itemClsCd, setItemClsCd] = useState('');
+  const [digitaxItemClassCode, setDigitaxItemClassCode] = useState('');
   const [taxTyCd, setTaxTyCd] = useState('');
   const [itemTyCd, setItemTyCd] = useState('2');
   const [qtyUnitCd, setQtyUnitCd] = useState('');
@@ -193,7 +194,7 @@ export function ProductWizardPage() {
         trackStock: type === 'stock' && trackStock, trackBatches, trackSerials, allowFractional: fractional && !trackSerials, soldByWeight: weighed,
         reorderLevel: Number(reorderLevel) || 0, reorderQty: Number(reorderQty) || 0, maxStock: Number(maxStock) || 0, binLocation: binLocation || undefined,
         supplierId: supplierId || null, plu: plu || null, scaleIds: scaleIds.length ? scaleIds : undefined, label: { copies: Number(labelCopies) || 1, showPrice: labelPrice }, online: online ? { enabled: true } : undefined,
-        etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
+        etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(digitaxItemClassCode ? { digitaxItemClassCode } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
       };
       const wh = warehouseId || defaultWh?._id;
       if (type === 'stock' && Number(openingQty) > 0 && wh) {
@@ -438,7 +439,7 @@ export function ProductWizardPage() {
             <div className="mt-4 max-w-md space-y-2">
               <Checkbox label="Send this product to KRA (eTIMS)" checked={etimsSend} onChange={setEtimsSend} />
               {etimsSend ? <>
-                <EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} />
+                <EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} digitaxValue={digitaxItemClassCode} onDigitaxChange={setDigitaxItemClassCode} />
                 <Field label="DigiTax item type" hint="Choose the KRA item type that matches this product.">
                   <Select value={type === 'service' && itemTyCd === '2' ? '3' : itemTyCd} onChange={(e) => setItemTyCd(e.target.value)} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
                 </Field>

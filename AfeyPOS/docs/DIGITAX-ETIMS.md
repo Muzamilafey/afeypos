@@ -21,18 +21,52 @@ The DigiTax key selects the API environment. AfeyPOS does not switch Test/LIVE b
 
 DigiTax does not use the VSCU/OSCU device initializer used by other AfeyPOS providers. Do not press device initialization for this provider.
 
+After **Test connection** succeeds, AfeyPOS saves the `business_id` returned by DigiTax's `/etims-info` endpoint. You can also find it in the DigiTax dashboard URL after `/apps/`, for example `business_01KK0ZMC0XTYBXXPBS8BN3SDTA`.
+
+For a pending sale or credit note, AfeyPOS builds the DigiTax offline URL as `https://receipt.dg.tax/r/<business_id>/<trader_invoice_number>` and puts it in the receipt QR when the business ID is known. DigiTax allows trader invoice numbers up to 50 characters and currently supports only letters, digits, hyphens, underscores, periods, and commas in this URL. AfeyPOS generates a shorter URL-safe reference using letters, digits, and hyphens. The QR can be printed before DigiTax returns the final KRA verification link; DigiTax's URL can show the current transaction status and the completed eTIMS verification when available.
+
 ## 3. Prepare and register products
 
 For every product that can appear on a taxable receipt:
 
 1. Open **Inventory > Products**, edit the product, and leave **Send this product to KRA (eTIMS)** enabled.
-2. Choose its 10-digit KRA item classification.
+2. When an enabled DigiTax integration is configured, enter an 8-digit UNSPSC-based class in **DigiTax item class code**. That field and its guide appear only while DigiTax is enabled. The separate **KRA item class (OSCU/VSCU)** field is for the active 10-digit KRA classifications used by direct OSCU/VSCU devices.
 3. Check the VAT rate and tax category. AfeyPOS infers category B for 16% and E for 8%. For 0%, choose explicitly: A (exempt), C (zero-rated), or D (non-VAT). A category/rate mismatch blocks submission.
 4. Choose the DigiTax item type (raw material, finished product, or service), package unit, quantity unit, and two-letter country-of-origin code. Check these against the business's KRA item setup; do not rely on defaults for a production catalog.
 5. Save the product. In **KRA eTIMS**, use **Register all products** for initial setup, or let checkout register an item when it is first needed.
 6. Wait for DigiTax/KRA to return a completed item and its real eTIMS item code. A queued or submitted item is not ready to invoice. AfeyPOS stores a per-integration item mapping and uses the AfeyPOS product ID as the item barcode for lookup and callbacks.
 
 A product cannot be silently omitted from a DigiTax invoice. If an invoiced product is excluded from eTIMS or lacks a valid classification, correct its mapping before retrying the transaction. Item stock quantity is sent when a stock-tracked item is first created; AfeyPOS does not claim ongoing two-way inventory synchronization with DigiTax.
+
+### Choose a DigiTax item class
+
+DigiTax requires an item class for raw materials, finished products, and services. Use the most specific available 8-digit class from its [Item Classification Table](https://ke.docs.digitax.tech/docs/items-item-classification-table). The broad values below are useful for testing or when they accurately describe an item; use a closer class for production products.
+
+1. Search the product or service in the [UNGM UNSPSC reference](https://www.ungm.org/public/unspsc) or [USA UNSPSC reference](https://usa.databasesets.com/unspsc). Try a shorter term or synonym if the full name has no match.
+2. Take the first four digits from the closest UNSPSC result, then search those digits in DigiTax's classification table.
+3. Choose the closest matching DigiTax class. For example, UNSPSC `42142903` (eyeglass frames) can use the broader DigiTax class `42140000` when no closer entry is available.
+
+Common codes from the DigiTax guide:
+
+| Code | Common class |
+| --- | --- |
+| `99000000` | VAT Act |
+| `99010000` | Goods |
+| `99011000` | Exempt goods |
+| `99020000` | Services |
+| `99022000` | Zero-rated service |
+| `99030000` | Goods or service |
+| `50000000` | Food, beverage and tobacco |
+| `53100000` | Clothing |
+| `14000000` | Paper materials and products |
+| `42120000` | Veterinary equipment and supplies |
+| `81160000` | Information technology service delivery |
+| `78000000` | Transportation, storage and mail |
+| `95000000` | Land, buildings and structures |
+| `85000000` | Healthcare services |
+| `86000000` | Education and training services |
+| `99021002` | Insurance and reinsurance services |
+| `15000000` | Fuels, additives and lubricants |
 
 ## 4. What happens at checkout
 

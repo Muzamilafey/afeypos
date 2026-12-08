@@ -15,10 +15,11 @@ interface KRAItemClass {
 interface KRAItemClassList {
   classes: KRAItemClass[];
   updatedAt?: string;
+  digitaxEnabled?: boolean;
 }
 
-/** Choose a KRA class or enter a numeric simulator/reference code. */
-export function EtimsItemClassPicker({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+/** Choose a KRA class and enter the separate DigiTax UNSPSC-based class. */
+export function EtimsItemClassPicker({ value, onChange, digitaxValue, onDigitaxChange }: { value: string; onChange: (code: string) => void; digitaxValue?: string; onDigitaxChange?: (code: string) => void }) {
   const { can } = useAuth();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -27,7 +28,6 @@ export function EtimsItemClassPicker({ value, onChange }: { value: string; onCha
   const classes = useQuery({
     queryKey: ['etims-item-classes'],
     queryFn: () => api<{ data: KRAItemClassList }>('/etims/item-classes').then((r) => r.data),
-    enabled: open || Boolean(value),
   });
   const options = classes.data?.classes ?? [];
   const known = options.find((item) => item.code === value);
@@ -51,8 +51,9 @@ export function EtimsItemClassPicker({ value, onChange }: { value: string; onCha
   }
 
   return (
-    <Field label="Item classification" hint="Choose a synced KRA code for live VSCU. Simulator/reference codes may use up to 32 digits; live KRA VSCU requires an active 10-digit code.">
-      <div className="space-y-2">
+    <div className="space-y-3">
+      <Field label="KRA item class (OSCU/VSCU)" hint="Use an active 10-digit KRA code for direct OSCU/VSCU registration. Optional for DigiTax-only setups.">
+        <div className="space-y-2">
         <div className="flex gap-2">
           <Input inputMode="numeric" maxLength={32} value={value} placeholder="Search or enter a code" onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 32))} />
           <button type="button" onClick={() => setOpen((current) => !current)}
@@ -87,7 +88,38 @@ export function EtimsItemClassPicker({ value, onChange }: { value: string; onCha
             {classes.data?.updatedAt && <div className="mt-2 text-right text-[11px] text-ink-400">Last synced {new Date(classes.data.updatedAt).toLocaleString()}</div>}
           </div>
         )}
-      </div>
-    </Field>
+        </div>
+      </Field>
+      {classes.data?.digitaxEnabled && !classes.isFetching && onDigitaxChange && <>
+      <Field label="DigiTax item class code" hint="Enter an 8-digit UNSPSC-based code from DigiTax's classification table. Required when registering through DigiTax.">
+        <Input inputMode="numeric" maxLength={8} value={digitaxValue ?? ''} placeholder="e.g. 42140000" onChange={(e) => onDigitaxChange(e.target.value.replace(/\D/g, '').slice(0, 8))} />
+      </Field>
+      <details className="rounded-md border border-ink-100 px-3 py-2 text-xs text-ink-600 dark:border-ink-800 dark:text-ink-300">
+        <summary className="cursor-pointer font-semibold text-ink-700 dark:text-ink-200">Which DigiTax item class code should I use?</summary>
+        <div className="mt-2 space-y-2">
+          <p>DigiTax requires a class code for raw materials, finished products, and services. Use an 8-digit code from its item classification table; the broad values below are for testing or convenience.</p>
+          <ol className="list-decimal space-y-1 pl-5">
+            <li>Search the item in the <a className="underline" href="https://www.ungm.org/public/unspsc" target="_blank" rel="noreferrer">UNGM UNSPSC list</a> or <a className="underline" href="https://usa.databasesets.com/unspsc" target="_blank" rel="noreferrer">USA UNSPSC list</a>. Try a shorter name or synonym if needed.</li>
+            <li>Take the first four digits of the closest UNSPSC result, then find matching entries in DigiTax's <a className="underline" href="https://ke.docs.digitax.tech/docs/items-item-classification-table" target="_blank" rel="noreferrer">Item Classification Table</a>.</li>
+            <li>Choose the closest available description. For example, UNSPSC 42142903 can map to the broader DigiTax class 42140000 when no closer class is listed.</li>
+          </ol>
+          <p>For production, select the closest specific class; use broad defaults only when appropriate for testing.</p>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left">
+              <thead><tr><th className="pr-3">Code</th><th>Common class</th></tr></thead>
+              <tbody>
+                {[
+                  ['99000000', 'VAT Act'], ['99010000', 'Goods'], ['99011000', 'Exempt goods'], ['99020000', 'Services'], ['99022000', 'Zero-rated service'], ['99030000', 'Goods or service'],
+                  ['50000000', 'Food, beverage and tobacco'], ['53100000', 'Clothing'], ['14000000', 'Paper materials and products'], ['42120000', 'Veterinary equipment and supplies'],
+                  ['81160000', 'Information technology service delivery'], ['78000000', 'Transportation, storage and mail'], ['95000000', 'Land, buildings and structures'], ['85000000', 'Healthcare services'],
+                  ['86000000', 'Education and training services'], ['99021002', 'Insurance and reinsurance services'], ['15000000', 'Fuels, additives and lubricants'],
+                ].map(([code, name]) => <tr key={code}><td className="pr-3 font-mono">{code}</td><td>{name}</td></tr>)}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      </>}
+    </div>
   );
 }

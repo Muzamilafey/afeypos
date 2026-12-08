@@ -91,6 +91,7 @@ router.get('/etims/devices', requirePermission('sales.create'), async (req, res)
 router.get('/etims/item-classes', requirePermission('products.read'), async (_req, res) => {
   const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true }).lean();
   const classes = new Map<string, any>();
+  const digitaxEnabled = configs.some((cfg) => cfg.provider === 'digitax');
   let updatedAt: string | undefined;
   for (const cfg of configs) {
     const s: any = cfg.settings ?? {};
@@ -100,7 +101,7 @@ router.get('/etims/item-classes', requirePermission('products.read'), async (_re
     }
     if (s.kraItemClassesUpdatedAt && (!updatedAt || String(s.kraItemClassesUpdatedAt) > updatedAt)) updatedAt = String(s.kraItemClassesUpdatedAt);
   }
-  res.json({ data: { classes: [...classes.values()].sort((a, b) => a.code.localeCompare(b.code)), updatedAt } });
+  res.json({ data: { classes: [...classes.values()].sort((a, b) => a.code.localeCompare(b.code)), updatedAt, digitaxEnabled } });
 });
 
 /** Manually refresh code lists from each initialized OSCU/VSCU using the VSCU spec's lastReqDt cursor. */

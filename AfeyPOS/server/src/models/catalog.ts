@@ -96,6 +96,8 @@ const productSchema = new Schema(
     etims: {
       itemCd: String,
       itemClsCd: String,
+      /** Separate 8-digit UNSPSC-based DigiTax class; itemClsCd remains the 10-digit KRA OSCU/VSCU class. */
+      digitaxItemClassCode: String,
       taxTyCd: { type: String, enum: ['A', 'B', 'C', 'D', 'E'] },
       itemTyCd: { type: String, enum: ['1', '2', '3'] },
       originNationCd: String,

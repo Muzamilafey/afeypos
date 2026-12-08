@@ -61,8 +61,11 @@ async function saveItemMapping(product: any, cfg: Cfg, item: { id: string; code?
 /** Creates/finds one DigiTax item without blind duplicate creates and waits for its real eTIMS item code. */
 export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemId: string; etimsItemCode: string }> {
   if (product.etims?.doNotSend) throw new IntegrationError('This product is excluded from eTIMS.', undefined, undefined, false);
-  const classCode = String(product.etims?.itemClsCd ?? '');
-  if (!/^\d{10}$/.test(classCode)) throw new IntegrationError('Set the product KRA/DigiTax 10-digit item classification before registration.', undefined, undefined, false);
+  const digitaxClassCode = String(product.etims?.digitaxItemClassCode ?? '').trim();
+  const kraClassCode = String(product.etims?.itemClsCd ?? '').trim();
+  const classCode = digitaxClassCode || kraClassCode;
+  const validClassCode = digitaxClassCode ? /^[1-9]\d{7}$/.test(digitaxClassCode) : /^[1-9]\d{7}$/.test(kraClassCode);
+  if (!validClassCode) throw new IntegrationError('Set an 8-digit UNSPSC-based DigiTax item class code before registration.', undefined, undefined, false);
   const rate = product.taxRateBp ?? 1600;
   const taxCode = digitaxTaxType(rate, product.etims?.taxTyCd);
   const qtyUnit = String(product.etims?.qtyUnitCd || UNIT[product.baseUnit] || '');
@@ -77,7 +80,7 @@ export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemI
   const client = digitaxClientForConfig(cfg);
   const callbackUrl = await digitaxCallbackUrl(cfg);
   const itemBody = {
-    item_class_code: classCode, item_type_code: itemType, item_name: String(product.name).slice(0, 200), origin_nation_code: originNation,
+    item_class_code: Number(classCode), item_type_code: Number(itemType), item_name: String(product.name).slice(0, 200), origin_nation_code: originNation,
     package_unit_code: packageUnit, quantity_unit_code: qtyUnit, tax_type_code: taxCode,
     default_unit_price: r2(Number(product.prices?.retail ?? 0)), item_bar_code: barcode,
     ...(product.trackStock ? { stock_quantity: await productStock(product, cfg) } : {}),
@@ -115,7 +118,7 @@ export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemI
   if (!code) throw new IntegrationError('DigiTax item is still waiting for KRA eTIMS synchronization; AfeyPOS will retry item status before submitting the sale.', undefined, remote, true);
   if (remoteStatus === 'COMPLETED' || remote.etims_item_code) {
     const values = { item_name: itemBody.item_name, item_class_code: itemBody.item_class_code, item_type_code: itemBody.item_type_code, package_unit_code: itemBody.package_unit_code, quantity_unit_code: itemBody.quantity_unit_code, tax_type_code: itemBody.tax_type_code, default_unit_price: itemBody.default_unit_price };
-    const changed = String(remote.item_name ?? '') !== values.item_name || String(remote.item_class_code ?? '') !== values.item_class_code || String(remote.item_type_code ?? '') !== values.item_type_code || String(remote.package_unit_code ?? '') !== values.package_unit_code || String(remote.quantity_unit_code ?? '') !== values.quantity_unit_code || String(remote.tax_type_code ?? '') !== values.tax_type_code || Number(remote.default_unit_price ?? -1) !== values.default_unit_price;
+    const changed = String(remote.item_name ?? '') !== values.item_name || String(remote.item_class_code ?? '') !== String(values.item_class_code) || String(remote.item_type_code ?? '') !== String(values.item_type_code) || String(remote.package_unit_code ?? '') !== values.package_unit_code || String(remote.quantity_unit_code ?? '') !== values.quantity_unit_code || String(remote.tax_type_code ?? '') !== values.tax_type_code || Number(remote.default_unit_price ?? -1) !== values.default_unit_price;
     const finalRemote = changed && mapping?.itemId ? await client.updateItem(itemId, values) : remote;
     const finalCode = String(finalRemote.etims_item_code ?? code);
     await saveItemMapping(product, cfg, { id: itemId, code: finalCode, status: 'COMPLETED', response: finalRemote });

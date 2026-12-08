@@ -275,7 +275,8 @@ export function ProductEditPage() {
                 </p>
               ) : (
                 <>
-                  <EtimsItemClassPicker value={p.etims?.itemClsCd ?? ''} onChange={(code) => set('etims', { ...p.etims, itemClsCd: code })} />
+                  <EtimsItemClassPicker value={p.etims?.itemClsCd ?? ''} onChange={(code) => set('etims', { ...p.etims, itemClsCd: code })}
+                    digitaxValue={p.etims?.digitaxItemClassCode ?? ''} onDigitaxChange={(code) => set('etims', { ...p.etims, digitaxItemClassCode: code })} />
                   <Field label="Tax type" hint="Leave as automatic to follow the VAT rate">
                     <Select value={p.etims?.taxTyCd ?? ''} onChange={(e) => set('etims', { ...p.etims, taxTyCd: e.target.value })} placeholder="Automatic (from VAT rate)"
                       options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />

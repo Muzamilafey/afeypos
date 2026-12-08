@@ -934,6 +934,7 @@ export function IntegrationsPage() {
               return <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100">
                 <p className="font-semibold">DigiTax API key selects Test or LIVE.</p>
                 <p className="mt-1">Choose the matching account label above and use a key generated for that same account. Saving the integration does not send invoices; Test connection retrieves the business and branch information.</p>
+                <p className="mt-1">After a successful test, AfeyPOS uses the business ID and a URL-safe trader reference to generate a DigiTax offline URL for the pending sale or credit-note QR. See <a className="underline" href="https://ke.docs.digitax.tech/docs/offline-urls" target="_blank" rel="noreferrer">DigiTax offline URL details</a>.</p>
                 {s.digitaxBusinessId && <p className="mt-2">Business {s.digitaxBusinessId} Â· {s.digitaxTaxPin} Â· {s.digitaxBranchName || 'branch'} (branch {s.digitaxBranchId || '?'}) Â· {s.digitaxBranchCount ?? 0} branches Â· checked {s.digitaxInfoCheckedAt ? new Date(s.digitaxInfoCheckedAt).toLocaleString() : 'not yet'}</p>}
               </div>;
             })()}
