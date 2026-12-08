@@ -80,7 +80,8 @@ export async function ensureDigitaxItem(product: any, cfg: Cfg): Promise<{ itemI
   const client = digitaxClientForConfig(cfg);
   const callbackUrl = await digitaxCallbackUrl(cfg);
   const itemBody = {
-    item_class_code: Number(classCode), item_type_code: Number(itemType), item_name: String(product.name).slice(0, 200), origin_nation_code: originNation,
+    // DigiTax's Kenya API decodes both codes as strings. Sending numbers makes item registration fail with HTTP 400.
+    item_class_code: classCode, item_type_code: itemType, item_name: String(product.name).slice(0, 200), origin_nation_code: originNation,
     package_unit_code: packageUnit, quantity_unit_code: qtyUnit, tax_type_code: taxCode,
     default_unit_price: r2(Number(product.prices?.retail ?? 0)), item_bar_code: barcode,
     ...(product.trackStock ? { stock_quantity: await productStock(product, cfg) } : {}),
