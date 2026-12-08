@@ -23,7 +23,7 @@ import { MpesaPaid, MpesaPanel, needsConfirm, type MpesaAccount } from '../compo
 import { CashVisual, MpesaMark, PaySuccess, PrintingVisual } from '../components/PayVisuals';
 import { WeighModal } from '../components/Weigh';
 
-/** Fiscal states in which the KRA stamp may still arrive. */
+/** Fiscal states that can still receive a signature in the background. */
 const FISCAL_WAITING = ['pending', 'processing', 'awaiting_confirmation', 'device_disconnected'];
 import { openCustomerDisplay, useCustomerDisplayFeed, type DisplayState } from './CustomerDisplay';
 
@@ -1319,24 +1319,12 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   const [etrId, setEtrId] = useState('');
   const etrDevices = useQuery({ ...etimsDevicesQuery(till._id), enabled: has('etims') });
   const initializedEtimsDevices = (etrDevices.data ?? []).filter((d) => d.initialised);
-  const etimsDeviceBlocked = has('etims') && (
-    etrDevices.isLoading || etrDevices.isError ||
-    Boolean(etrDevices.data?.length && initializedEtimsDevices.length === 0)
-  );
   // Resolve device selection directly; the old find callback was the source location of the POS TDZ crash.
   let selectedEtimsDevice = initializedEtimsDevices[0];
   for (const device of initializedEtimsDevices) if (device.isDefault) { selectedEtimsDevice = device; break; }
   for (const device of initializedEtimsDevices) if (device.id === etrId) { selectedEtimsDevice = device; break; }
 
   const complete = async (overrideToken?: string, cashTendered?: number) => {
-    if (etimsDeviceBlocked) {
-      setError(new ApiError(409, 'ETIMS_DEVICE_NOT_READY', etrDevices.isError
-        ? 'Cannot check the KRA signing device right now. Retry after the connection is restored.'
-        : etrDevices.data?.length
-          ? 'No KRA eTIMS signing device is initialised. Open Administration → Integrations, initialise the device, then retry this sale.'
-          : 'Checking the KRA signing device. Wait a moment, then retry this sale.'));
-      return;
-    }
     setBusy(true);
     setError(null);
     let final = payments;
@@ -1369,7 +1357,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   };
 
   const changeDue = method === 'cash' && tendered ? Math.max(0, tendered - remaining) : payments.reduce((a, p) => a + ((p.tenderedCents ?? p.amountCents) - p.amountCents), 0);
-  const canComplete = !etimsDeviceBlocked && (remaining === 0 || (method === 'cash' && (tendered ?? 0) >= remaining));
+  const canComplete = remaining === 0 || (method === 'cash' && (tendered ?? 0) >= remaining);
   /**
    * Enter in "Cash received": completes the sale (empty = the exact amount). Less than due is kept as part
    * of the payment so the rest can be paid another way.
@@ -1454,14 +1442,6 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
           )}
           {terminalDone && remaining <= 0 && <div className="mt-3"><TxnStatus txn={terminalDone} /></div>}
           {mpesaDone && remaining <= 0 && <div className="mt-3"><MpesaPaid intent={mpesaDone} /></div>}
-          {has('etims') && etimsDeviceBlocked && <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
-            <span>{etrDevices.isError
-              ? 'KRA signing status is unavailable. Retry the check.'
-              : etrDevices.data?.length
-                ? 'No KRA eTIMS signing device is initialised. Open Administration → Integrations and initialise it before completing this sale.'
-                : 'Checking KRA signing device…'}</span>
-            {etrDevices.isError && <Button size="sm" variant="secondary" loading={etrDevices.isFetching} onClick={() => void etrDevices.refetch()}>Retry</Button>}
-          </div>}
           <div className="mt-3"><ErrorBox error={error} /></div>
         </div>
         <div className="min-w-0 rounded-lg bg-ink-50 p-3 text-sm dark:bg-ink-800/50">
@@ -1769,52 +1749,43 @@ function TillLock({ name, onUnlocked }: { name: string; onUnlocked: () => void }
 
 function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: string; onClose: () => void }) {
   const toast = useToast();
-  const { has, me } = useAuth();
-  const kra = (me!.tenant.checkoutRules ?? mergeCheckoutRules(undefined, me!.tenant.settings ?? {})).kra;
+  const { has } = useAuth();
   const [to, setTo] = useState('');
   const [receiptHtml, setReceiptHtml] = useState<string | null>(null);
-  // eTIMS / the ETR signs in the background: the till waits up to the set seconds so the printed receipt carries
-  // the KRA stamp (signature and QR code), then prints. If KRA is slower, the rules say whether to print anyway.
+  // Print as soon as the sale completes; fiscal signing continues in the background.
   const [sale, setSale] = useState<any>(initial);
-  const simulated = Boolean(initial.etims?.simulated);
-  const waitLimitSeconds = simulated ? 10 : kra.waitSeconds;
-  const [waited, setWaited] = useState(!initial.etims || !FISCAL_WAITING.includes(initial.etims.status) || waitLimitSeconds === 0);
-  const [elapsed, setElapsed] = useState(0);
-  const [timedOut, setTimedOut] = useState(false);
-  const signed = sale.etims?.status === 'signed';
+  const autoPrintStarted = useRef(false);
+  const previousFiscalStatus = useRef(initial.etims?.status);
   // The way most of the sale was paid, for the success animation.
   const paidWith = [...(initial.payments ?? [])].sort((a: any, b: any) => b.amountCents - a.amountCents)[0]?.method as string | undefined;
+  // Refresh quietly so a later preview or manual reprint has DigiTax's SCU response.
   useEffect(() => {
-    if (waited) return;
-    const started = Date.now();
-    let busy = false;
-    const t = setInterval(async () => {
-      const secs = (Date.now() - started) / 1000;
-      setElapsed(secs);
-      if (busy) return;
-      busy = true;
+    if (!initial.etims || !FISCAL_WAITING.includes(initial.etims.status)) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
+    const refresh = async () => {
       const s = await api<{ data: any }>(`/sales/${initial._id}`).then((r) => r.data).catch(() => null);
-      busy = false;
+      if (!active) return;
       if (s) setSale(s);
-      if (!FISCAL_WAITING.includes(s?.etims?.status)) { clearInterval(t); setWaited(true); return; }
-      if (secs >= waitLimitSeconds) { clearInterval(t); setTimedOut(true); setWaited(true); }
-    }, 1000);
-    return () => clearInterval(t);
+      if (s && !FISCAL_WAITING.includes(s.etims?.status)) return;
+      const delay = Date.now() - startedAt < 30_000 ? 1000 : 5000;
+      timer = setTimeout(() => { void refresh(); }, delay);
+    };
+    void refresh();
+    return () => { active = false; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initial._id, waited]);
-  // After the wait, keep checking quietly so a late stamp can still be printed.
+  }, [initial._id]);
   useEffect(() => {
-    if (!timedOut || signed) return;
-    const t = setInterval(async () => {
-      const s = await api<{ data: any }>(`/sales/${initial._id}`).then((r) => r.data).catch(() => null);
-      if (s) setSale(s);
-      if (s?.etims?.status === 'signed') toast.success('KRA stamp received: press Print receipt for the stamped copy');
-      if (!FISCAL_WAITING.includes(s?.etims?.status)) clearInterval(t);
-    }, 5000);
-    return () => clearInterval(t);
+    const status = sale.etims?.status;
+    const justSigned = status === 'signed' && previousFiscalStatus.current !== 'signed';
+    previousFiscalStatus.current = status;
+    if (!justSigned || receiptHtml === null) return;
+    void api<Response>(`/sales/${sale._id}/receipt?format=html`, { raw: true })
+      .then((r) => r.text()).then(setReceiptHtml).catch(toast.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timedOut, signed]);
-  // Cash sale: the drawer opens at once, not after the receipt (which may wait a few seconds for KRA).
+  }, [sale.etims?.status]);
+  // Cash sale: the drawer opens at once, independently of receipt printing.
   const cashSale = (initial.payments ?? []).some((p: any) => p.method === 'cash');
   const drawerOpened = useRef(false);
   useEffect(() => {
@@ -1862,10 +1833,12 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
     return () => clearTimeout(t);
   }, [printState]);
   useEffect(() => {
-    // Unsigned after the wait: print only when the rules allow a receipt without the KRA stamp.
-    if (waited && getWorkstation().autoPrint && (!timedOut || kra.printUnsigned)) print();
+    // Auto-print immediately; fiscal status never gates the receipt.
+    if (!getWorkstation().autoPrint || autoPrintStarted.current) return;
+    autoPrintStarted.current = true;
+    void print();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waited]);
+  }, []);
   return (
     <Modal open onClose={onClose} title={`Sale ${receiptNumber(sale.number)} complete`} size="sm" footer={<Button size="lg" className="w-full" onClick={onClose} autoFocus>New sale</Button>}>
       <div className="text-center">
@@ -1874,31 +1847,17 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
           logo={paidWith === 'mpesa' ? <MpesaMark className="h-8" /> : undefined}>
           {sale.changeCents > 0 && <div className="pay-pop mt-1 text-xl font-semibold text-emerald-700" style={{ animationDelay: '0.45s' }}>Change: {money(sale.changeCents)}</div>}
         </PaySuccess>
-        {sale.etims && (
-          <div className="mt-2 text-xs">
-            {sale.etims.status === 'signed'
-              ? sale.etims.simulated
-                ? <Badge tone="blue"> · {sale.etims.sdcId}/{sale.etims.rcptNo} · Success</Badge>
-                : (sale.etims.device === 'etr' ? <Badge tone="green">Signed by the KRA ETR · CU invoice {sale.etims.cuInvoiceNo}</Badge> : <Badge tone="green">KRA eTIMS signed · CU {sale.etims.sdcId}/{sale.etims.rcptNo}</Badge>)
-              : ['failed', 'rejected', 'requires_reconciliation'].includes(sale.etims.status) ? <Badge tone="red">{sale.etims.simulated ? 'Simulator' : sale.etims.device === 'etr' ? 'ETR' : 'eTIMS'} {sale.etims.status === 'requires_reconciliation' ? 'needs checking' : 'rejected'}: not signed yet</Badge>
-              : waited ? <Badge tone="amber">{simulated ? 'Simulator did not finish; retry the receipt after it reconnects' : kra.printUnsigned ? 'Printed without the KRA stamp: it is added when KRA / the ETR answers; reprint then' : 'Waiting for the KRA stamp: print once it arrives'}</Badge> : null}
-          </div>
-        )}
-        {!waited && (
-          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30" data-testid="kra-stamping">
-            <div className="flex items-center justify-center gap-3">
-              <span className="relative inline-flex h-12 w-12 items-center justify-center">
-                <svg viewBox="0 0 36 36" className="absolute inset-0 -rotate-90"><circle cx="18" cy="18" r="16" fill="none" strokeWidth="3" className="stroke-emerald-100 dark:stroke-emerald-900" /><circle cx="18" cy="18" r="16" fill="none" strokeWidth="3" strokeLinecap="round" className="stroke-emerald-600 transition-all" strokeDasharray={`${Math.min(100, (elapsed / Math.max(1, kra.waitSeconds)) * 100)} 100`} pathLength={100} /></svg>
-                <span className="text-[10px] font-extrabold text-emerald-700">{simulated ? 'SIM' : 'KRA'}</span>
-              </span>
-              <div className="text-left">
-                <div className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">{simulated ? 'Generating local simulator details…' : 'Adding the KRA stamp and QR code…'}</div>
-                <div className="text-xs text-emerald-700/80">{Math.max(0, Math.ceil(waitLimitSeconds - elapsed))} s left · the receipt prints as soon as it is signed</div>
-              </div>
-            </div>
-            <div className="mt-2 text-center"><button type="button" className="text-xs font-medium text-emerald-800 underline" onClick={() => { setTimedOut(true); setWaited(true); }}>Print now without the stamp</button></div>
-          </div>
-        )}
+        {sale.etims?.device === 'digitax' && sale.etims.status === 'signed' && <div className="mt-3 rounded-lg border border-ink-200 p-3 text-left text-xs dark:border-ink-700">
+          <div className="mb-2 font-semibold">SCU INFORMATION</div>
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
+            <dt className="text-ink-500">Date</dt><dd>{[sale.etims.digitaxDate, sale.etims.digitaxTime].filter(Boolean).join(' ')}</dd>
+            <dt className="text-ink-500">Control Unit Number</dt><dd className="break-all font-mono">{sale.etims.digitaxSerialNo}</dd>
+            <dt className="text-ink-500">Invoice Number</dt><dd className="break-all font-mono">{sale.etims.digitaxInvoiceNo}</dd>
+            <dt className="text-ink-500">Internal Data</dt><dd className="break-all font-mono">{sale.etims.intrlData}</dd>
+            <dt className="text-ink-500">Receipt Signature</dt><dd className="break-all font-mono">{sale.etims.rcptSign}</dd>
+            <dt className="text-ink-500">Receipt Number</dt><dd className="font-mono">{sale.etims.rcptNo}</dd>
+          </dl>
+        </div>}
       </div>
       <div className="mt-4 space-y-2">
         {printState && <PrintingVisual state={printState.state} message={printState.message} />}

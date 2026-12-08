@@ -116,8 +116,8 @@ export async function checkout(req: Request, input: CheckoutInput) {
   if (existing) return { sale: existing, replay: true };
   try {
     const sale = await withTransaction(() => checkoutTx(req, input));
-    // eTIMS reservation happens after creating the sale. Reload so the till
-    // receives its pending/simulator state and knows to wait for receipt details.
+    // eTIMS state is added after creating the sale. Reload so the till can
+    // refresh the receipt with the signed CU response when it arrives.
     const current = await Sale.findById(sale._id).lean();
     return { sale: current ?? sale, replay: false };
   } catch (err: any) {
@@ -470,7 +470,7 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     },
   ]);
 
-  await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: input.etimsConfigId as any });
+  await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: input.etimsConfigId as any, noServiceBehavior: rules.kra.noServiceBehavior });
   await audit(req, {
     action: 'sale.completed',
     entity: 'Sale',

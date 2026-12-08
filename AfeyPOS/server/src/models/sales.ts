@@ -30,6 +30,8 @@ const etimsSubmissionSchema = new Schema(
     cuInvoiceNo: String,
     cuSerial: String,
     /** DigiTax asynchronous OSCU identifiers and the exact KRA response metadata. */
+    /** True when this sale is waiting unassigned for an eTIMS service to be enabled and ready. */
+    queuedWithoutService: { type: Boolean, default: false },
     traderInvoiceNumber: String,
     digitaxId: String,
     digitaxStatus: String,

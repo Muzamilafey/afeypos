@@ -8,7 +8,7 @@ import { env } from '../../config/env.js';
 import { detectEtr } from './detect.js';
 import { audit } from '../../lib/audit.js';
 import { enqueue } from '../../jobs/queue.js';
-import { etimsDevicesForTill, seedEtimsCounters } from './service.js';
+import { etimsDevicesForTill, seedEtimsCounters, sweepFiscalQueue } from './service.js';
 import { openSecrets, sealSecrets } from '../integrations/configs.js';
 import type { EtimsGateway } from '../../integrations/etims/client.js';
 import { etimsGateway, queueItemRegistration } from './service.js';
@@ -52,6 +52,7 @@ router.post('/settings/integrations/:id/etims/initialize', requirePermission('in
   if (info.cmcKey) cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), cmcKey: info.cmcKey });
   cfg.lastTest = { at: new Date(), ok: true, message: info.cuSerial ? `Connected Tremol CU ${info.cuSerial}` : cfg.provider === 'vscu' ? `VSCU initialised${info.sdcId ? `: SCU ${info.sdcId}` : ''}` : `Initialised: SCU ${info.sdcId ?? '?'}` } as any;
   await cfg.save();
+  await sweepFiscalQueue();
   await audit(req, { action: 'etims.initialized', entity: 'IntegrationConfig', entityId: cfg._id, details: { sdcId: info.sdcId, cuSerial: info.cuSerial, mrcNo: info.mrcNo } });
   res.json({ data: { sdcId: info.sdcId, cuSerial: info.cuSerial, mrcNo: info.mrcNo, taxpayer: info.taxprNm, branch: info.bhfNm } });
 });

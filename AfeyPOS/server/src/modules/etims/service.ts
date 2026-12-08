@@ -68,11 +68,16 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
 }
 
 function canReserveFiscalNumbers(cfg: Cfg) {
-  if (cfg.provider === 'digitax') return Boolean(openSecrets(cfg).apiKey && cfg.settings?.digitaxBusinessId);
-  if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
-  if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
-  if (cfg.provider === 'mock') return Boolean(cfg.settings?.initializedAt);
-  return true;
+  try {
+    if (cfg.provider === 'digitax') return Boolean(openSecrets(cfg).apiKey && cfg.settings?.digitaxBusinessId);
+    if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
+    if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
+    if (cfg.provider === 'mock') return Boolean(cfg.settings?.initializedAt);
+    if (cfg.provider === 'etr') return Boolean(cfg.settings?.initializedAt || cfg.settings?.sdcId || cfg.settings?.cuSerial);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** True if the sale has at least one line whose product is not excluded from eTIMS. */
@@ -105,13 +110,17 @@ export async function seedEtimsCounters(configId: Types.ObjectId, info: { lastIn
 }
 
 /** Called inside the checkout transaction: reserve the eTIMS invoice number and queue the submission. */
-export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null } = {}) {
-  if (!caps.modules.includes('etims')) return;
+export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null; noServiceBehavior?: 'queue' | 'skip' } = {}) {
   // The device the till chose, if it may use it; otherwise the till's own, its branch's, or the business's.
-  const allowed = await etimsDevicesForTill(branchId, opts.tillId);
-  const selected = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find(canReserveFiscalNumbers);
-  const cfg = selected && canReserveFiscalNumbers(selected) ? selected : null;
-  if (!cfg) return;
+  const allowed = caps.modules.includes('etims') ? await etimsDevicesForTill(branchId, opts.tillId) : [];
+  const requested = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : undefined;
+  const cfg = requested && canReserveFiscalNumbers(requested) ? requested : allowed.find(canReserveFiscalNumbers) ?? null;
+  if (!cfg) {
+    if (opts.noServiceBehavior !== 'skip') {
+      await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } } });
+    }
+    return;
+  }
   // DigiTax invoices cannot omit a sale line. Reject checkout before committing a sale with excluded items.
   if (cfg.provider === 'digitax') {
     const sale: any = await Sale.findById(saleId, { lines: 1 }).lean();
@@ -303,9 +312,32 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
   const model = fiscalModel(kind);
   const doc: any = await model.findById(id).lean();
   if (!doc?.etims || !FISCAL_OPEN.includes(doc.etims.status)) return;
-  const cfg = await IntegrationConfig.findById(doc.etims.configId);
+  let cfg = doc.etims.configId ? await IntegrationConfig.findById(doc.etims.configId) : null;
+  if (!cfg && doc.etims.queuedWithoutService) {
+    const ready = (await etimsDevicesForTill(doc.branchId, doc.tillId)).find(canReserveFiscalNumbers);
+    if (!ready) return;
+    const invcNo = await nextInvoiceNo(ready._id);
+    const rptNo = await nextReceiptNo(ready._id);
+    const traderInvoiceNumber = ready.provider === 'digitax' ? digitaxTraderReference(kind, doc._id) : undefined;
+    const offlineUrl = ready.provider === 'digitax' ? digitaxOfflineUrl(String(ready.settings?.digitaxBusinessId ?? ''), String(traderInvoiceNumber ?? '')) : undefined;
+    const assigned = {
+      configId: ready._id, invcNo, rptNo, orgInvcNo: 0,
+      simulated: isEtimsSimulator(ready),
+      ...(ready.provider === 'digitax' ? { device: 'digitax', traderInvoiceNumber, digitaxStatus: 'PENDING', digitaxOfflineUrl: offlineUrl, qrUrl: offlineUrl } : {}),
+      ...(ready.provider === 'etr' ? { device: 'etr' } : {}),
+      statusChangedAt: new Date(),
+    };
+    const result = await model.updateOne(
+      { _id: id, 'etims.status': { $in: FISCAL_OPEN }, 'etims.queuedWithoutService': true, 'etims.configId': { $exists: false } },
+      { $set: Object.fromEntries(Object.entries(assigned).map(([key, value]) => [`etims.${key}`, value])), $unset: { 'etims.queuedWithoutService': 1 } },
+    );
+    if (!result.modifiedCount) return;
+    doc.etims = { ...doc.etims, ...assigned, queuedWithoutService: false };
+    cfg = ready;
+  }
   const ref = { kind, id: doc._id, number: doc.number, invcNo: doc.etims.invcNo, branchId: doc.branchId, attempt: (doc.etims.attempts ?? 0) + 1 };
   if (!cfg) {
+    if (doc.etims.queuedWithoutService) return;
     await model.updateOne({ _id: id }, { $set: { 'etims.status': 'failed', 'etims.error': 'eTIMS configuration removed', 'etims.statusChangedAt': new Date() } });
     return;
   }

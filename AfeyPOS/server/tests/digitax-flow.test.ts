@@ -98,8 +98,8 @@ describe('DigiTax AfeyPOS flow (mocked API)', () => {
       await runJobs();
       expect((await pos.get(`/sales/${saleId}`)).body.data.etims).toMatchObject({ status: 'awaiting_confirmation', digitaxStatus: 'UNKNOWN', traderInvoiceNumber: expect.stringMatching(/^AF-S-/) });
       const pendingReceipt = await pos.get(`/sales/${saleId}/receipt?format=text`);
-      expect(pendingReceipt.text).toContain('DIGITAX eTIMS PENDING');
-      expect(pendingReceipt.text).toContain('NOT A KRA CONFIRMED TAX INVOICE');
+      expect(pendingReceipt.text).not.toContain('DIGITAX eTIMS PENDING');
+      expect(pendingReceipt.text).not.toContain('NOT A KRA CONFIRMED TAX INVOICE');
       const tenantDoc = await runAsPlatform(() => Tenant.findById(tenantId).lean());
       const callback = await ctx.api.post(`/api/v1/hooks/etims/digitax/${tenantId}/${tenantDoc!.callbackToken}/${configId}`).set('Host', 'afeypos.test').send({ event: 'sale.sync', data: { trader_invoice_number: saleResponse.body.data.etims?.traderInvoiceNumber ?? `AF-S-${saleId}`, status: 'COMPLETED', invoice_number: 'CALLBACK-MUST-NOT-BE-TRUSTED' } });
       expect(callback.status).toBe(202);

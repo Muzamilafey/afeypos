@@ -127,13 +127,19 @@ export function CheckoutRulesPage() {
           </div>
         </Card>
 
-        <Card title={<span className="flex items-center gap-2"><Icon name="receipt" className="h-4 w-4 text-emerald-600" />KRA stamp on receipts</span>}>
-          <div className="space-y-2">
-            <Field label="Seconds to wait for the KRA stamp before printing" hint="The till shows a countdown and prints as soon as eTIMS / the ETR signs, with the KRA QR code. 0 = print at once.">
-              <Input type="number" min={0} max={120} value={rules.kra.waitSeconds} onChange={(e) => set('kra', { waitSeconds: Math.max(0, Math.min(120, Number(e.target.value) || 0)) })} />
-            </Field>
-            <Checkbox label="If KRA has not answered in time, print without the stamp" checked={rules.kra.printUnsigned} onChange={(v) => set('kra', { printUnsigned: v })} />
-            <p className="pl-6 text-xs text-ink-500">Off: the till waits for the stamp and you print once it arrives. Either way the sale is signed as soon as KRA answers, and a reprint carries the stamp.</p>
+        <Card title={<span className="flex items-center gap-2"><Icon name="receipt" className="h-4 w-4 text-emerald-600" />KRA eTIMS when no service is ready</span>}>
+          <p className="mb-3 text-sm text-ink-600 dark:text-ink-300">Sales can still complete when every eTIMS connector (ETR, VSCU, OSCU or DigiTax) is disabled or not ready. Choose what happens to KRA submission.</p>
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="When no KRA eTIMS service is ready">
+            {([
+              ['queue', 'Queue for later', 'Keep the sale in the fiscal queue. AfeyPOS sends it when an eTIMS service is enabled and ready.'],
+              ['skip', 'Skip KRA submission', 'Complete the sale without adding it to the fiscal queue.'],
+            ] as const).map(([value, title, detail]) => (
+              <button key={value} type="button" role="radio" aria-checked={rules.kra.noServiceBehavior === value}
+                onClick={() => set('kra', { noServiceBehavior: value })}
+                className={cx('rounded-lg border p-3 text-left transition', rules.kra.noServiceBehavior === value ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500 dark:bg-brand-500/10' : 'border-ink-200 hover:border-ink-300 dark:border-ink-700')}>
+                <span className="block text-sm font-semibold">{title}</span><span className="block text-xs text-ink-500">{detail}</span>
+              </button>
+            ))}
           </div>
         </Card>
 

@@ -98,14 +98,13 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
   }
   if (e.device === 'digitax') {
     return [
-      'KRA eTIMS - DIGITAX',
-      ...wrap('KRA invoice no.: ', e.digitaxInvoiceNo ?? ''),
-      ...wrap('DigiTax transaction: ', e.digitaxId ?? ''),
-      ...wrap('CU serial no.: ', e.digitaxSerialNo ?? ''),
-      ...wrap('Date: ', e.digitaxDate ?? ''),
-      ...wrap('Time: ', e.digitaxTime ?? ''),
-      ...wrap('Internal data: ', e.intrlData ?? ''),
-      ...wrap('Receipt signature: ', e.rcptSign ?? ''),
+      'SCU INFORMATION',
+      ...wrap('Date: ', [e.digitaxDate, e.digitaxTime].filter(Boolean).join(' ')),
+      ...wrap('Control Unit Number: ', e.digitaxSerialNo ?? ''),
+      ...wrap('INVOICE NUMBER: ', e.digitaxInvoiceNo ?? ''),
+      ...wrap('Internal Data: ', e.intrlData ?? ''),
+      ...wrap('Receipt Signature: ', e.rcptSign ?? ''),
+      ...(e.rcptNo != null ? wrap('Receipt Number: ', String(e.rcptNo)) : []),
     ];
   }
   if (e.status !== 'signed') return [];

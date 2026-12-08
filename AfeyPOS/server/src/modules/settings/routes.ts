@@ -13,7 +13,7 @@ import { hashPassword, pinLookupHash } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { nextNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
-import { etimsGateway } from '../etims/service.js';
+import { etimsGateway, sweepFiscalQueue } from '../etims/service.js';
 import { DigitaxClient } from '../../integrations/digitax/client.js';
 import { assertVscuAddress } from '../../integrations/etims/client.js';
 import { revokeAllSessions } from '../auth/service.js';
@@ -143,7 +143,7 @@ const rulesSchema = z.object({
   shifts: z.object({ required: z.boolean(), minOpeningFloatCents: positiveCents, blindClose: z.boolean(), closeNeedsApproval: z.boolean(), maxCashInDrawerCents: positiveCents, oneOpenShiftPerCashier: z.boolean() }).partial(),
   mpesa: z.object({ watchTillPayments: z.boolean(), autoComplete: z.boolean() }).partial(),
   pricing: z.object({ wholesaleAtTill: z.boolean(), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
-  kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean() }).partial(),
+  kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean(), noServiceBehavior: z.enum(['queue', 'skip']) }).partial(),
   security: z.object({ lockAfterMinutes: z.number().int().min(0).max(240) }).partial(),
   display: z.object({ productGrid: z.boolean() }).partial(),
   transfers: z.object({ approvalRequired: z.boolean() }).partial(),
@@ -483,6 +483,7 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
   const cfg = new IntegrationConfig(rest);
   if (secrets) cfg.secretsEnc = sealSecrets(cfg._id, secrets);
   await cfg.save();
+  if (cfg.kind === 'etims' && cfg.enabled) await sweepFiscalQueue();
   await audit(req, { action: 'integration.created', entity: 'IntegrationConfig', entityId: cfg._id, details: { kind: body.kind, provider: body.provider, secretKeys: Object.keys(secrets ?? {}) } });
   res.status(201).json({ data: presentConfig(cfg) });
 });
@@ -527,6 +528,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {}, openSecrets(cfg));
   cfg.markModified('settings');
   await cfg.save();
+  if (cfg.kind === 'etims' && cfg.enabled) await sweepFiscalQueue();
   await audit(req, { action: 'integration.updated', entity: 'IntegrationConfig', entityId: cfg._id, details: { fields: Object.keys(rest), secretKeys: Object.keys(secrets ?? {}) } });
   res.json({ data: presentConfig(cfg) });
 });
