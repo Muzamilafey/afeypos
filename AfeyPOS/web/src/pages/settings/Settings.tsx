@@ -465,14 +465,15 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
   oscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)']], secrets: [] },
   vscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)'], ['baseUrl', 'VSCU address on your network, e.g. http://192.168.1.5:8088']], secrets: [] },
   etr: {
-    settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['cuSerial', 'CU serial number (on the ETR device)'], ['connection', 'How Afey POS reaches the ETR program'],
-      ['url', 'Program address on this computer, e.g. http://127.0.0.1:4444'], ['invoicePath', 'Path invoices are sent to (default /invoice)'], ['statusPath', 'Status address from the maker\'s documentation, e.g. /invoice/{invoiceNumber} (optional; without it a lost answer goes to reconciliation)'],
+    settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['cuSerial', 'CU serial number (on the ETR device)'], ['connection', 'How Afey POS reaches the ETR program'], ['protocol', 'HTTP protocol profile'],
+      ['deviceLink', 'G03 device connection (ETR Connect)'], ['deviceIp', 'G03 device IP address'], ['devicePort', 'G03 TCP port'], ['comPort', 'G03 serial COM port'], ['baudRate', 'G03 serial baud rate'],
+      ['url', 'Program address on this computer, e.g. http://127.0.0.1:4444'], ['invoicePath', 'Invoice endpoint path (required for iMaster V2; generic default /invoice)'], ['statusPath', 'Status address from the maker\'s documentation, e.g. /invoice/{invoiceNumber} (optional; without it a lost answer goes to reconciliation)'],
       ['inbox', 'Inbox folder the program reads, e.g. C:\\ETR\\in'], ['outbox', 'Outbox folder it answers in, e.g. C:\\ETR\\out'],
       ['operatorNum', 'Tremol operator / cashier number (default 1)'],
       ['vatClassA', 'Tremol VAT class for KRA exempt tax A (1 to 5)'], ['vatClassB', 'Tremol VAT class for KRA 16% tax B (1 to 5)'], ['vatClassC', 'Tremol VAT class for KRA zero rate C (1 to 5)'], ['vatClassD', 'Tremol VAT class for KRA non-VAT D (1 to 5)'], ['vatClassE', 'Tremol VAT class for KRA 8% tax E (1 to 5)'],
       ['timeoutSeconds', 'Seconds to wait for the device (default 30)'],
       ['fieldInvoice', 'Answer field with the CU invoice number (only if not found)'], ['fieldSerial', 'Answer field with the CU serial (optional)'], ['fieldQr', 'Answer field with the QR link (optional)']],
-    secrets: [['authHeader', 'Key header, if the program asks for one (e.g. X-Api-Key: abc)'], ['operatorPass', 'Tremol operator password (default 0000)']],
+    secrets: [['authHeader', 'Key header, if the program asks for one (e.g. X-Api-Key: abc)'], ['operatorPass', 'Tremol operator password from device setup'], ['devicePassword', 'G03 TCP device password (LAN only)']],
   },
 };
 
@@ -615,6 +616,8 @@ export function IntegrationsPage() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [discoveringEtr, setDiscoveringEtr] = useState(false);
+  const [findingTremol, setFindingTremol] = useState(false);
+  const [tremolDiscovery, setTremolDiscovery] = useState<Record<string, string> | null>(null);
   const [etrDiscovery, setEtrDiscovery] = useState<{ programs: { pid: number; name: string; path?: string; driver: 'kra-vscu' | 'tremol-zfplab' | 'tremol-fpcmd' | 'datecs' | 'unknown-fiscal'; listeners: { address: string; port: number }[] }[]; serialPorts: { deviceId: string; name: string; pnpId?: string; family: 'tremol' | 'datecs' | 'unknown' }[]; tremolServers?: { address: string; online: boolean; response?: string; error?: string }[] } | null>(null);
   if (!q.data) return <Loading />;
   const rows = q.data.data;
@@ -623,6 +626,7 @@ export function IntegrationsPage() {
   const startNew = (kind: IntegrationKind, provider: string) => {
     setError(null);
     setEtrDiscovery(null);
+    setTremolDiscovery(null);
     setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
@@ -638,6 +642,24 @@ export function IntegrationsPage() {
       }
     } catch (e) { setError(e); }
     finally { setDiscoveringEtr(false); }
+  };
+  const discoverTremol = async () => {
+    setFindingTremol(true); setTremolDiscovery(null);
+    try {
+      const result = await api<{ data: { attrs: Record<string, string> } }>('/settings/etims/tremol/finddevice', { body: { url: edit.settings?.url || 'http://127.0.0.1:4444' } });
+      const attrs = result.data.attrs ?? {};
+      const pick = (...names: string[]) => { const wanted = new Set(names.map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))); const hit = Object.entries(attrs).find(([key]) => wanted.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''))); return hit?.[1] ?? ''; };
+      const comPort = pick('COM', 'SerialPort', 'ComPort', 'CurrentComPort');
+      const baudRate = pick('BaudRate', 'Baud', 'CurrentBaudRate');
+      const deviceIp = pick('IP', 'IPAddr', 'IPAddress', 'CurrentIP');
+      const devicePort = pick('Port', 'TCPPort', 'TcpPort', 'CurrentPort');
+      const tcpFlag = pick('IsWorkingOnTcp', 'TCP', 'IsTcp');
+      const link = /^(1|true|tcp)$/i.test(tcpFlag) || deviceIp && devicePort ? 'tcp' : comPort ? 'serial' : '';
+      setEdit((current: any) => ({ ...current, settings: { ...current.settings, ...(link ? { deviceLink: link } : {}), ...(comPort ? { comPort } : {}), ...(baudRate ? { baudRate: Number(baudRate) } : {}), ...(deviceIp ? { deviceIp } : {}), ...(devicePort ? { devicePort: Number(devicePort) } : {}) } }));
+      setTremolDiscovery(attrs);
+      toast.success(link ? `Tremol device found; ${link === 'tcp' ? 'review the detected IP/port and enter the device password' : 'review the detected COM port'}.` : 'ZFPLabServer answered; review the returned discovery fields.');
+    } catch (e) { setError(e); }
+    finally { setFindingTremol(false); }
   };
   const save = async () => {
     setError(null);
@@ -730,7 +752,7 @@ export function IntegrationsPage() {
                 {r.lastTest?.at && !r.lastTest.ok && r.lastTest.message && <p className="mt-2 rounded-md bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-200">{r.lastTest.message}</p>}
                 <div className="mt-4 flex flex-wrap gap-1.5 border-t border-ink-100 pt-3 dark:border-ink-800">
                   <Button size="sm" onClick={() => { setTestTo(''); setTesting(r); }}><Icon name="check" className="h-3.5 w-3.5" />Test</Button>
-                  <Button size="sm" variant="secondary" onClick={() => { setError(null); setEdit({ ...r, settings: r.kind === 'etims' && r.provider !== 'mock' ? { ...r.settings, tin: r.settings?.tin || me?.tenant.settings?.taxPin || '', bhfId: r.settings?.bhfId || '00' } : r.settings, secrets: {} }); }}>Configure</Button>
+                  <Button size="sm" variant="secondary" onClick={() => { setError(null); setTremolDiscovery(null); setFindingTremol(false); setEdit({ ...r, settings: r.kind === 'etims' && r.provider !== 'mock' ? { ...r.settings, tin: r.settings?.tin || me?.tenant.settings?.taxPin || '', bhfId: r.settings?.bhfId || '00' } : r.settings, secrets: {} }); }}>Configure</Button>
                   {r.kind === 'mpesa' && <Button size="sm" variant="secondary" onClick={() => setC2b(r)}>Register C2B URLs</Button>}
                   {r.kind === 'etims' && <Button size="sm" variant="secondary" onClick={() => api<{ data: any }>(`/settings/integrations/${r.id}/etims/initialize`, { body: {} }).then((x) => { toast.success(x.data.cuSerial ? `Tremol connected: CU ${x.data.cuSerial}` : `eTIMS device initialised: SCU ${x.data.sdcId ?? 'ready'}`); q.refetch(); }).catch((err) => { q.refetch(); toast.error(err); })}>Initialise device</Button>}
                   {r.enabled
@@ -860,6 +882,7 @@ export function IntegrationsPage() {
                 : <p className="rounded-lg border border-dashed border-ink-200 p-3 text-xs text-ink-500 dark:border-ink-700">Save first, then register the C2B URLs here so payments made straight to your Paybill/Till reach Afey POS.</p>} />
             ) : (<>
             {edit.provider === 'etr' && <EtrFinder edit={edit} setEdit={setEdit} />}
+                {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <section className="space-y-2 rounded-lg border border-brand-200 bg-brand-50/40 p-4 dark:border-brand-900 dark:bg-brand-950/20" aria-label="Find Tremol G03"><div><h3 className="text-sm font-bold">Find Tremol G03</h3><p className="mt-1 text-xs text-ink-600 dark:text-ink-300">Calls the read-only ZFPLabServer finddevice() command. It does not fiscalize a sale. Detected TCP passwords are never returned; enter yours separately.</p></div><Button size="sm" variant="secondary" loading={findingTremol} disabled={findingTremol} onClick={discoverTremol}><Icon name="search" className="h-3.5 w-3.5" />Find device</Button>{tremolDiscovery && <pre className="max-h-28 overflow-auto rounded bg-white/70 p-2 text-xs dark:bg-ink-900/50">{JSON.stringify(tremolDiscovery, null, 2)}</pre>}</section>}
             <fieldset className="space-y-3">
               <legend className="mb-1 text-xs font-bold uppercase tracking-wide text-ink-500">{edit.kind === 'etims' && edit.provider === 'mock' ? 'Simulator' : 'Account details'}</legend>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -869,22 +892,34 @@ export function IntegrationsPage() {
                   <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`} hint={f.help}><Input value={edit.settings?.[f.key] ?? ''} placeholder={f.placeholder} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [f.key]: e.target.value } })} /></Field>
                 ))}
                 {(edit.kind === 'etims' && edit.provider === 'mock' ? [] : PROVIDER_FIELDS[edit.provider]?.settings ?? []).map(([k, l]) => edit.provider === 'etr' && (
-                  (k === 'url' && !['http', 'tremol'].includes(edit.settings?.connection ?? 'http'))
+                  (k === 'url' && !['http', 'tremol', 'tremol_g03'].includes(edit.settings?.connection ?? 'http'))
+                  || (k === 'protocol' && (edit.settings?.connection ?? 'http') !== 'http')
+                  || (['deviceLink', 'deviceIp', 'devicePort', 'comPort', 'baudRate'].includes(k) && edit.settings?.connection !== 'tremol_g03')
+                  || (['deviceIp', 'devicePort'].includes(k) && edit.settings?.deviceLink !== 'tcp')
+                  || (['comPort', 'baudRate'].includes(k) && edit.settings?.deviceLink !== 'serial')
                   || (['invoicePath', 'statusPath'].includes(k) && (edit.settings?.connection ?? 'http') !== 'http')
                   || (['inbox', 'outbox'].includes(k) && edit.settings?.connection !== 'folder')
-                  || (k === 'operatorNum' && edit.settings?.connection !== 'tremol')
-                  || (k.startsWith('vatClass') && edit.settings?.connection !== 'tremol')
+                  || (k === 'operatorNum' && !['tremol', 'tremol_g03'].includes(edit.settings?.connection))
+                  || (k.startsWith('vatClass') && !['tremol', 'tremol_g03'].includes(edit.settings?.connection))
                   || (['url', 'invoicePath', 'statusPath', 'inbox', 'outbox', 'operatorNum', 'timeoutSeconds', 'fieldInvoice', 'fieldSerial', 'fieldQr'].includes(k) && edit.settings?.connection === 'simulator')
                 ) ? null : k === 'connection' && edit.provider === 'etr' ? (
-                  <Field key={k} label={l}><Select value={edit.settings?.connection ?? 'http'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, connection: e.target.value } })} options={[
-                    { value: 'http', label: 'Its program listens on this computer (web address)' }, { value: 'folder', label: 'Folder exchange (inbox / outbox)' }, { value: 'tremol', label: 'Tremol control unit (ZFP Lab Server)' }, { value: 'simulator', label: 'Simulator (training, nothing sent to KRA)' },
+                  <Field key={k} label={l}><Select value={edit.settings?.connection ?? 'http'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, connection: e.target.value, ...(e.target.value !== 'http' ? { protocol: 'generic' } : {}), ...(e.target.value === 'tremol_g03' && !edit.settings?.url ? { url: 'http://127.0.0.1:4444' } : {}) } })} options={[
+                    { value: 'http', label: 'Its program listens on this computer (web address)' }, { value: 'folder', label: 'Folder exchange (inbox / outbox)' }, { value: 'tremol', label: 'Tremol ZFP Lab Server (preconfigured connection)' }, { value: 'tremol_g03', label: 'Tremol G03 (ETR Connect: configure USB or LAN)' }, { value: 'simulator', label: 'Simulator (training, nothing sent to KRA)' },
                   ]} /></Field>
+                ) : k === 'deviceLink' && edit.provider === 'etr' ? (
+                  <Field key={k} label={l}><Select value={edit.settings?.deviceLink ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, deviceLink: e.target.value } })} options={[{ value: '', label: 'Select G03 connection' }, { value: 'serial', label: 'USB / serial (COM port)' }, { value: 'tcp', label: 'TCP/IP (LAN or Wi-Fi)' }]} /></Field>
+                ) : k === 'protocol' && edit.provider === 'etr' ? (
+                  <Field key={k} label={l} hint="Select the response format Afey POS should use for this HTTP ETR program."><Select value={edit.settings?.protocol ?? 'generic'} onChange={(e) => setEdit((current: any) => { const settings = { ...current.settings, protocol: e.target.value }; if (e.target.value === 'imaster_v2' && !settings.url) settings.url = 'http://127.0.0.1:8080'; return { ...current, settings }; })} options={[{ value: 'generic', label: 'Generic ETR JSON' }, { value: 'imaster_v2', label: 'Maulex iMaster ETR Print Server (V2)' }]} /></Field>
+                ) : (k === 'devicePort' || k === 'baudRate') && edit.provider === 'etr' ? (
+                  <Field key={k} label={l}><Input type="number" value={edit.settings?.[k] ?? (k === 'devicePort' ? 34952 : 115200)} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: Number(e.target.value) } })} /></Field>
                 ) : k === 'type' && edit.kind === 'mpesa' ? (
                   <Field key={k} label={l}><Select value={edit.settings?.type ?? 'paybill'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, type: e.target.value } })} options={[{ value: 'paybill', label: 'Paybill (customers enter an account number)' }, { value: 'till', label: 'Buy Goods / Till number' }]} /></Field>
                 ) : (k === 'tillNumber' && edit.kind === 'mpesa' && (edit.settings?.type ?? 'paybill') !== 'till') ? null : (
                   <Field key={k} label={l}><Input value={edit.settings?.[k] ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: k === 'port' ? Number(e.target.value) : e.target.value } })} /></Field>
                 ))}
               </div>
+              {edit.provider === 'etr' && edit.settings?.connection === 'http' && edit.settings?.protocol === 'imaster_v2' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Maulex configuration confirms the local print server port 8080 and response markers res=OK, DeviceInvoiceNo, and qrcode. Afey sends its standard ETR JSON by HTTP POST and requires res=OK plus a device invoice number. The Maulex folder does not document the endpoint path or request schema: get those from the iMaster vendor before production and enter the confirmed invoice path above. Without a documented status endpoint, an unanswered sale stays in reconciliation and is never blindly resent.</p>}
+              {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">ETR Connect applies the G03 USB/TCP settings through ZFPLabServer and reads the CU serial and status before signing. Map Afey tax codes to the actual PLU VAT classes on this device. This connector supports fiscal sales only; Afey marks a sale signed only when the Kenya G03 stack returns a KRA CU invoice number. Confirm the Kenya firmware's buyer PIN, trader invoice number, QR, KRA signature, credit-note, and status-query behavior with your Tremol dealer before production.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Products need a matching 1–5 digit PLU programmed on the fiscal unit. Map each used KRA tax code to the unit’s VAT class. For non-cash tenders, its payment slot label must include the matching method (card, bank, mobile/M-Pesa, credit/account, or other). Afey checks the device status, PLUs, VAT rates, and receipt total before closing. The bundled ZFP SDK does not define KRA signatures; use a Kenya KRA-enabled program that returns the CU invoice number and QR fields.</p>}
               {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test item setup, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, serial number, VSCU address, or keys. Simulated receipts show a scannable local Afey POS QR and are marked as simulations; the QR is not a KRA verification link.</p>}
               {edit.kind === 'mpesa' && edit.provider === 'daraja' && <Checkbox label="Double-check every callback with an STK status query" checked={Boolean(edit.settings?.verifyCallbacksWithQuery)} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, verifyCallbacksWithQuery: v } })} />}
@@ -897,7 +932,7 @@ export function IntegrationsPage() {
                   {edit.kind === 'payment' && info?.fields.filter((f) => f.secret).map((f) => (
                     <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`} hint={edit.secretsSet?.includes(f.key) ? 'Saved. Leave blank to keep.' : f.help}><Input type="password" autoComplete="new-password" value={edit.secrets?.[f.key] ?? ''} onChange={(e) => setEdit({ ...edit, secrets: { ...edit.secrets, [f.key]: e.target.value } })} /></Field>
                   ))}
-                  {(PROVIDER_FIELDS[edit.provider]?.secrets ?? []).map(([k, l]) => <Field key={k} label={l} hint={edit.secretsSet?.includes(k) ? 'Saved. Leave blank to keep.' : undefined}><Input type="password" autoComplete="new-password" value={edit.secrets?.[k] ?? ''} onChange={(e) => setEdit({ ...edit, secrets: { ...edit.secrets, [k]: e.target.value } })} /></Field>)}
+                  {(PROVIDER_FIELDS[edit.provider]?.secrets ?? []).filter(([k]) => edit.provider !== 'etr' || (k === 'authHeader' && edit.settings?.connection === 'http') || (k === 'operatorPass' && ['tremol', 'tremol_g03'].includes(edit.settings?.connection)) || (k === 'devicePassword' && edit.settings?.connection === 'tremol_g03' && edit.settings?.deviceLink === 'tcp')).map(([k, l]) => <Field key={k} label={l} hint={edit.secretsSet?.includes(k) ? 'Saved. Leave blank to keep.' : undefined}><Input type="password" autoComplete="new-password" value={edit.secrets?.[k] ?? ''} onChange={(e) => setEdit({ ...edit, secrets: { ...edit.secrets, [k]: e.target.value } })} /></Field>)}
                 </div>
               </fieldset>
             )}

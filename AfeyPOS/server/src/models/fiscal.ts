@@ -9,7 +9,7 @@ const fiscalTransactionSchema = new Schema(
   {
     configId: { type: ObjectId, required: true },
     deviceName: String,
-    /** oscu, vscu, etr_http, etr_folder, etr_simulator, mock */
+    /** oscu, vscu, etr_http, etr_imaster_v2, etr_folder, etr_simulator, mock */
     deviceKind: String,
     branchId: ObjectId,
     /** Which server did it: "main" or the branch server's code. */

@@ -19,6 +19,8 @@ import type { EtimsGateway, EtimsItem, EtimsSale, EtimsSignature } from './clien
 
 export interface EtrConfig {
   connection: 'http' | 'folder' | 'simulator';
+  /** Response profile for a known ETR HTTP server. */
+  profile?: 'generic' | 'imaster_v2';
   /** http: the program's address on this computer, and the path invoices are sent to. */
   url?: string;
   invoicePath?: string;
@@ -115,7 +117,7 @@ function first(obj: any, own: string | undefined, names: string[]) {
 }
 
 const DEEP_INVOICE_FIELDS = [
-  'cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'controlUnitInvoiceNo', 'CUIN',
+  'cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'controlUnitInvoiceNo', 'deviceInvoiceNo', 'deviceInvoiceNumber', 'CUIN',
   'invoiceNumberCU', 'cu_invoice_number', 'cu_invoice_no', 'cuInvcNo', 'cuInvNo', 'controlUnitInvcNo', 'controlUnitInvNo',
   'middlewareInvoiceNumber', 'fiscalInvoiceNumber', 'fiscalInvoiceNo',
 ];
@@ -133,7 +135,7 @@ function deepInvoiceField(answer: any) {
     for (const [key, value] of Object.entries(node)) {
       if (names.has(normalizedKey(key)) && value != null && value !== '' && typeof value !== 'object') return String(value);
       const k = normalizedKey(key);
-      if (/(?:cu|controlunit|fiscal).*(?:invoice|invc|invno)/.test(k) && value != null && value !== '' && typeof value !== 'object') candidates.push(String(value));
+      if (/(?:cu|controlunit|device|fiscal).*(?:invoice|invc|invno)/.test(k) && value != null && value !== '' && typeof value !== 'object') candidates.push(String(value));
     }
     for (const value of Object.values(node)) {
       const hit = visit(value, depth + 1);
@@ -160,10 +162,13 @@ function invoiceLikePaths(answer: any) {
   return paths;
 }
 
-/** Parses an answer file: JSON, or "key=value" / "key: value" lines. */
+/** Parses JSON, "key=value" / "key: value" lines, or the iMaster result query string. */
 export function parseEtrAnswer(text: string): any {
   const t = text.trim().replace(/^\uFEFF/, '');
   if (t.startsWith('{')) return JSON.parse(t);
+  if (/^res=/i.test(t) && !/[\r\n]/.test(t) && t.includes('&')) {
+    return Object.fromEntries(new URLSearchParams(t).entries());
+  }
   const out: Record<string, string> = {};
   for (const line of t.split(/\r?\n/)) {
     const m = line.match(/^\s*([^=:]+?)\s*[=:]\s*(.*)$/);
@@ -174,8 +179,12 @@ export function parseEtrAnswer(text: string): any {
 
 export function readEtrSignature(answer: any, cfg: EtrConfig): EtrSignature {
   const error = first(answer, undefined, ['error', 'errorMessage', 'message_error']);
-  const ok = first(answer, undefined, ['success', 'ok', 'status']);
-  const invoice = first(answer, cfg.fieldInvoice, ['cuInvoiceNumber', 'cuInvoiceNo', 'controlUnitInvoiceNumber', 'CUIN', 'invoiceNumberCU', 'cu_invoice_number', 'MiddlewareInvoiceNumber', 'InvoiceNumber'])
+  const result = first(answer, undefined, ['res']);
+  const ok = first(answer, undefined, ['success', 'ok', 'status', 'res']);
+  if (cfg.profile === 'imaster_v2' && (!result || !/^ok$/i.test(result.trim()))) {
+    throw new FiscalUncertainError('iMaster ETR V2 did not confirm res=OK. Check the iMaster device journal before retrying or reconcile this sale.', answer);
+  }
+  const invoice = first(answer, cfg.fieldInvoice, ['deviceInvoiceNo', 'deviceInvoiceNumber', 'cuInvoiceNumber', 'cuInvoiceNo', 'CU_Invoice_Number', 'controlUnitInvoiceNumber', 'CUIN', 'invoiceNumberCU', 'cu_invoice_number', 'MiddlewareInvoiceNumber', 'InvoiceNumber'])
     ?? deepInvoiceField(answer);
   if (!invoice) {
     const why = error ?? (ok && /false|fail|error/i.test(ok) ? `the device answered "${ok}"` : 'the answer has no CU invoice number');
@@ -183,9 +192,9 @@ export function readEtrSignature(answer: any, cfg: EtrConfig): EtrSignature {
     const hint = fields.length ? ` Invoice-like response fields: ${fields.join(', ')}.` : '';
     throw new FiscalUncertainError(`ETR program answered without a recognized CU invoice number: ${why}.${hint} The invoice may have been signed; check the device journal before retrying. Configure the CU invoice field or reconcile the sale.`, answer);
   }
-  const serial = first(answer, cfg.fieldSerial, ['cuSerialNumber', 'cuSerialNo', 'controlUnitSerialNumber', 'CUSN', 'serialNumber', 'cu_serial_number', 'SerialNumber']) ?? cfg.cuSerial ?? '';
-  const qr = first(answer, cfg.fieldQr, ['qrCode', 'qrUrl', 'verificationUrl', 'verifyUrl', 'qr_code', 'QRCode', 'link']);
-  const date = first(answer, cfg.fieldDate, ['dateTime', 'cuDateTime', 'signedAt', 'date', 'DateTime']);
+  const serial = first(answer, cfg.fieldSerial, ['cuSerialNumber', 'cuSerialNo', 'CU_Serial_Number', 'controlUnitSerialNumber', 'CUSN', 'serialNumber', 'cu_serial_number', 'SerialNumber']) ?? cfg.cuSerial ?? '';
+  const qr = first(answer, cfg.fieldQr, ['qrCode', 'qrUrl', 'qrCodeUrl', 'qr_code_url', 'qrcode_url', 'verificationUrl', 'verifyUrl', 'qr_code', 'QRCode', 'link']);
+  const date = first(answer, cfg.fieldDate, ['dateTime', 'cuDateTime', 'signedAt', 'fiscalTimestamp', 'fiscalTimeStamp', 'date', 'DateTime']);
   const digits = invoice.replace(/\D/g, '');
   const seq = Number(digits.slice(-9)) || 0;
   return {
@@ -312,7 +321,7 @@ export class EtrGateway implements EtimsGateway {
   }
 
   private headers() {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: this.cfg.profile === 'imaster_v2' ? 'application/json, text/plain' : 'application/json' };
     const auth = this.cfg.authHeader?.match(/^\s*([\w-]+)\s*:\s*(.+)$/);
     if (auth) headers[auth[1]!] = auth[2]!.trim();
     return headers;

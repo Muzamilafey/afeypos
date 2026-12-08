@@ -370,13 +370,35 @@ const PROVIDERS: Record<string, string[]> = {
 const isSimulator = (c: { provider: string }) => c.provider === 'mock' || c.provider === 'simulator';
 
 /** An ETR device is reached on the Afey POS computer: the online head office cannot reach one in a shop. */
-function assertEtrSettings(st: Record<string, unknown>) {
+function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, unknown> = {}) {
   const how = String(st.connection ?? 'http');
-  if (!['http', 'folder', 'tremol', 'simulator'].includes(how)) throw badRequest('ETR device: choose how Afey POS reaches its program');
+  if (!['http', 'folder', 'tremol', 'tremol_g03', 'simulator'].includes(how)) throw badRequest('ETR device: choose how Afey POS reaches its program');
+  const profile = String(st.protocol ?? 'generic');
+  if (!['generic', 'imaster_v2'].includes(profile)) throw badRequest('ETR device: choose a supported HTTP protocol profile');
+  if (profile === 'imaster_v2' && how !== 'http') throw badRequest('iMaster ETR V2 uses its local HTTP print server');
   if (how !== 'simulator' && env().DEPLOYMENT_MODE === 'hq') throw badRequest('ETR device: it is plugged into the shop computer, so set it up on that computer (the branch server), not on the online head office');
   if (how === 'http' && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/.test(String(st.url ?? ''))) throw badRequest('ETR device: enter the address of its program on this computer, e.g. http://127.0.0.1:4444');
-  if (how === 'tremol' && st.url && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/.test(String(st.url))) throw badRequest('Tremol: the ZFP Lab Server address must be on this computer or the shop network, e.g. http://127.0.0.1:4444');
-  if (how === 'tremol') for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
+  if (profile === 'imaster_v2' && !String(st.invoicePath ?? '').trim()) throw badRequest('iMaster ETR V2: enter the invoice endpoint path confirmed for your iMaster Print Server installation');
+  if (['tremol', 'tremol_g03'].includes(how) && st.url && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/.test(String(st.url))) throw badRequest('Tremol: the ZFP Lab Server address must be on this computer or the shop network, e.g. http://127.0.0.1:4444');
+  if (how === 'tremol_g03') {
+    const link = String(st.deviceLink ?? '');
+    if (!['serial', 'tcp'].includes(link)) throw badRequest('ETR Connect: choose USB/serial or TCP/IP for the G03 device');
+    if (!String(secrets.operatorPass ?? '').trim()) throw badRequest('ETR Connect: enter the Tremol operator password from the device setup');
+    if (link === 'serial') {
+      if (!/^COM\d{1,3}$/i.test(String(st.comPort ?? '').trim())) throw badRequest('ETR Connect: enter the G03 COM port shown in Windows Device Manager');
+      if (![4800, 9600, 19200, 38400, 57600, 115200, 230400].includes(Number(st.baudRate ?? 115200))) throw badRequest('ETR Connect: choose a supported serial baud rate');
+    } else {
+      const ip = String(st.deviceIp ?? '').trim();
+      const octets = ip.split('.').map(Number);
+      const validIp = octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+      const privateIp = validIp && (octets[0] === 10 || octets[0] === 192 && octets[1] === 168 || octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31);
+      if (!privateIp) throw badRequest('ETR Connect: enter the G03 private LAN IPv4 address');
+      const port = Number(st.devicePort ?? 34952);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw badRequest('ETR Connect: enter the G03 TCP port');
+      if (!String(secrets.devicePassword ?? '').trim()) throw badRequest('ETR Connect: enter the G03 TCP password; it is stored encrypted');
+    }
+  }
+  if (['tremol', 'tremol_g03'].includes(how)) for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
   if (how === 'folder' && (!st.inbox || !st.outbox)) throw badRequest('ETR device: enter the inbox and outbox folders of its program');
 }
 
@@ -449,7 +471,7 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
         catch (err: any) { throw badRequest(`eTIMS: ${String(err?.message ?? err)}`); }
       }
       body.settings.tin = String(body.settings.tin).toUpperCase();
-      if (body.provider === 'etr') assertEtrSettings(body.settings);
+      if (body.provider === 'etr') assertEtrSettings(body.settings, body.secrets ?? {});
       if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
     }
   }
@@ -499,7 +521,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
     cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
   }
   if (cfg.kind === 'payment') assertGatewayFields(cfg.provider, cfg.settings ?? {}, openSecrets(cfg));
-  if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {});
+  if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {}, openSecrets(cfg));
   cfg.markModified('settings');
   await cfg.save();
   await audit(req, { action: 'integration.updated', entity: 'IntegrationConfig', entityId: cfg._id, details: { fields: Object.keys(rest), secretKeys: Object.keys(secrets ?? {}) } });

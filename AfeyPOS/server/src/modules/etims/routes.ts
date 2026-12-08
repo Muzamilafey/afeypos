@@ -12,6 +12,7 @@ import { etimsDevicesForTill, seedEtimsCounters } from './service.js';
 import { openSecrets, sealSecrets } from '../integrations/configs.js';
 import type { EtimsGateway } from '../../integrations/etims/client.js';
 import { etimsGateway, queueItemRegistration } from './service.js';
+import { TremolZfpClient } from '../../integrations/etims/tremol.js';
 import { fiscalRoutes } from './fiscalRoutes.js';
 import { FISCAL_NEEDS_ATTENTION, FISCAL_OPEN } from '../../integrations/fiscal/adapter.js';
 
@@ -22,7 +23,7 @@ router.use(fiscalRoutes);
 router.post('/settings/integrations/:id/etims/initialize', requirePermission('integrations.manage'), async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'etims' });
   if (!cfg) throw notFound('eTIMS configuration');
-  if (cfg.settings?.initializedAt || cfg.settings?.sdcId || openSecrets(cfg).cmcKey) {
+  if (!(cfg.provider === 'etr' && cfg.settings?.connection === 'tremol_g03') && (cfg.settings?.initializedAt || cfg.settings?.sdcId || openSecrets(cfg).cmcKey)) {
     throw new AppError(409, 'ETIMS_ALREADY_INITIALIZED', 'This configuration already has an initialized fiscal device. Do not initialize it again because the device counters or KRA key may advance. Disable it and create a replacement integration if the device needs to be initialized again.');
   }
   const outstanding = await Promise.all([
@@ -65,6 +66,15 @@ router.get('/etims/etr/detect', requirePermission('integrations.manage'), async 
 });
 
 /** The KRA ETR devices this till may sign with, so it can be chosen when a shop has more than one. */
+router.post('/settings/etims/tremol/finddevice', requirePermission('integrations.manage'), async (req, res) => {
+  if (env().DEPLOYMENT_MODE === 'hq') throw new AppError(409, 'ETR_ON_SHOP_COMPUTER', 'Find the Tremol device from the shop computer running ZFPLabServer.');
+  const body = parse(z.object({ url: z.string().trim().url().max(200).optional() }), req.body);
+  const answer = await new TremolZfpClient({ url: body.url || 'http://127.0.0.1:4444' }).findDevice();
+  const safeField = /^(ip|ipaddr|ipaddress|currentip|com|comport|currentcomport|serialport|port|currentport|tcpport|baud|baudrate|currentbaudrate|tcp|isworkingontcp|istcp|devicetype|deviceid|devicename|model|serialnumber|macaddress)$/i;
+  const attrs = Object.fromEntries(Object.entries(answer.attrs).filter(([key]) => safeField.test(key.split('.').pop()!.replace(/[^a-z0-9]/gi, ''))).slice(0, 40).map(([key, value]) => [key.slice(0, 80), value.slice(0, 200)]));
+  res.json({ data: { code: answer.code, attrs } });
+});
+
 router.get('/etims/devices', requirePermission('sales.create'), async (req, res) => {
   const q = parse(z.object({ tillId: objectId.optional() }), req.query);
   const till = q.tillId ? await Till.findById(q.tillId).lean() : null;

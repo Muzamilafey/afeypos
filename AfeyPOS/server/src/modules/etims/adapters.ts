@@ -19,13 +19,13 @@ export function fiscalKind(cfg: { provider: string; settings?: any }): FiscalKin
   if (cfg.provider === 'vscu') return 'vscu';
   if (cfg.provider === 'etr') {
     const c = cfg.settings?.connection;
-    return c === 'folder' ? 'etr_folder' : c === 'simulator' ? 'etr_simulator' : c === 'tremol' ? 'etr_tremol' : 'etr_http';
+    return c === 'folder' ? 'etr_folder' : c === 'simulator' ? 'etr_simulator' : ['tremol', 'tremol_g03'].includes(c) ? 'etr_tremol' : cfg.settings?.protocol === 'imaster_v2' ? 'etr_imaster_v2' : 'etr_http';
   }
   return 'oscu';
 }
 
 export const KIND_LABEL: Record<FiscalKind, string> = {
-  oscu: 'KRA eTIMS OSCU (online)', vscu: 'KRA eTIMS VSCU (shop network)', etr_http: 'ETR device: maker\'s program (web address)', etr_folder: 'ETR device: maker\'s program (folders)', etr_tremol: 'ETR device: Tremol (ZFP Lab Server)', etr_simulator: 'ETR simulator', mock: 'eTIMS simulator',
+  oscu: 'KRA eTIMS OSCU (online)', vscu: 'KRA eTIMS VSCU (shop network)', etr_http: 'ETR device: maker\'s program (web address)', etr_imaster_v2: 'ETR device: Maulex iMaster Print Server (V2)', etr_folder: 'ETR device: maker\'s program (folders)', etr_tremol: 'ETR device: Tremol (ZFP Lab Server)', etr_simulator: 'ETR simulator', mock: 'eTIMS simulator',
 };
 
 const NONE: FiscalCapabilities = { submitInvoice: false, submitCreditNote: false, submitDebitNote: false, cancelTransaction: false, transactionStatus: false, lastFiscalReceipt: false, deviceInfo: true, initialize: false, itemRegistration: false, safeResend: false, localOnly: false };
@@ -42,7 +42,8 @@ export function fiscalCapabilities(cfg: { provider: string; settings?: any }): F
     case 'oscu': return { ...NONE, ...sells, initialize: true, itemRegistration: true, safeResend: true };
     case 'vscu': return { ...NONE, ...sells, initialize: true, itemRegistration: true, safeResend: true, localOnly: true };
     // Status query only where the installer set the program's documented status address.
-    case 'etr_http': return { ...NONE, ...sells, initialize: true, transactionStatus: Boolean(cfg.settings?.statusPath), localOnly: true };
+    case 'etr_http':
+    case 'etr_imaster_v2': return { ...NONE, ...sells, initialize: true, transactionStatus: Boolean(cfg.settings?.statusPath), localOnly: true };
     // The invoice file is written once; the answer file is the status.
     case 'etr_folder': return { ...NONE, ...sells, initialize: true, transactionStatus: true, safeResend: true, localOnly: true };
     // The supplied SDK has no invoice lookup and the last-receipt counter cannot identify an Afey invoice.
@@ -56,10 +57,12 @@ export function fiscalCapabilities(cfg: { provider: string; settings?: any }): F
 export function etimsGateway(cfg: Cfg): EtimsGateway {
   if (cfg.provider === 'mock') return new MockEtimsGateway(String(cfg._id));
   const s = cfg.settings ?? {};
-  if (cfg.provider === 'etr' && s.connection === 'tremol') {
-    // A Tremol control unit (e.g. G03) reached through the Tremol ZFP Lab Server on this computer.
+  if (cfg.provider === 'etr' && ['tremol', 'tremol_g03'].includes(s.connection)) {
+    // Tremol G03 through ZFP Lab Server. The ETR Connect profile additionally configures the physical serial/TCP link.
+    const etrConnect = s.connection === 'tremol_g03';
     const tremol: TremolConfig = {
-      url: s.url, operatorNum: s.operatorNum, operatorPass: openSecrets(cfg).operatorPass ?? s.operatorPass, cuSerial: s.cuSerial,
+      url: s.url, operatorNum: s.operatorNum, operatorPass: etrConnect ? openSecrets(cfg).operatorPass : openSecrets(cfg).operatorPass ?? s.operatorPass, requireOperatorPassword: etrConnect,
+      ...(etrConnect ? { linkMode: s.deviceLink, comPort: s.comPort, baudRate: Number(s.baudRate) || undefined, deviceIp: s.deviceIp, devicePort: Number(s.devicePort) || 34952, devicePassword: openSecrets(cfg).devicePassword } : {}), cuSerial: s.cuSerial,
       timeoutSeconds: Number(s.timeoutSeconds) || undefined,
       vatClassByTaxCode: Object.fromEntries(['A', 'B', 'C', 'D', 'E'].flatMap((code) => s[`vatClass${code}`] ? [[code, String(s[`vatClass${code}`])]] : [])) as TremolConfig['vatClassByTaxCode'],
       fieldInvoice: s.fieldInvoice, fieldSerial: s.fieldSerial, fieldQr: s.fieldQr, fieldDate: s.fieldDate,
@@ -69,7 +72,7 @@ export function etimsGateway(cfg: Cfg): EtimsGateway {
   if (cfg.provider === 'etr') {
     // An ETR device on this computer, through the program that comes with it.
     const etr: EtrConfig = {
-      connection: s.connection === 'folder' || s.connection === 'simulator' ? s.connection : 'http', url: s.url, invoicePath: s.invoicePath, inbox: s.inbox, outbox: s.outbox,
+      connection: s.connection === 'folder' || s.connection === 'simulator' ? s.connection : 'http', profile: s.protocol === 'imaster_v2' ? 'imaster_v2' : 'generic', url: s.url, invoicePath: s.invoicePath, inbox: s.inbox, outbox: s.outbox,
       cuSerial: s.cuSerial, timeoutSeconds: Number(s.timeoutSeconds) || undefined, fieldInvoice: s.fieldInvoice, fieldSerial: s.fieldSerial, fieldQr: s.fieldQr, fieldDate: s.fieldDate,
       statusPath: s.statusPath || undefined, authHeader: openSecrets(cfg).authHeader,
     };
@@ -117,10 +120,17 @@ class ConfiguredAdapter implements FiscalAdapter {
       if (!initialized) problems.push('Not initialised with KRA yet (press Initialise)');
       if (this.kind === 'vscu' && !s.baseUrl) problems.push('VSCU address is missing');
     }
-    if (this.kind === 'etr_http' && !s.url) problems.push('Address of the ETR program is missing');
-    if (this.kind === 'etr_http' && !s.statusPath) problems.push('No status address for the ETR program: an invoice whose answer is lost goes to reconciliation instead of being checked automatically');
+    if (['etr_http', 'etr_imaster_v2'].includes(this.kind) && !s.url) problems.push('Address of the ETR program is missing');
+    if (this.kind === 'etr_imaster_v2' && !s.invoicePath) problems.push('iMaster invoice endpoint path is not configured; confirm it with the iMaster vendor');
+    if (['etr_http', 'etr_imaster_v2'].includes(this.kind) && !s.statusPath) problems.push('No status address for the ETR program: an invoice whose answer is lost goes to reconciliation instead of being checked automatically');
     if (this.kind === 'etr_folder' && (!s.inbox || !s.outbox)) problems.push('Inbox and outbox folders are required');
     if (this.kind === 'etr_tremol' && s.url && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost|\[::1\])/.test(String(s.url))) problems.push('The Tremol ZFP Lab Server address must be on this computer or the shop network (e.g. http://127.0.0.1:4444)');
+    if (this.kind === 'etr_tremol' && s.connection === 'tremol_g03') {
+      if (!['serial', 'tcp'].includes(String(s.deviceLink))) problems.push('Choose the G03 USB/serial or TCP connection mode');
+      if (s.deviceLink === 'serial' && !s.comPort) problems.push('Enter the G03 COM port');
+      if (s.deviceLink === 'tcp' && (!s.deviceIp || !openSecrets(this.cfg).devicePassword)) problems.push('Enter the G03 IP, TCP port, and protected device password');
+      if (!openSecrets(this.cfg).operatorPass) problems.push('Enter the Tremol operator password from the device setup');
+    }
     if (this.kind === 'etr_tremol') for (const code of ['A', 'B', 'C', 'D', 'E']) if (s[`vatClass${code}`] && !/^[1-5]$/.test(String(s[`vatClass${code}`]))) problems.push(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
     return problems;
   }
@@ -128,8 +138,8 @@ class ConfiguredAdapter implements FiscalAdapter {
   async getDeviceInfo(): Promise<DeviceInfo> {
     const s = this.cfg.settings ?? {};
     return {
-      kind: this.kind, label: KIND_LABEL[this.kind], serial: s.dvcSrlNo ?? s.cuSerial ?? s.sdcId ?? undefined, sdcId: s.sdcId, mrcNo: s.mrcNo, taxpayer: s.registeredName, branch: s.branchName,
-      endpoint: this.kind === 'etr_folder' ? `${s.inbox} → ${s.outbox}` : this.kind === 'etr_http' ? s.url : this.kind === 'etr_tremol' ? (s.url || 'http://127.0.0.1:4444/') : this.kind === 'vscu' ? s.baseUrl : this.kind === 'oscu' ? (s.baseUrl || (this.cfg.environment === 'production' ? 'KRA eTIMS (production)' : 'KRA eTIMS (sandbox)')) : 'simulator',
+      kind: this.kind, label: this.kind === 'etr_tremol' && s.connection === 'tremol_g03' ? 'ETR device: Tremol G03 (ETR Connect)' : KIND_LABEL[this.kind], serial: s.dvcSrlNo ?? s.cuSerial ?? s.sdcId ?? undefined, sdcId: s.sdcId, mrcNo: s.mrcNo, taxpayer: s.registeredName, branch: s.branchName,
+      endpoint: this.kind === 'etr_folder' ? `${s.inbox} → ${s.outbox}` : ['etr_http', 'etr_imaster_v2'].includes(this.kind) ? s.url : this.kind === 'etr_tremol' ? (s.url || 'http://127.0.0.1:4444/') : this.kind === 'vscu' ? s.baseUrl : this.kind === 'oscu' ? (s.baseUrl || (this.cfg.environment === 'production' ? 'KRA eTIMS (production)' : 'KRA eTIMS (sandbox)')) : 'simulator',
     };
   }
 
@@ -148,7 +158,8 @@ class ConfiguredAdapter implements FiscalAdapter {
         } catch (err: any) {
           return { state: 'offline', message: `Folder not usable (${err?.code ?? err?.message})` };
         }
-      case 'etr_http': {
+      case 'etr_http':
+      case 'etr_imaster_v2': {
         const r = await reachable(String(s.url ?? ''));
         return r.ok ? { state: 'online', message: `ETR program ${r.message}` } : { state: 'offline', message: `ETR program not reached (${r.message})` };
       }

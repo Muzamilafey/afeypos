@@ -323,7 +323,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
           if (saved?.response) {
             try {
               const signature = new EtrGateway({
-                connection: cfg.settings?.connection === 'folder' || cfg.settings?.connection === 'simulator' ? cfg.settings.connection : 'http',
+                connection: cfg.settings?.connection === 'folder' || cfg.settings?.connection === 'simulator' ? cfg.settings.connection : 'http', profile: cfg.settings?.protocol === 'imaster_v2' ? 'imaster_v2' : 'generic',
                 url: cfg.settings?.url, invoicePath: cfg.settings?.invoicePath, inbox: cfg.settings?.inbox, outbox: cfg.settings?.outbox,
                 cuSerial: cfg.settings?.cuSerial, timeoutSeconds: Number(cfg.settings?.timeoutSeconds) || undefined,
                 fieldInvoice: cfg.settings?.fieldInvoice, fieldSerial: cfg.settings?.fieldSerial, fieldQr: cfg.settings?.fieldQr, fieldDate: cfg.settings?.fieldDate,

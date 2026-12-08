@@ -20,7 +20,7 @@ interface ReceiptTenant {
 interface ReceiptSale {
   number: string;
   completedAt: Date | string;
-  lines: { name?: string | null; sku?: string | null; qty?: number | null; unitCode?: string | null; unitPriceCents?: number | null; listPriceCents?: number | null; totalCents?: number | null; discountCents?: number | null; cartDiscountCents?: number | null; taxRateBp?: number | null; taxCents?: number | null; serials?: string[] | null }[];
+  lines: { name?: string | null; sku?: string | null; qty?: number | null; unitCode?: string | null; unitPriceCents?: number | null; listPriceCents?: number | null; totalCents?: number | null; discountCents?: number | null; cartDiscountCents?: number | null; taxRateBp?: number | null; taxTyCd?: string | null; taxCents?: number | null; serials?: string[] | null }[];
   grossCents?: number | null;
   discountCents?: number | null;
   taxCents?: number | null;
@@ -40,7 +40,7 @@ export interface ReceiptOptions {
   cashierName?: string;
   tillName?: string;
   branchName?: string;
-  customer?: { name: string; phone?: string | null; points?: number | null } | null;
+  customer?: { name: string; phone?: string | null; points?: number | null; balanceCents?: number | null } | null;
   /** data: URI of the business logo (HTML only). */
   logoDataUri?: string | null;
   /** Unsaved settings (the Settings > Receipts preview). */
@@ -90,9 +90,11 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
   if (e.simulated) {
     return [
       'LOCAL eTIMS SIMULATOR',
-      pad('Simulated invoice', String(e.invcNo ?? ''), width),
-      pad('Simulated receipt', `${e.sdcId ?? 'SIM'} / ${e.rcptNo ?? ''}`, width),
-      ...wrap('Simulation signature: ', e.rcptSign ?? ''),
+      'Control Unit Info',
+      ...wrap('Simulator Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
+      ...wrap('Simulator Invoice No.: ', String(e.invcNo ?? '')),
+      ...wrap('Simulator Receipt No.: ', String(e.rcptNo ?? '')),
+      ...wrap('Simulator signature: ', e.rcptSign ?? ''),
       ...(e.sdcDateTime ? [pad('Simulator date', etimsTime(e.sdcDateTime), width)] : []),
     ];
   }
@@ -151,9 +153,10 @@ interface ReceiptModel {
   itemCount: string;
   totals: { label: string; value: string; grand?: boolean }[];
   payments: [string, string][];
-  taxSummary: { label: string; taxable: string; tax: string }[];
+  taxSummary: { label: string; code: string; rate: number; taxable: string; tax: string }[];
   savings: string;
   loyalty: [string, string][];
+  customerBalance: string;
   qrUrl: string;
   message: string;
   returnPolicy: string;
@@ -185,23 +188,25 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   totals.push({ label: 'TOTAL', value: m(sale.totalCents), grand: true });
   if (sale.taxCents && !s.show.taxSummary) totals.push({ label: 'Incl. VAT', value: m(sale.taxCents) });
 
-  const payments: [string, string][] = sale.payments.map((p) => [methodLabel(p) + (p.reference ? ` ${p.reference}` : ''), m(p.tenderedCents ?? p.amountCents)]);
-  if (sale.changeCents) payments.push(['Change', m(sale.changeCents)]);
+  const cashOnly = sale.payments.length > 0 && sale.payments.every((p) => p.method === 'cash');
+  const payments: [string, string][] = sale.payments.map((p) => [cashOnly ? 'Tendered' : methodLabel(p) + (p.reference ? ` ${p.reference}` : ''), m(p.tenderedCents ?? p.amountCents)]);
+  if (sale.changeCents) payments.push(['CHANGE', m(sale.changeCents)]);
   if (sale.creditCents) payments.push(['On account', m(sale.creditCents)]);
 
   // VAT summary by rate (prices include tax): taxable amount and tax per rate.
-  const byRate = new Map<number, { taxable: number; tax: number }>();
+  const byRate = new Map<number, { taxable: number; tax: number; code: string }>();
   for (const l of sale.lines) {
     if (l.taxRateBp == null && !l.taxCents) continue;
-    const r = byRate.get(l.taxRateBp ?? 0) ?? { taxable: 0, tax: 0 };
+    const r = byRate.get(l.taxRateBp ?? 0) ?? { taxable: 0, tax: 0, code: l.taxTyCd ?? '' };
     r.taxable += (l.totalCents ?? 0) - (l.taxCents ?? 0);
     r.tax += l.taxCents ?? 0;
+    if (!r.code && l.taxTyCd) r.code = l.taxTyCd;
     byRate.set(l.taxRateBp ?? 0, r);
   }
   const taxSummary = s.show.taxSummary && sale.taxCents
-    ? [...byRate.entries()].sort((a, b) => b[0] - a[0]).map(([bp, v]) => ({ label: `VAT ${bp / 100}%`, taxable: m(v.taxable), tax: m(v.tax) }))
+    ? [...byRate.entries()].sort((a, b) => b[0] - a[0]).map(([bp, v]) => ({ label: `VAT ${v.code ? `${v.code} ` : ''}${bp / 100}%`, code: v.code, rate: bp / 100, taxable: m(v.taxable), tax: m(v.tax) }))
     : [];
-  if (s.show.taxSummary && sale.taxCents && !taxSummary.length) taxSummary.push({ label: 'VAT', taxable: m(sale.totalCents - sale.taxCents), tax: m(sale.taxCents) });
+  if (s.show.taxSummary && sale.taxCents && !taxSummary.length) taxSummary.push({ label: 'VAT', code: '', rate: 0, taxable: m(sale.totalCents - sale.taxCents), tax: m(sale.taxCents) });
 
   const saved = (sale.discountCents ?? 0) + sale.lines.reduce((a, l) => a + Math.max(0, ((l.listPriceCents ?? l.unitPriceCents ?? 0) - (l.unitPriceCents ?? 0)) * (l.qty ?? 0)), 0);
   const loyalty: [string, string][] = [];
@@ -228,6 +233,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     totals, payments, taxSummary,
     savings: s.show.savings && saved > 0 ? `You saved ${m(saved)} today!` : '',
     loyalty,
+    customerBalance: s.show.customer && opts.customer ? m(opts.customer.balanceCents ?? 0) : '',
     qrUrl: (s.show.qr || sale.etims?.simulated) && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : '',
     message: s.message.trim(),
     returnPolicy: s.returnPolicy.trim(),
