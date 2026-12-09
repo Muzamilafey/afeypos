@@ -100,7 +100,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     return [
       '',
       '-'.repeat(width),
-      pad('KRA eTIMS', 'SIGNED', width),
+      pad('CU INFO', 'SIGNED', width),
       '-'.repeat(width),
       pad('Invoice No.:', e.digitaxInvoiceNo ?? '', width),
       ...(e.rcptNo != null ? [pad('Receipt No.:', String(e.rcptNo), width)] : []),
@@ -138,7 +138,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     ];
   }
   return [
-    'KRA eTIMS',
+    'CU INFO',
     pad('CU Invoice No.', `${e.sdcId ?? ''}/${e.rcptNo ?? ''}`, width),
     pad('SCU ID', e.sdcId ?? '', width),
     pad('MRC No.', e.mrcNo ?? '', width),
@@ -307,7 +307,7 @@ function textLines(model: ReceiptModel, sale: ReceiptSale, width: number): TextL
   if (!compact) push('');
   if (model.title) push(model.title, { bold: true, center: true });
   model.banner.forEach((b) => push(b, { bold: true, center: true }));
-  kv(model.meta);
+  model.meta.forEach(([k, v], i) => push(pad(`${k}:`, v, width), { bold: i === 0 }));
   kv(model.top);
   push(rule);
   for (const it of model.items) {
@@ -397,7 +397,7 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
     if (l.bold) b.bold(false);
   }
   b.line().align('center');
-  if (model.qrUrl) b.qr(model.qrUrl).line();
+  if (model.qrUrl) b.qr(model.qrUrl, 4).line();
   if (model.footer) wrapText(model.footer, width).forEach((l) => b.line(l));
   if (model.barcode) b.barcode(model.barcode).line();
   if (model.s.show.poweredBy) b.line('Powered by Afey POS');
@@ -431,13 +431,14 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const fontPx = { small: 11, normal: 12.5, large: 14 }[s.fontSize];
   const kv = (pairs: [string, string][], cls = '') => pairs.map(([k, v]) => `<div class="kv ${cls}"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
   const rule = '<div class="rule"></div>';
+  const signedFiscalReceipt = sale.etims?.status === 'signed' && !sale.etims.simulated;
   let qrSvg = '';
   if (model.qrUrl) {
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
     const qrCaption = sale.etims?.simulated ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
-    qrSvg = `<div class="qr">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
+    qrSvg = `<div class="qr${signedFiscalReceipt ? ' fiscal-qr' : ''}">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
   const items = model.items.map((it) => compact
@@ -450,8 +451,8 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const signedDigitax = sale.etims?.device === 'digitax' && sale.etims.status === 'signed';
   const digitaxValue = (value?: string | number | null) => esc(value == null || value === '' ? '-' : String(value));
   const digitaxRow = (label: string, value?: string | number | null) => `<div class="fiscal-row"><span>${esc(label)}</span><strong>${digitaxValue(value)}</strong></div>`;
-  const digitaxReceipt = signedDigitax ? `<section class="fiscal" aria-label="KRA eTIMS fiscal details">
-    <div class="fiscal-head"><strong>KRA eTIMS</strong><span>Signed receipt</span></div>
+  const digitaxReceipt = signedDigitax ? `<section class="fiscal" aria-label="Control unit information">
+    <div class="fiscal-head"><strong>CU INFO</strong><span>Signed receipt</span></div>
     <div class="fiscal-rows">
       ${digitaxRow('Invoice number', sale.etims?.digitaxInvoiceNo)}
       ${digitaxRow('Receipt number', sale.etims?.rcptNo)}
@@ -473,6 +474,12 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .title{text-align:center;font-weight:700;margin:6px 0 4px}.banner{text-align:center;font-weight:700}
   .sec{margin:6px 0}.rule{margin:6px 0}
   .kv{display:flex;justify-content:space-between;gap:8px}.kv span:last-child{text-align:right}
+  .receipt-meta{margin:5px 0 7px;padding:4px 6px;border:1px solid #d9dee7;border-radius:3px;background:#fafbfc}
+  .receipt-meta-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dotted #d9dee7;line-height:1.25}
+  .receipt-meta-row:last-child{border-bottom:0}
+  .receipt-meta-row span:first-child{flex:0 0 29%;color:#596579;font-size:.84em}
+  .receipt-meta-row span:last-child{flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
+  .receipt-meta-row:first-child span{font-weight:700}
   table.items{width:100%;border-collapse:collapse}.items td,.items th{padding:2px 0;vertical-align:top}.items td+td,.items th+th{padding-left:6px}
   .iname{font-weight:600}
   .grand{font-weight:800}.grandbox{margin:4px 0}
@@ -480,16 +487,17 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .savings{text-align:center;font-weight:700;margin:6px 0}
   .msg{text-align:center;font-weight:700}
   .qr{text-align:center;margin:8px 0}.qr svg{width:32mm;height:32mm}
+  .qr.fiscal-qr{margin:4px 0 3px}.qr.fiscal-qr svg{width:24mm;height:24mm}.qr.fiscal-qr .small{font-size:.72em;margin-top:1px}
   .bc{text-align:center;margin:8px 0 2px}.bc svg{max-width:85%;height:12mm}
   .etims{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8em;word-break:break-all}
-  .fiscal{margin:7px 0;border:1px solid #222;padding:5px 6px;break-inside:avoid;page-break-inside:avoid}
-  .fiscal-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-bottom:4px;border-bottom:1px solid #222;font-size:.78em;letter-spacing:.04em;text-transform:uppercase}
+  .fiscal{margin:4px 0;border:1px solid #222;padding:4px 5px;font-size:.9em;line-height:1.25;break-inside:avoid;page-break-inside:avoid}
+  .fiscal-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-bottom:3px;border-bottom:1px solid #222;font-size:.72em;letter-spacing:.04em;text-transform:uppercase}
   .fiscal-head span{font-size:.86em;font-weight:400;letter-spacing:0;text-transform:none}
-  .fiscal-rows{padding:3px 0;border-bottom:1px dotted #777}
-  .fiscal-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1px 0;font-size:.78em}
+  .fiscal-rows{padding:2px 0;border-bottom:1px dotted #777}
+  .fiscal-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1px 0;font-size:.72em}
   .fiscal-row span{flex:0 0 auto;color:#444}.fiscal-row strong{min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
-  .fiscal-code{padding-top:4px}.fiscal-code span{display:block;margin-bottom:1px;color:#444;font-size:.69em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
-  .fiscal-code code{display:block;font: .72em/1.35 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;word-break:break-all}
+  .fiscal-code{padding-top:3px}.fiscal-code span{display:block;margin-bottom:1px;color:#444;font-size:.65em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+  .fiscal-code code{display:block;font: .67em/1.2 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;word-break:break-all}
   ${TEMPLATE_CSS[s.template]}
   @media screen{body{padding:14px 12px;box-shadow:0 1px 3px rgba(0,0,0,.15);margin:10px auto}html{background:#e9ebee}body{background:#fff}}
   </style></head><body>
@@ -500,7 +508,8 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   ${model.header ? `<div class="muted sec">${nl(model.header)}</div>` : ''}
   ${model.title ? `<div class="title">${esc(model.title)}</div>` : ''}
   ${model.banner.map((b) => `<div class="banner">${esc(b)}</div>`).join('')}
-  <div class="sec">${kv(model.meta)}${kv(model.top)}</div>
+  <div class="receipt-meta">${kv(model.meta, 'receipt-meta-row')}</div>
+  ${model.top.length ? `<div class="sec">${kv(model.top)}</div>` : ''}
   ${rule}
   <table class="items">${head}<tbody>${items}</tbody></table>
   ${rule}
