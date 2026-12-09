@@ -4,9 +4,9 @@ import { api } from '../lib/api';
 import { Input } from './ui';
 
 /** Type-ahead product search; Enter on an exact barcode/SKU picks it immediately. */
-export function ProductPicker({ onPick, placeholder = 'Search or scan product' }: { onPick: (p: any) => void; placeholder?: string }) {
+export function ProductPicker({ onPick, placeholder = 'Search or scan product', categoryId }: { onPick: (p: any) => void; placeholder?: string; categoryId?: string }) {
   const [q, setQ] = useState('');
-  const r = useQuery({ queryKey: ['picker', q], queryFn: () => api<{ data: any[] }>('/products', { query: { q, limit: 8, active: 'true' } }).then((x) => x.data), enabled: q.length >= 2 });
+  const r = useQuery({ queryKey: ['picker', q, categoryId], queryFn: () => api<{ data: any[] }>('/products', { query: { q, limit: 8, active: 'true', categoryId: categoryId || undefined } }).then((x) => x.data), enabled: q.length >= 2 });
   const pick = (p: any) => {
     onPick(p);
     setQ('');

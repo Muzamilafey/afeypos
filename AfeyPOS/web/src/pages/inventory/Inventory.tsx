@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, newRequestId } from '../../lib/api';
@@ -329,7 +329,7 @@ type PrinterChoice = { id: string; label: string; group: string; via: 'browser' 
  * Side panel to choose the printer and print the labels there: the print window on this PC, a printer through the
  * device bridge on this PC, a printer installed on the Afey POS computer, or a network label printer.
  */
-function PrintLabelsPanel({ rows, onClose, canApplyOffer, template }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean; template?: SavedLabelTemplate }) {
+function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean; template?: SavedLabelTemplate; initialSize?: LabelSize }) {
   const toast = useToast();
   const choices = useQuery({
     queryKey: ['label-printers'],
@@ -350,7 +350,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template }: { rows: La
   const saved = (() => { try { return JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); } catch { return {}; } })();
   const [choiceId, setChoiceId] = useState<string>(saved.id ?? 'browser');
   const [language, setLanguage] = useState<'zpl' | 'tspl'>(saved.language ?? 'zpl');
-  const [size, setSize] = useState<LabelSize>(() => template?.widthMm === 30 && template.heightMm === 20 ? 'compact' : template?.widthMm === 50 && template.heightMm === 15 ? 'half' : saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard');
+  const [size, setSize] = useState<LabelSize>(() => initialSize ?? (template?.widthMm === 30 && template.heightMm === 20 ? 'compact' : template?.widthMm === 50 && template.heightMm === 15 ? 'half' : saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard'));
   const [output, setOutput] = useState<LabelOutput>(template?.mediaType === 'thermal_roll' ? 'shelf' : 'sticker');
   const [design, setDesign] = useState<LabelDesign>(template?.design ?? 'supermarket');
   const [color, setColor] = useState<LabelColor>((template?.color === 'blue' || template?.color === 'green' || template?.color === 'black' ? template.color : 'red'));
@@ -397,6 +397,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template }: { rows: La
   };
   const print = async () => {
     if (!choice) return;
+    if (total > 10000) { toast.error('A print batch can contain at most 10,000 labels.'); return; }
     if (templateBrowserOnly && choice.via !== 'browser') { toast.error('This template needs the print window so its full layout and size are preserved'); return; }
     if (output === 'shelf' && choice.via !== 'browser') { toast.error('Choose “Print window on this computer” to print thermal shelf tags'); return; }
     if (offer && !promotionApplied) { toast.error('Apply the offer to POS before printing offer prices'); return; }
@@ -431,7 +432,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template }: { rows: La
   const printDescription = output === 'shelf' ? `${paperWidth} mm roll shelf tags` : `${sizeLabel} labels`;
   return (
     <Modal open onClose={onClose} title="Print labels" subtitle={`${total} ${output === 'shelf' ? 'shelf tag' : 'label'}${total === 1 ? '' : 's'} · ${printDescription}`} icon="printer" size="lg"
-      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || (output === 'shelf' && choice.via !== 'browser') || (templateBrowserOnly && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={total > 10000 || !choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || (output === 'shelf' && choice.via !== 'browser') || (templateBrowserOnly && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
       <div className="space-y-4" data-testid="print-labels-panel">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Label type"><Select value={output} onChange={(e) => setOutput(e.target.value as LabelOutput)} options={[{ value: 'sticker', label: 'Barcode sticker' }, { value: 'shelf', label: 'Shelf price tag (thermal roll)' }]} /></Field>
@@ -498,14 +499,51 @@ function labelRows(p: any): LabelRow[] {
   });
 }
 
+function parseLabelCsv(source: string): string[][] {
+  source = source.replace(/^\uFEFF/, '');
+  if (source.length > 1_000_000) throw new Error('The CSV is too large (maximum 1 MB).');
+  const rows: string[][] = [];
+  let row: string[] = [], field = '', quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quoted) {
+      if (ch === '"' && source[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && source[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += ch;
+  }
+  if (quoted) throw new Error('The CSV contains an unfinished quoted field.');
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((cell) => cell.trim()));
+}
+
 function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
   const toast = useToast();
   const { can, has } = useAuth();
   const [rows, setRows] = useState<LabelRow[]>([]);
   const [workingTemplate, setWorkingTemplate] = useState(template);
   const [error, setError] = useState<unknown>(null);
+  const [queueSearch, setQueueSearch] = useState('');
+  const [importPo, setImportPo] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [categoryId, setCategoryId] = useState('');
+  const csvInput = useRef<HTMLInputElement>(null);
+  const [layout, setLayout] = useState<LabelSize>(() => {
+    try { const saved = JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); return saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard'; } catch { return 'standard'; }
+  });
+  const purchaseOrders = useQuery({ queryKey: ['label-purchase-orders'], queryFn: () => api<{ data: any[] }>('/purchase-orders', { query: { limit: 100 } }).then((r) => r.data), enabled: importPo });
+  const categories = useQuery({ queryKey: ['label-categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const upd = (key: string, patch: Partial<LabelRow>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-  const add = (p: any) => setRows((all) => [...all.filter((r) => r.p._id !== p._id), ...labelRows(p)]);
+  const add = (p: any) => setRows((all) => {
+    const byKey = new Map(all.map((r) => [r.key, r]));
+    for (const row of labelRows(p)) byKey.set(row.key, { ...row, ...(byKey.get(row.key) ?? {}) });
+    return [...byKey.values()];
+  });
   const makeBarcode = async (r: LabelRow) => {
     try {
       const res = await api<{ data: { code: string } }>(`/products/${r.p._id}/unit-barcode`, { body: { unitCode: r.unitCode } });
@@ -515,6 +553,89 @@ function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
   };
   const printable = rows.filter((r) => r.on && r.code && r.copies > 0);
   const [panel, setPanel] = useState(false);
+  const totalLabels = printable.reduce((sum, r) => sum + r.copies, 0);
+  const mergeImported = (incoming: LabelRow[]) => {
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    for (const row of incoming) byKey.set(row.key, { ...row, ...(byKey.get(row.key) ?? {}), copies: row.copies, on: true });
+    const next = [...byKey.values()];
+    if (next.filter((r) => r.on && r.code && r.copies > 0).reduce((sum, r) => sum + r.copies, 0) > 10000) throw new Error('The complete print queue cannot exceed 10,000 labels.');
+    setRows(next);
+  };
+  const importCsv = async (file?: File) => {
+    if (!file) return;
+    setImporting(true); setError(null);
+    try {
+      const [header, ...data] = parseLabelCsv(await file.text());
+      if (!header) throw new Error('The CSV has no header row.');
+      if (data.length > 500) throw new Error('A label import can contain at most 500 product rows.');
+      const heads = header.map((h) => h.trim().toLowerCase().replace(/[ _-]+/g, ''));
+      const codeAt = heads.findIndex((h) => ['barcode', 'sku', 'code', 'plu'].includes(h));
+      const nameAt = heads.findIndex((h) => ['product', 'name', 'productname'].includes(h));
+      const qtyAt = heads.findIndex((h) => ['copies', 'quantity', 'qty', 'labels'].includes(h));
+      const unitAt = heads.findIndex((h) => ['unit', 'unitcode'].includes(h));
+      if (codeAt < 0 && nameAt < 0) throw new Error('Include a Barcode, SKU or Product column.');
+      const imported: LabelRow[] = [], failures: string[] = [];
+      for (let i = 0; i < data.length; i += 8) {
+        await Promise.all(data.slice(i, i + 8).map(async (cells, offset) => {
+          const line = i + offset + 2;
+          const code = codeAt >= 0 ? cells[codeAt]?.trim() : '';
+          const name = nameAt >= 0 ? cells[nameAt]?.trim() : '';
+          const copies = Number(qtyAt >= 0 ? cells[qtyAt] : '1');
+          if (!Number.isSafeInteger(copies) || copies < 1 || copies > 10000) { failures.push(`Line ${line}: copies must be a whole number from 1 to 10,000.`); return; }
+          let product: any, unitCode: string | undefined;
+          if (code) {
+            try { const result = await api<{ data: { product: any; unitCode: string } }>('/products/lookup', { query: { code } }); product = result.data.product; unitCode = result.data.unitCode; } catch { /* try exact name below */ }
+          }
+          if (!product && name) {
+            try {
+              const result = await api<{ data: any[] }>('/products', { query: { q: name, active: 'true', limit: 8 } });
+              product = result.data.find((p) => p.name.trim().toLowerCase() === name.toLowerCase());
+            } catch { /* add a row-level error below */ }
+          }
+          if (!product) { failures.push(`Line ${line}: no exact product match for ${code || name || 'empty code'}.`); return; }
+          const requestedUnit = unitAt >= 0 ? cells[unitAt]?.trim() : '';
+          const unit = requestedUnit || unitCode || product.baseUnit;
+          const row = labelRows(product).find((r) => r.unitCode.toLowerCase() === unit.toLowerCase());
+          if (!row) { failures.push(`Line ${line}: ${product.name} does not have a ${unit} label unit.`); return; }
+          if (row) imported.push({ ...row, copies });
+        }));
+      }
+      const combined = new Map<string, LabelRow>();
+      for (const row of imported) {
+        const previous = combined.get(row.key);
+        combined.set(row.key, { ...row, copies: (previous?.copies ?? 0) + row.copies });
+      }
+      const batch = [...combined.values()];
+      if (!batch.length) throw new Error(failures.slice(0, 8).join('\n') || 'No products could be imported.');
+      if (batch.reduce((sum, r) => sum + r.copies, 0) > 10000) throw new Error('The imported batch exceeds the 10,000-label safety limit.');
+      mergeImported(batch);
+      setError(failures.length ? failures.slice(0, 8).join('\n') : null);
+      toast.success(`${batch.length} product units added. ${failures.length ? `${failures.length} row(s) skipped; see details.` : ''}`);
+    } catch (e) { setError(e); }
+    finally { setImporting(false); if (csvInput.current) csvInput.current.value = ''; }
+  };
+  const importPurchaseOrder = async (id: string) => {
+    setImporting(true); setError(null);
+    try {
+      const po = await api<{ data: any }>(`/purchase-orders/${id}`).then((r) => r.data);
+      const outstanding = (po.lines ?? []).filter((l: any) => Number(l.qty) > Number(l.receivedQty ?? 0));
+      const productIds = [...new Set(outstanding.map((l: any) => String(l.productId)))];
+      const products = await Promise.all(productIds.map((productId) => api<{ data: any }>(`/products/${productId}`).then((r) => r.data)));
+      const byId = new Map(products.map((p: any) => [String(p._id), p]));
+      const batch = outstanding.map((line: any) => {
+        const product = byId.get(String(line.productId));
+        if (!product) return null;
+        const row = labelRows(product).find((r) => r.unitCode === line.unitCode);
+        const copies = Math.ceil(Number(line.qty) - Number(line.receivedQty ?? 0));
+        return row && copies > 0 ? { ...row, copies } : null;
+      }).filter(Boolean) as LabelRow[];
+      if (!batch.length) throw new Error('This purchase order has no outstanding quantities to label.');
+      if (batch.reduce((sum, r) => sum + r.copies, 0) > 10000) throw new Error('The purchase order exceeds the 10,000-label safety limit.');
+      mergeImported(batch); setImportPo(false);
+      toast.success(`Added ${batch.length} product lines from ${po.number}.`);
+    } catch (e) { setError(e); }
+    finally { setImporting(false); }
+  };
   useEffect(() => {
     try {
       const raw = localStorage.getItem('afey.labelReprint');
@@ -532,16 +653,19 @@ function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
     } catch { /* ignore malformed saved batch */ }
   }, []);
   const products = [...new Map(rows.map((r) => [r.p._id, r.p])).values()];
+  const queuedProducts = products.filter((p) => (!categoryId || String(p.categoryId ?? '') === categoryId) && `${p.name} ${p.sku}`.toLowerCase().includes(queueSearch.toLowerCase()));
   return (
-    <div className="max-w-4xl">
-      <PageHeader title="Batch print queue" subtitle="Search products, choose label quantities and print the batch on a selected printer."
-        actions={<Button onClick={() => setPanel(true)} disabled={!printable.length}><Icon name="printer" className="h-4 w-4" />Print {printable.reduce((a, r) => a + r.copies, 0) || ''} labels</Button>} />
+    <div className="max-w-[1400px]">
+      <input ref={csvInput} type="file" accept=".csv,text/csv" className="sr-only" aria-label="Import labels from CSV" onChange={(e) => void importCsv(e.target.files?.[0])} />
+      <PageHeader title="Batch print queue" subtitle="Search products, import quantities and print a reviewed batch."
+        actions={<><Button variant="secondary" disabled={importing} onClick={() => csvInput.current?.click()}>Import CSV</Button>{can('purchasing.read') && <Button variant="secondary" disabled={importing} onClick={() => setImportPo(true)}>Import PO</Button>}<Button onClick={() => setPanel(true)} disabled={!printable.length || totalLabels > 10000 || importing}><Icon name="printer" className="h-4 w-4" />Print {totalLabels || ''} labels</Button></>} />
       {workingTemplate && <div className="mb-3 flex items-center justify-between rounded border border-blue-200 bg-blue-50 p-2 text-sm text-blue-900"><span>Using <strong>{workingTemplate.name}</strong> · {workingTemplate.widthMm} × {workingTemplate.heightMm} mm</span><Button size="sm" variant="ghost" onClick={() => { setWorkingTemplate(undefined); try { localStorage.removeItem('afey.labelTemplate'); } catch { /* storage unavailable */ } }}>Clear template</Button></div>}
-      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} template={workingTemplate} />}
+      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} template={workingTemplate} initialSize={layout} />}
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(300px,1fr)]">
       <Card>
-        <ProductPicker onPick={add} />
+        <div className="mb-3 grid gap-2 md:grid-cols-[minmax(220px,1fr)_180px_minmax(170px,220px)]"><ProductPicker onPick={add} categoryId={categoryId} placeholder="Scan barcode or search SKU / product..." /><Select aria-label="Filter category" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} options={(categories.data ?? []).map((c: any) => ({ value: c._id, label: c.name }))} placeholder="All categories" /><Input value={queueSearch} onChange={(e) => setQueueSearch(e.target.value)} placeholder="Filter queued products" aria-label="Filter queued products" /></div>
         <div className="mt-3 space-y-3" data-testid="label-rows">
-          {products.map((p) => (
+          {queuedProducts.map((p) => (
             <div key={p._id} className="rounded-lg border border-ink-100 dark:border-ink-800">
               <div className="flex items-center justify-between border-b border-ink-100 px-3 py-2 dark:border-ink-800">
                 <span className="font-medium">{p.name}</span>
@@ -556,7 +680,7 @@ function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
                       : <span className="flex items-center gap-2 text-xs text-amber-700">No barcode for this unit{can('products.manage') && <Button size="sm" variant="secondary" onClick={() => makeBarcode(r)}>Make in-store barcode</Button>}</span>}
                     {workingTemplate?.fields.batchExpiry && <div className="flex gap-2"><Input className="w-28" maxLength={40} placeholder="Batch no." value={r.batchNo ?? ''} onChange={(e) => upd(r.key, { batchNo: e.target.value })} aria-label={`Batch number for ${p.name}`} /><Input className="w-36" type="date" value={r.expiry ?? ''} onChange={(e) => upd(r.key, { expiry: e.target.value })} aria-label={`Expiry date for ${p.name}`} /></div>}
                     <span className="flex-1" />
-                    <Input className="w-20" type="number" min={0} value={r.copies} onChange={(e) => upd(r.key, { copies: Math.max(0, Number(e.target.value) || 0) })} aria-label={`Copies of ${p.name} ${r.unitName}`} />
+                    <Input className="w-20" type="number" min={0} max={10000} step={1} value={r.copies} onChange={(e) => upd(r.key, { copies: Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0))) })} aria-label={`Copies of ${p.name} ${r.unitName}`} />
                   </li>
                 ))}
               </ul>
@@ -565,6 +689,21 @@ function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
         </div>
         <ErrorBox error={error} />
       </Card>
+      <Card title="Print job summary">
+        <div className="mb-3 flex items-center justify-between text-sm"><span>{new Set(printable.map((r) => r.p._id)).size} products</span><strong>{totalLabels} labels</strong></div>
+        <Field label="Sheet / roll layout"><Select value={layout} onChange={(e) => { const size = e.target.value as LabelSize; setLayout(size); try { const saved = JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); localStorage.setItem('afey.labelPrinter', JSON.stringify({ ...saved, size })); } catch { /* storage unavailable */ } }} options={[{ value: 'standard', label: '50 × 30 mm label' }, { value: 'half', label: '50 × 15 mm compact roll' }, { value: 'compact', label: '30 × 20 mm compact label' }]} /></Field>
+        <div className="mt-3 rounded border border-ink-100 p-2 dark:border-ink-800"><div className="mb-2 text-[10px] font-semibold uppercase text-ink-500">Live preview</div>{printable.length ? <iframe title="Queued label preview" srcDoc={workingTemplate ? templateLabelsHtml(printable.slice(0, 1), workingTemplate, true) : labelsHtml(printable.slice(0, 1), { preview: true, size: layout })} sandbox="" className="h-48 w-full rounded bg-ink-50" /> : <div className="grid h-48 place-items-center text-sm text-ink-500">Add a product to preview labels.</div>}</div>
+        <div className="mt-3 rounded bg-ink-50 p-3 text-sm dark:bg-ink-900"><div className="text-xs text-ink-500">Target printer</div><div className="mt-1 font-medium">Select printer in print settings</div></div>
+      <Button className="mt-3 w-full" disabled={!printable.length || totalLabels > 10000 || importing} onClick={() => setPanel(true)}><Icon name="printer" className="h-4 w-4" />Send {totalLabels} labels to printer</Button>
+      {totalLabels > 10000 && <p className="mt-2 text-xs text-red-700">A print batch is limited to 10,000 labels.</p>}
+      </Card>
+      </div>
+      {importPo && <Modal open onClose={() => setImportPo(false)} title="Import purchase order" subtitle="Outstanding quantities become label copies." size="lg">
+        {purchaseOrders.isLoading ? <Loading /> : purchaseOrders.isError ? <ErrorBox error={purchaseOrders.error} /> : <div className="max-h-[60vh] space-y-2 overflow-y-auto">
+          {(purchaseOrders.data ?? []).filter((po: any) => ['draft', 'sent', 'partially_received'].includes(po.status)).map((po: any) => <button type="button" key={po._id} disabled={importing} onClick={() => void importPurchaseOrder(po._id)} className="flex w-full items-center justify-between rounded border border-ink-100 p-3 text-left hover:border-brand-300 hover:bg-brand-50 disabled:opacity-50 dark:border-ink-800 dark:hover:bg-ink-800"><span><strong>{po.number}</strong><small className="ml-2 text-ink-500">{po.supplierId?.name ?? 'Supplier'} · {dateTime(po.createdAt)}</small></span><span className="text-xs text-ink-500">{po.lines?.length ?? 0} lines · {po.status}</span></button>)}
+          {!(purchaseOrders.data ?? []).some((po: any) => ['draft', 'sent', 'partially_received'].includes(po.status)) && <p className="p-6 text-center text-sm text-ink-500">No open purchase orders found.</p>}
+        </div>}{importing && <div className="mt-3"><Loading /></div>}<ErrorBox error={error} />
+      </Modal>}
     </div>
   );
 }
