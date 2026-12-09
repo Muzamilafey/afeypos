@@ -157,6 +157,17 @@ function money(c: number, currency: string) {
 const qtyText = (q?: number | null) => String(Math.round((q ?? 0) * 1000) / 1000);
 const methodLabel = (p: ReceiptSale['payments'][number]) => (p.method === 'gateway' ? paymentProviderLabel(p.provider) : p.method === 'mpesa' ? 'M-Pesa' : p.method.charAt(0).toUpperCase() + p.method.slice(1));
 
+/** Expose only the subscriber prefix and final three digits on printed and emailed receipts. */
+function maskReceiptPhone(phone: string) {
+  const raw = phone.trim();
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return raw;
+  if (digits.length <= 5) return '*'.repeat(digits.length);
+  const keepStart = Math.min(digits.startsWith('254') ? 5 : 4, Math.max(1, digits.length - 4));
+  const keepEnd = Math.min(3, Math.max(1, digits.length - keepStart - 1));
+  return `${raw.startsWith('+') ? '+' : ''}${digits.slice(0, keepStart)} *** ${digits.slice(-keepEnd)}`;
+}
+
 /** Everything a receipt shows, already decided by the settings; each format only lays it out. */
 interface ReceiptModel {
   s: ReceiptSettings;
@@ -195,7 +206,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   if (s.show.branch && opts.branchName) meta.push(['Branch', opts.branchName]);
   if (s.show.till && opts.tillName) meta.push(['Till', opts.tillName]);
   if (s.show.cashier && opts.cashierName) meta.push(['Served by', opts.cashierName]);
-  if (s.show.customer && opts.customer) meta.push(['Customer', [opts.customer.name, opts.customer.phone].filter(Boolean).join(' · ')]);
+  if (s.show.customer && opts.customer) meta.push(['Customer', [opts.customer.name, opts.customer.phone ? maskReceiptPhone(opts.customer.phone) : ''].filter(Boolean).join(' · ')]);
 
   const items = sale.lines.map((l) => ({
     name: l.name ?? '', sku: s.show.sku ? (l.sku ?? '') : '', one: l.qty === 1, qty: `${qtyText(l.qty)}${l.unitCode ? ` ${l.unitCode}` : ''}`,

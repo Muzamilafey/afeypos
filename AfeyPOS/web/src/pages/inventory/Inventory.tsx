@@ -672,26 +672,103 @@ function LabelTemplateDesigner() {
   </div>;
 }
 
+function LabelTemplatePreview({ template, variant }: { template: SavedLabelTemplate; variant: number }) {
+  const barcodeStyle = { backgroundImage: 'repeating-linear-gradient(90deg, #111827 0 1px, transparent 1px 3px, #111827 3px 4px, transparent 4px 6px, #111827 6px 8px, transparent 8px 10px)' };
+  const accent = template.color === 'yellow' ? '#facc15' : template.color === 'blue' ? '#2563eb' : template.color === 'green' ? '#059669' : template.color === 'black' ? '#1f2937' : '#dc2626';
+  const frame = 'flex h-[138px] items-center justify-center rounded bg-slate-100 p-3 dark:bg-ink-800';
+  if (variant === 0) return <div className={frame}><div className="w-[78%] rounded-sm border border-slate-500 bg-white px-2.5 py-2 shadow-sm"><div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-900"><span className="truncate">Fresh Milk 500ml</span><span className="shrink-0">Ksh 65</span></div><div className="mt-1.5 h-6 w-14" style={barcodeStyle} /><div className="font-mono text-[8px] tracking-wide text-slate-700">616110040120</div></div></div>;
+  if (variant === 1) return <div className={frame}><div className="w-[82%] overflow-hidden rounded-sm border-2 border-red-600 bg-white"><div className="flex h-5 items-center justify-between bg-red-600 px-2 text-[8px] font-bold text-white"><span>SAVE 20%</span><span className="rounded-sm bg-yellow-300 px-1.5 text-[7px] text-slate-900">PROMO</span></div><div className="flex items-center justify-between gap-2 px-2.5 py-2"><span className="truncate text-[11px] font-semibold text-slate-900">Sugar 2kg</span><b className="shrink-0 text-[17px] leading-none text-red-600">Ksh 295</b></div></div></div>;
+  if (variant === 2) return <div className={frame}><div className="w-[82%] overflow-hidden rounded-sm border border-slate-500 bg-white"><div className="flex items-center justify-between bg-slate-800 px-2 py-1 text-[7px] font-bold text-white"><span>CASE × 24</span><span>WHL-2084</span></div><div className="flex items-center justify-between gap-2 px-2.5 pt-2"><span className="truncate text-[11px] font-semibold text-slate-900">Cooking Oil 2L</span><b className="shrink-0 text-[13px] text-slate-900">Ksh 3,720</b></div><div className="px-2.5 pb-2 text-[8px] text-slate-500">Batch #K26-09</div></div></div>;
+  if (variant === 3) return <div className={frame}><div className="w-[78%] rounded-sm border border-slate-500 bg-white px-2.5 py-2"><div className="flex items-center justify-between text-[11px] font-semibold text-slate-900"><span>Red Tomatoes</span><span className="font-mono text-[8px] font-normal">1.50 kg</span></div><div className="mt-2 border-t border-slate-200 pt-1.5"><div className="flex items-center justify-between text-[9px] text-slate-600"><span>Packed Dec 9</span><b className="text-[14px] text-slate-900">Ksh 180</b></div></div></div></div>;
+  if (variant === 4) return <div className={frame}><div className="w-[82%] rounded-sm border-2 border-slate-900 px-2.5 py-2 shadow-sm" style={{ backgroundColor: accent }}><div className="text-[7px] font-semibold uppercase tracking-wide text-slate-900">CLEARANCE · BUY 2 GET 1</div><div className="mt-1 truncate text-[15px] font-bold leading-tight text-slate-900">Biscuits Family Pack</div><div className="mt-1 text-[13px] font-bold text-slate-900">Ksh 140.00</div></div></div>;
+  if (variant === 5) return <div className={frame}><div className="w-[86%] rounded-sm border border-blue-500 bg-white px-2.5 py-2"><div className="text-[11px] font-semibold text-blue-700">Tiered Wholesale Pricing</div><div className="mt-1.5 space-y-1 text-[8px] text-slate-700"><div className="flex justify-between"><span>1–4 Cases</span><b>Ksh 3,720</b></div><div className="flex justify-between"><span>5+ Cases</span><b>Ksh 3,550</b></div></div></div></div>;
+  return <div className={frame}><div className="w-[80%] rounded-sm border bg-white p-2.5 shadow-sm" style={{ borderColor: accent }}><div className="truncate text-[11px] font-semibold text-slate-900">{template.name}</div><div className="mt-2 flex items-center justify-between"><span className="text-[8px] text-slate-500">Sample product</span><b className="text-[14px]" style={{ color: accent }}>Ksh 295</b></div><div className="mt-1.5 h-4 w-12" style={barcodeStyle} /></div></div>;
+}
+
+const LABEL_TEMPLATE_DESCRIPTIONS = [
+  'Compact adhesive tag for bottles, packets, and shelf edges.',
+  'Bold red header with Was/Now pricing for aisle endcaps.',
+  'Outer-box label with unit count, batch number, and case price.',
+  'Weight-based adhesive sticker with pack date and price per kg.',
+  'High-contrast yellow tag for BOGO deals and short-dated markdowns.',
+  'Shows single-carton vs. pallet volume discounts for cash-and-carry.',
+];
+
 function LabelTemplateLibrary() {
   const { can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
   const templates = useQuery({ queryKey: ['label-templates'], queryFn: () => api<{ data: SavedLabelTemplate[] }>('/hardware/labels/templates').then((r) => r.data) });
+  const [category, setCategory] = useState<'all' | SavedLabelTemplate['category']>('all');
+  const [paperSize, setPaperSize] = useState('all');
   const useTemplate = (t: SavedLabelTemplate) => {
     try { localStorage.setItem('afey.labelTemplate', JSON.stringify(t)); window.location.assign('/labels/batch'); }
     catch { toast.error('This browser cannot save the selected template'); }
   };
   const remove = async (t: SavedLabelTemplate) => {
-    if (!t._id || !window.confirm(`Delete the template “${t.name}”?`)) return;
-    try { await api(`/hardware/labels/templates/${t._id}`, { method: 'DELETE' }); await qc.invalidateQueries({ queryKey: ['label-templates'] }); await qc.invalidateQueries({ queryKey: ['labels-overview'] }); toast.success('Template deleted'); }
+    if (!t._id || !window.confirm('Delete the template "' + t.name + '"?')) return;
+    try { await api('/hardware/labels/templates/' + t._id, { method: 'DELETE' }); await qc.invalidateQueries({ queryKey: ['label-templates'] }); await qc.invalidateQueries({ queryKey: ['labels-overview'] }); toast.success('Template deleted'); }
     catch (e) { toast.error(e); }
   };
   const cards = [...LABEL_PRESETS.map((t, i) => ({ ...t, presetIndex: i })), ...(templates.data ?? []).map((t) => ({ ...t, presetIndex: -1 }))];
-  return <div><PageHeader title="Promotional & Shelf Label Library" subtitle="Choose a ready layout or customize and save your own." actions={<Link className="inline-flex items-center gap-2 rounded-sm bg-brand-500 px-4 py-2 text-sm font-semibold text-white" to="/labels/designer">New blank template</Link>} />
-    {templates.isLoading ? <Loading /> : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{cards.map((t, i) => <Card key={t._id ?? `preset-${i}`}><div className="mb-3 flex h-32 items-center justify-center rounded bg-slate-100 p-4 dark:bg-ink-800"><div className="flex h-20 w-40 flex-col justify-center border bg-white p-2 text-center shadow-sm" style={{ borderColor: t.color }}><strong className="truncate text-sm">{t.category === 'promo' ? t.headline : 'Product label'}</strong><span className="mt-1 truncate text-xs">{t.name}</span><b className="text-lg">Ksh 295</b></div></div><div className="flex items-center justify-between"><Badge tone={t.category === 'promo' ? 'amber' : t.category === 'wholesale' ? 'green' : 'blue'}>{t.category === 'promo' ? 'Promo tag' : t.category === 'wholesale' ? 'Wholesale case' : 'Sticky label'}</Badge><span className="text-xs text-ink-500">{t.widthMm} × {t.heightMm} mm</span></div><h2 className="mt-2 font-semibold">{t.name}</h2><p className="mt-1 min-h-10 text-xs text-ink-500">{t.mediaType.replace('_', ' ')} · {t.design} design</p><div className="mt-3 flex justify-between border-t border-ink-100 pt-3 dark:border-ink-800">{t.presetIndex >= 0 ? <Link className="text-sm text-brand-600 underline" to={`/labels/designer?preset=${t.presetIndex}`}>Customize</Link> : <Link className="text-sm text-brand-600 underline" to={`/labels/designer?id=${t._id}`}>Customize</Link>}<div className="flex gap-2">{t._id && can('products.manage') && <Button size="sm" variant="ghost" onClick={() => remove(t)}>Delete</Button>}<Button size="sm" onClick={() => useTemplate(t)}>Use template</Button></div></div></Card>)}</div>}
+  const counts = {
+    all: cards.length,
+    sticky: cards.filter((t) => t.category === 'sticky').length,
+    promo: cards.filter((t) => t.category === 'promo').length,
+    wholesale: cards.filter((t) => t.category === 'wholesale').length,
+  };
+  const filters: { key: 'all' | SavedLabelTemplate['category']; label: string; count: number }[] = [
+    { key: 'all', label: 'All Templates', count: counts.all },
+    { key: 'sticky', label: 'Sticky Shelf & Barcode', count: counts.sticky },
+    { key: 'promo', label: 'Supermarket Promo', count: counts.promo },
+    { key: 'wholesale', label: 'Wholesale & Carton', count: counts.wholesale },
+  ];
+  const sizes = [...new Set(cards.map((t) => t.widthMm + 'x' + t.heightMm))].sort((a, b) => {
+    const [aw, ah] = a.split('x').map(Number);
+    const [bw, bh] = b.split('x').map(Number);
+    return aw! * ah! - bw! * bh!;
+  });
+  const visible = cards.filter((t) =>
+    (category === 'all' || t.category === category) &&
+    (paperSize === 'all' || (t.widthMm + 'x' + t.heightMm) === paperSize));
+  const description = (index: number, t: SavedLabelTemplate) => index >= 0
+    ? LABEL_TEMPLATE_DESCRIPTIONS[index]
+    : (t.category === 'promo' ? 'Promotional' : t.category === 'wholesale' ? 'Carton and bulk' : 'Retail shelf') + ' label, ready to customize for your products.';
+  return <div>
+    <PageHeader title="Promotional & Shelf Label Library" subtitle="Choose a ready layout or customize and save your own." actions={<Link className="inline-flex items-center gap-2 rounded-sm bg-brand-500 px-4 py-2 text-sm font-semibold text-white" to="/labels/designer">New blank template</Link>} />
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter label templates">
+        {filters.map((f) => <button key={f.key} type="button" role="tab" aria-selected={category === f.key} onClick={() => setCategory(f.key)}
+          className={'rounded-md border px-3 py-2 text-xs font-semibold transition ' + (category === f.key ? 'border-brand-600 bg-brand-600 text-white' : 'border-ink-200 bg-white text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-200')}>{f.label} ({f.count})</button>)}
+      </div>
+      <select aria-label="Filter by paper size" value={paperSize} onChange={(e) => setPaperSize(e.target.value)}
+        className="h-9 min-w-36 rounded-md border border-ink-200 bg-white px-3 text-xs font-medium text-ink-700 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-200">
+        <option value="all">All Paper Sizes</option>
+        {sizes.map((size) => <option key={size} value={size}>{size.replace('x', ' × ')} mm</option>)}
+      </select>
+    </div>
+    {templates.isLoading ? <Loading /> : visible.length ? <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+      {visible.map((t) => <Card key={t._id ?? 'preset-' + t.presetIndex} className="h-full">
+        <LabelTemplatePreview template={t} variant={t.presetIndex} />
+        <div className="mt-3 flex items-center justify-between">
+          <Badge tone={t.category === 'promo' ? 'amber' : t.category === 'wholesale' ? 'green' : 'blue'}>{t.category === 'promo' ? 'Promo tag' : t.category === 'wholesale' ? 'Wholesale case' : 'Sticky label'}</Badge>
+          <span className="font-mono text-[10px] text-ink-500">{t.widthMm} × {t.heightMm}mm</span>
+        </div>
+        <h2 className="mt-1.5 text-sm font-semibold leading-snug">{t.name}</h2>
+        <p className="mt-1 min-h-9 text-[11px] leading-relaxed text-ink-500">{description(t.presetIndex, t)}</p>
+        <div className="mt-2 flex items-center justify-between border-t border-ink-100 pt-2 dark:border-ink-800">
+          {t.presetIndex >= 0
+            ? <Link className="text-[11px] font-medium text-brand-600 hover:underline" to={'/labels/designer?preset=' + t.presetIndex}>Customize</Link>
+            : <Link className="text-[11px] font-medium text-brand-600 hover:underline" to={'/labels/designer?id=' + t._id}>Customize</Link>}
+          <div className="flex items-center gap-1.5">
+            {t._id && can('products.manage') && <Button size="sm" variant="ghost" onClick={() => remove(t)}>Delete</Button>}
+            <Button size="sm" onClick={() => useTemplate(t)}>Use template</Button>
+          </div>
+        </div>
+      </Card>)}
+    </div> : <Card><div className="py-8 text-center text-sm text-ink-500">No templates match these filters.</div></Card>}
   </div>;
 }
-
 function LabelJobHistory() {
   const [page, setPage] = useState(1);
   const toast = useToast();
@@ -719,5 +796,5 @@ export function LabelsPage({ mode = 'hub' }: { mode?: string }) {
     if (mode !== 'batch') return undefined;
     try { return JSON.parse(localStorage.getItem('afey.labelTemplate') ?? 'null') || undefined; } catch { return undefined; }
   });
-  return <div className="max-w-[1400px]"><LabelViewNav mode={mode} />{mode === 'designer' ? <LabelTemplateDesigner /> : mode === 'batch' ? <LabelBatchQueue template={template} /> : mode === 'jobs' ? <LabelJobHistory /> : mode === 'templates' ? <LabelTemplateLibrary /> : <LabelHub />}</div>;
+  return <div className="max-w-[1400px]">{mode !== 'templates' && <LabelViewNav mode={mode} />}{mode === 'designer' ? <LabelTemplateDesigner /> : mode === 'batch' ? <LabelBatchQueue template={template} /> : mode === 'jobs' ? <LabelJobHistory /> : mode === 'templates' ? <LabelTemplateLibrary /> : <LabelHub />}</div>;
 }

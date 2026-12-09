@@ -659,8 +659,14 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
             <Icon name="search" className="absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-ink-400" />
             <input ref={searchRef} autoFocus value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (e.currentTarget.value.trim()) onScan(e.currentTarget.value); else pay('cash'); } if (e.key === 'Escape') setSearch(''); }}
               placeholder="Scan barcode or search name / SKU" aria-label="Scan or search products"
-              className={cx('w-full rounded-md border-2 border-ink-800 bg-white py-2.5 pl-11 pr-14 text-[15px] font-medium shadow-sm placeholder:font-normal placeholder:text-ink-400 focus:border-brand-500 focus:outline-none focus:ring-4 focus:ring-brand-500/15 dark:border-ink-600 dark:bg-ink-900', big && 'py-3.5 text-base')} />
-            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 text-[11px] font-semibold text-ink-500 dark:border-ink-700 dark:bg-ink-800">F2</kbd>
+              className={cx('w-full rounded-md border-2 border-ink-800 bg-white py-2.5 pl-11 pr-24 text-[15px] font-medium shadow-sm placeholder:font-normal placeholder:text-ink-400 focus:border-brand-500 focus:outline-none focus:ring-4 focus:ring-brand-500/15 dark:border-ink-600 dark:bg-ink-900', big && 'py-3.5 text-base')} />
+            {search.trim() ? <>
+              <kbd className="absolute right-11 top-1/2 -translate-y-1/2 rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 text-[11px] font-semibold text-ink-500 dark:border-ink-700 dark:bg-ink-800">F2</kbd>
+              <button type="button" aria-label="Clear barcode or product search" title="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => { setSearch(''); searchRef.current?.focus(); }}
+                className="absolute right-2 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-ink-500 hover:bg-ink-100 hover:text-ink-800 focus:outline-none focus:ring-2 focus:ring-brand-500 dark:hover:bg-ink-800 dark:hover:text-white">
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            </> : <kbd className="absolute right-3 top-1/2 -translate-y-1/2 rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 text-[11px] font-semibold text-ink-500 dark:border-ink-700 dark:bg-ink-800">F2</kbd>}
             {search.length >= 2 && (
               <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-[55vh] overflow-y-auto rounded-md border border-ink-100 bg-white shadow-xl dark:border-ink-700 dark:bg-ink-900" role="listbox" aria-label="Matching products">
                 {results.isFetching && <div className="p-3"><Spinner className="h-4 w-4" /></div>}
@@ -1800,6 +1806,21 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
   const print = async () => {
     setPrintState({ state: 'printing' });
     try {
+      // Give DigiTax up to two seconds to return the CU signature so the automatic print can include it.
+      // Printing continues on timeout; a later manual reprint uses the latest fiscal receipt.
+      if (sale.etims?.device === 'digitax' && FISCAL_WAITING.includes(sale.etims?.status)) {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const remaining = deadline - Date.now();
+          const refreshed = await api<{ data: any }>(`/sales/${sale._id}`, { signal: AbortSignal.timeout(Math.min(400, remaining)) }).then((r) => r.data).catch(() => null);
+          if (refreshed) {
+            setSale(refreshed);
+            if (refreshed.etims?.status === 'signed' || !FISCAL_WAITING.includes(refreshed.etims?.status)) break;
+          }
+          const pause = Math.min(250, deadline - Date.now());
+          if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        }
+      }
       // The drawer already opened with the sale: the receipt must not kick it again.
       const how = await printReceipt(sale._id, { tillId, openDrawer: !drawerOpened.current && cashSale });
       setPrintState({ state: how === 'printer' ? 'done' : 'browser' });
@@ -1847,17 +1868,20 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
           logo={paidWith === 'mpesa' ? <MpesaMark className="h-8" /> : undefined}>
           {sale.changeCents > 0 && <div className="pay-pop mt-1 text-xl font-semibold text-emerald-700" style={{ animationDelay: '0.45s' }}>Change: {money(sale.changeCents)}</div>}
         </PaySuccess>
-        {sale.etims?.device === 'digitax' && sale.etims.status === 'signed' && <div className="mt-3 rounded-lg border border-ink-200 p-3 text-left text-xs dark:border-ink-700">
-          <div className="mb-2 font-semibold">SCU INFORMATION</div>
-          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
-            <dt className="text-ink-500">Date</dt><dd>{[sale.etims.digitaxDate, sale.etims.digitaxTime].filter(Boolean).join(' ')}</dd>
-            <dt className="text-ink-500">Control Unit Number</dt><dd className="break-all font-mono">{sale.etims.digitaxSerialNo}</dd>
-            <dt className="text-ink-500">Invoice Number</dt><dd className="break-all font-mono">{sale.etims.digitaxInvoiceNo}</dd>
-            <dt className="text-ink-500">Internal Data</dt><dd className="break-all font-mono">{sale.etims.intrlData}</dd>
-            <dt className="text-ink-500">Receipt Signature</dt><dd className="break-all font-mono">{sale.etims.rcptSign}</dd>
-            <dt className="text-ink-500">Receipt Number</dt><dd className="font-mono">{sale.etims.rcptNo}</dd>
-          </dl>
-        </div>}
+        {sale.etims?.device === 'digitax' && sale.etims.status === 'signed' && <section className="mt-4 overflow-hidden rounded-xl border border-emerald-200 bg-white text-left shadow-sm dark:border-emerald-900 dark:bg-ink-900" aria-label="Signed SCU information">
+          <div className="flex items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-900 dark:bg-emerald-950/40">
+            <div><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-700 dark:text-emerald-300">KRA eTIMS</div><h3 className="mt-0.5 text-sm font-semibold text-ink-900 dark:text-white">SCU receipt information</h3></div>
+            <Badge tone="green">Signed</Badge>
+          </div>
+          <div className="grid grid-cols-2 gap-2 p-3 text-xs">
+            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Date and time</div><div className="mt-1 font-semibold text-ink-900 dark:text-white">{[sale.etims.digitaxDate, sale.etims.digitaxTime].filter(Boolean).join(' ')}</div></div>
+            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Control unit number</div><div className="mt-1 break-all font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.digitaxSerialNo}</div></div>
+            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Invoice number</div><div className="mt-1 break-all font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.digitaxInvoiceNo}</div></div>
+            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Receipt number</div><div className="mt-1 font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.rcptNo}</div></div>
+            <div className="col-span-2 rounded-lg border border-ink-100 px-3 py-2 dark:border-ink-800"><div className="text-ink-500">Internal data</div><div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink-800 dark:text-ink-200">{sale.etims.intrlData}</div></div>
+            <div className="col-span-2 rounded-lg border border-ink-100 px-3 py-2 dark:border-ink-800"><div className="text-ink-500">Receipt signature</div><div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink-800 dark:text-ink-200">{sale.etims.rcptSign}</div></div>
+          </div>
+        </section>}
       </div>
       <div className="mt-4 space-y-2">
         {printState && <PrintingVisual state={printState.state} message={printState.message} />}

@@ -36,7 +36,7 @@ For every product that can appear on a taxable receipt:
 5. Save the product. In **KRA eTIMS**, use **Register all products** for initial setup, or let checkout register an item when it is first needed.
 6. Wait for DigiTax/KRA to return a completed item and its real eTIMS item code. A queued or submitted item is not ready to invoice. AfeyPOS stores a per-integration item mapping and uses the AfeyPOS product ID as the item barcode for lookup and callbacks.
 
-A product cannot be silently omitted from a DigiTax invoice. If an invoiced product is excluded from eTIMS or lacks a valid classification, correct its mapping before retrying the transaction. Item stock quantity is sent when a stock-tracked item is first created; AfeyPOS does not claim ongoing two-way inventory synchronization with DigiTax.
+Products marked **Send this product to KRA (eTIMS)** off are omitted from fiscal submissions for DigiTax and other eTIMS providers. They remain part of the AfeyPOS sale and do not block checkout. At least one non-excluded product is needed to create a fiscal invoice; required mappings for the items that are sent must still be complete. Item stock quantity is sent when a stock-tracked item is first created; AfeyPOS does not claim ongoing two-way inventory synchronization with DigiTax.
 
 ### Choose a DigiTax item class
 
@@ -74,7 +74,7 @@ Common codes from the DigiTax guide:
 2. The worker resolves each product's completed DigiTax item mapping and builds the sale from the saved quantities, prices, discounts, VAT, payment method, customer PIN/name, branch integration, and sale date.
 3. AfeyPOS records that the request may have reached DigiTax before sending it. Automatic sale submission is capped at three create requests in total and reuses the same trader reference. It only resends when the prior request is known to have been rejected or not reached DigiTax.
 4. After a queued response, AfeyPOS makes up to three quick status checks by the returned ID or trader reference. It continues durable status checks in the background if DigiTax is still pending. A callback only wakes a status check; AfeyPOS fetches the authoritative record before changing the fiscal state. An uncertain create request is never blindly repeated because that could create a duplicate invoice.
-5. The sale is marked signed only after DigiTax reports `COMPLETED` and provides the invoice number, receipt signature, internal data, and eTIMS URL. AfeyPOS stores those values and prints them on the receipt.
+5. The sale is marked signed only after DigiTax reports `COMPLETED` and provides the invoice number, receipt signature, internal data, and eTIMS URL. AfeyPOS stores those values and prints them on the receipt. When automatic receipt printing starts while a DigiTax sale is pending, the till waits up to two seconds for the signature so they can be printed together; if DigiTax is still pending, receipt printing continues and a later reprint includes the signature.
 
 A queued, pending, submitted, incomplete, or unknown result is not a signed KRA invoice. AfeyPOS shows a pending/reconciliation state and does not invent a KRA invoice number or signature.
 

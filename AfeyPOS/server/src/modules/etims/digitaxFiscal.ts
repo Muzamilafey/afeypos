@@ -146,7 +146,8 @@ async function digitaxItems(lines: any[], cfg: Cfg, getAmounts: (line: any) => {
   for (const line of lines) {
     const product: any = products.get(String(line.productId));
     if (!product) throw new IntegrationError('A sale product was removed before DigiTax submission; contact an administrator.', undefined, undefined, false);
-    if (product.etims?.doNotSend) throw new IntegrationError(`Product ${product.name} is excluded from eTIMS. DigiTax invoice lines cannot be omitted; map it to the correct KRA tax type or resolve the exclusion before submission.`, undefined, undefined, false);
+    // Keep the product on the POS sale and stock movement, but omit it from every fiscal provider payload.
+    if (product.etims?.doNotSend) continue;
     const mapped = await ensureDigitaxItem(product, cfg, { refreshByBarcode: options.refreshItemIds });
     const amounts = getAmounts(line);
     const code = digitaxTaxType(amounts.rateBp, product.etims?.taxTyCd);

@@ -121,16 +121,9 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
     }
     return;
   }
-  // DigiTax invoices cannot omit a sale line. Reject checkout before committing a sale with excluded items.
-  if (cfg.provider === 'digitax') {
-    const sale: any = await Sale.findById(saleId, { lines: 1 }).lean();
-    const ids = (sale?.lines ?? []).map((line: any) => line.productId).filter(Boolean);
-    const excluded = new Set((await Product.find({ _id: { $in: ids }, 'etims.doNotSend': true }, { _id: 1 }).lean()).map((p: any) => String(p._id)));
-    if (excluded.size) throw new IntegrationError('This sale includes a product excluded from KRA eTIMS. Map every DigiTax invoice line to a KRA item before completing the sale.', undefined, { productIds: [...excluded] }, false);
-  } else if (!(await saleHasSendableLine(saleId))) {
-    // Other fiscal providers retain the existing option to leave excluded lines off the tax receipt.
-    return;
-  }
+  // Product exclusions apply consistently to every fiscal provider. If every item is excluded,
+  // the sale remains a normal POS sale and no empty fiscal document is queued.
+  if (!(await saleHasSendableLine(saleId))) return;
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
   const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('sale', saleId) : undefined;
