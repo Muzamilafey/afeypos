@@ -23,6 +23,7 @@ router.use(fiscalRoutes);
 router.post('/settings/integrations/:id/etims/initialize', requirePermission('integrations.manage'), async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'etims' });
   if (!cfg) throw notFound('eTIMS configuration');
+  if (cfg.provider === 'etr') throw new AppError(501, 'TIMS_ADAPTER_UNAVAILABLE', 'This legacy ETR configuration belongs to TIMS. No approved manufacturer adapter is installed, so no device or fiscal request was sent.');
   if (!(cfg.provider === 'etr' && cfg.settings?.connection === 'tremol_g03') && (cfg.settings?.initializedAt || cfg.settings?.sdcId || openSecrets(cfg).cmcKey)) {
     throw new AppError(409, 'ETIMS_ALREADY_INITIALIZED', 'This configuration already has an initialized fiscal device. Do not initialize it again because the device counters or KRA key may advance. Disable it and create a replacement integration if the device needs to be initialized again.');
   }

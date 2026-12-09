@@ -66,6 +66,36 @@ const etimsSubmissionSchema = new Schema(
   { _id: false },
 );
 
+/** Legacy KRA TIMS control-unit submission. Kept separate from eTIMS fields and counters. */
+const timsSubmissionSchema = new Schema(
+  {
+    status: { type: String, enum: ['pending', 'processing', 'signed', 'rejected', 'failed', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation'], default: 'pending' },
+    configId: ObjectId,
+    invcNo: Number,
+    rptNo: Number,
+    cuInvoiceNo: String,
+    cuSerial: String,
+    rcptNo: Number,
+    intrlData: String,
+    rcptSign: String,
+    qrUrl: String,
+    fiscalDateTime: String,
+    simulated: { type: Boolean, default: false },
+    attempts: { type: Number, default: 0 },
+    error: String,
+    signedAt: Date,
+    claimUntil: Date,
+    lastAttemptAt: Date,
+    statusChangedAt: Date,
+    via: { type: String, enum: ['device', 'status_query', 'manual'] },
+    resendConfirmedBy: ObjectId,
+    reconciledBy: ObjectId,
+    reconciledAt: Date,
+    reconcileNote: String,
+  },
+  { _id: false },
+);
+
 const saleLineSchema = new Schema({
   productId: { type: ObjectId, required: true },
   sku: String,
@@ -149,6 +179,7 @@ const saleSchema = new Schema(
     notes: String,
     commissionCents: { type: Number, default: 0 },
     etims: { type: etimsSubmissionSchema, default: undefined },
+    tims: { type: timsSubmissionSchema, default: undefined },
     completedAt: { type: Date, default: () => new Date() },
     voidedAt: Date,
     voidedBy: ObjectId,
@@ -164,6 +195,8 @@ saleSchema.index({ tenantId: 1, shiftId: 1 });
 saleSchema.index({ tenantId: 1, 'lines.serials': 1 });
 saleSchema.index({ tenantId: 1, 'etims.status': 1, completedAt: 1 }, { partialFilterExpression: { 'etims.status': { $type: 'string' } } });
 saleSchema.index({ tenantId: 1, 'etims.configId': 1, 'etims.invcNo': 1 }, { partialFilterExpression: { 'etims.invcNo': { $type: 'number' } } });
+saleSchema.index({ tenantId: 1, 'tims.status': 1, completedAt: 1 }, { partialFilterExpression: { 'tims.status': { $type: 'string' } } });
+saleSchema.index({ tenantId: 1, 'tims.configId': 1, 'tims.invcNo': 1 }, { unique: true, partialFilterExpression: { 'tims.invcNo': { $type: 'number' } } });
 export const Sale = tenantModel('Sale', saleSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
 export type SaleDoc = InstanceType<typeof Sale>;
 
@@ -190,6 +223,7 @@ const saleReturnSchema = new Schema(
     /** M-Pesa refund sent back to the customer's phone with B2C (draft until approved). */
     payoutId: ObjectId,
     etims: { type: etimsSubmissionSchema, default: undefined },
+    tims: { type: timsSubmissionSchema, default: undefined },
   },
   { timestamps: true },
 );
@@ -198,6 +232,8 @@ saleReturnSchema.index({ tenantId: 1, clientRequestId: 1 }, { unique: true });
 saleReturnSchema.index({ tenantId: 1, createdAt: -1 });
 saleReturnSchema.index({ tenantId: 1, saleId: 1 });
 saleReturnSchema.index({ tenantId: 1, 'etims.status': 1, createdAt: 1 }, { partialFilterExpression: { 'etims.status': { $type: 'string' } } });
+saleReturnSchema.index({ tenantId: 1, 'tims.status': 1, createdAt: 1 }, { partialFilterExpression: { 'tims.status': { $type: 'string' } } });
+saleReturnSchema.index({ tenantId: 1, 'tims.configId': 1, 'tims.invcNo': 1 }, { unique: true, partialFilterExpression: { 'tims.invcNo': { $type: 'number' } } });
 export const SaleReturn = tenantModel('SaleReturn', saleReturnSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
 
 const salesDocumentSchema = new Schema(

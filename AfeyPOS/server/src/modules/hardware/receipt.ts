@@ -32,6 +32,7 @@ interface ReceiptSale {
   status?: string;
   loyalty?: { earned?: number | null; redeemed?: number | null } | null;
   etims?: { status?: string | null; simulated?: boolean | null; invcNo?: number | null; rcptNo?: number | null; totRcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; sdcId?: string | null; mrcNo?: string | null; sdcDateTime?: string | null; qrUrl?: string | null; device?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null; traderInvoiceNumber?: string | null; digitaxInvoiceNo?: string | null; digitaxSerialNo?: string | null; digitaxDate?: string | null; digitaxTime?: string | null; digitaxOfflineUrl?: string | null; digitaxId?: string | null } | null;
+  tims?: { status?: string | null; simulated?: boolean | null; invcNo?: number | null; rcptNo?: number | null; intrlData?: string | null; rcptSign?: string | null; cuInvoiceNo?: string | null; cuSerial?: string | null; fiscalDateTime?: string | null; qrUrl?: string | null } | null;
 }
 
 export interface ReceiptOptions {
@@ -119,7 +120,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
       '',
       'Control Unit Info',
       ...wrap(' Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
-      ...wrap(' Invoice No.: ', String(e.invcNo ?? '')),
+      ...wrap(' Simulator Invoice No.: ', String(e.invcNo ?? '')),
       ...wrap(' Receipt No.: ', String(e.rcptNo ?? '')),
       ...wrap(' signature: ', e.rcptSign ?? ''),
       ...(e.sdcDateTime ? [pad(' date', etimsTime(e.sdcDateTime), width)] : []),
@@ -131,7 +132,7 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
       ? new Date(e.sdcDateTime).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', hour12: false })
       : etimsTime(e.sdcDateTime);
     return [
-      'KRA TIMS · ETR',
+      'CU INFO',
       ...wrap('CU Serial No.: ', e.cuSerial ?? e.sdcId ?? ''),
       ...wrap('CU Invoice No.: ', e.cuInvoiceNo ?? ''),
       ...(when ? [pad('Date', when, width)] : []),
@@ -146,6 +147,22 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     pad('Date', etimsTime(e.sdcDateTime), width),
     ...wrap('Internal data: ', e.intrlData ?? ''),
     ...wrap('Receipt signature: ', e.rcptSign ?? ''),
+  ];
+}
+
+/** TIMS details are printed only after the control unit returned a real CU invoice number. */
+export function timsLines(sale: ReceiptSale, width: number): string[] {
+  const t = sale.tims;
+  if (!t || t.status !== 'signed' || t.simulated) return [];
+  return [
+    '', '-'.repeat(width), pad('CU INFO', 'SIGNED', width), '-'.repeat(width),
+    pad('Invoice No.:', t.cuInvoiceNo ?? '', width),
+    ...(t.rcptNo != null ? [pad('Receipt No.:', String(t.rcptNo), width)] : []),
+    pad('Control Unit:', t.cuSerial ?? '', width),
+    ...(t.fiscalDateTime ? [pad('Date:', etimsTime(t.fiscalDateTime), width)] : []),
+    ...(t.intrlData ? ['Internal Data:', ...wrapText(t.intrlData, Math.max(1, width - 2)).map((line) => `  ${line}`)] : []),
+    ...(t.rcptSign ? ['Receipt Signature:', ...wrapText(t.rcptSign, Math.max(1, width - 2)).map((line) => `  ${line}`)] : []),
+    '-'.repeat(width),
   ];
 }
 
@@ -256,7 +273,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   }
   const custom = (pos: 'top' | 'bottom') => s.customFields.filter((f) => f.position === pos && (f.label || f.value)).map((f): [string, string] => [f.label, f.value]);
   const banner: string[] = [];
-  if (sale.etims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
+  if (sale.etims?.simulated || sale.tims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
   if (opts.reprint) banner.push('*** REPRINT ***');
   if (sale.status === 'voided') banner.push('*** VOIDED ***');
 
@@ -273,7 +290,9 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     savings: s.show.savings && saved > 0 ? `You saved ${m(saved)} today!` : '',
     loyalty,
     customerBalance: s.show.customer && opts.customer ? m(opts.customer.balanceCents ?? 0) : '',
-    qrUrl: sale.etims?.device === 'digitax' && sale.etims.status !== 'signed'
+    qrUrl: sale.tims?.status === 'signed' && !sale.tims.simulated && s.show.qr && sale.tims.qrUrl
+      ? sale.tims.qrUrl
+      : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed'
       ? (s.show.qr && sale.etims.digitaxOfflineUrl ? sale.etims.digitaxOfflineUrl : '')
       : ((s.show.qr || sale.etims?.simulated) && sale.etims?.status === 'signed' && sale.etims.qrUrl ? sale.etims.qrUrl : ''),
     message: s.message.trim(),
@@ -338,10 +357,10 @@ function textLines(model: ReceiptModel, sale: ReceiptSale, width: number): TextL
     kv(model.loyalty);
   }
   if (model.savings) push(model.savings, { bold: true, center: true });
-  const etims = etimsLines(sale, width);
-  if (etims.length) {
+  const fiscal = sale.tims ? timsLines(sale, width) : etimsLines(sale, width);
+  if (fiscal.length) {
     push(rule);
-    etims.forEach((l) => push(l));
+    fiscal.forEach((l) => push(l));
   }
   if (model.bottom.length) {
     push(rule);
@@ -431,13 +450,13 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const fontPx = { small: 11, normal: 12.5, large: 14 }[s.fontSize];
   const kv = (pairs: [string, string][], cls = '') => pairs.map(([k, v]) => `<div class="kv ${cls}"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
   const rule = '<div class="rule"></div>';
-  const signedFiscalReceipt = sale.etims?.status === 'signed' && !sale.etims.simulated;
+  const signedFiscalReceipt = (sale.etims?.status === 'signed' && !sale.etims.simulated) || (sale.tims?.status === 'signed' && !sale.tims.simulated);
   let qrSvg = '';
   if (model.qrUrl) {
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    const qrCaption = sale.etims?.simulated ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
+    const qrCaption = sale.etims?.simulated || sale.tims?.simulated ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
     qrSvg = `<div class="qr${signedFiscalReceipt ? ' fiscal-qr' : ''}">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
@@ -447,7 +466,8 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
        <td class="c">${esc(it.qty)}</td>${s.show.unitPrice ? `<td class="r">${esc(it.unitPrice)}</td>` : ''}<td class="r">${esc(it.total)}</td></tr>`).join('');
   const head = compact ? '' : `<thead><tr><th class="l">Item</th><th class="c">Qty</th>${s.show.unitPrice ? '<th class="r">Price</th>' : ''}<th class="r">Total</th></tr></thead>`;
   const grand = model.totals.find((t) => t.grand)!;
-  const etims = etimsLines(sale, 40);
+  const etims = sale.tims ? timsLines(sale, 40) : etimsLines(sale, 40);
+  const signedTims = sale.tims?.status === 'signed' && !sale.tims.simulated;
   const signedDigitax = sale.etims?.device === 'digitax' && sale.etims.status === 'signed';
   const digitaxValue = (value?: string | number | null) => esc(value == null || value === '' ? '-' : String(value));
   const digitaxRow = (label: string, value?: string | number | null) => `<div class="fiscal-row"><span>${esc(label)}</span><strong>${digitaxValue(value)}</strong></div>`;
@@ -457,10 +477,23 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
       ${digitaxRow('Invoice number', sale.etims?.digitaxInvoiceNo)}
       ${digitaxRow('Receipt number', sale.etims?.rcptNo)}
       ${digitaxRow('Control unit', sale.etims?.digitaxSerialNo)}
-      ${digitaxRow('Date and time', [sale.etims?.digitaxDate, sale.etims?.digitaxTime].filter(Boolean).join(' '))}
+      ${(sale.etims?.digitaxDate || sale.etims?.digitaxTime) ? digitaxRow('Date and time', [sale.etims?.digitaxDate, sale.etims?.digitaxTime].filter(Boolean).join(' ')) : ''}
     </div>
     <div class="fiscal-code"><span>Internal data</span><code>${digitaxValue(sale.etims?.intrlData)}</code></div>
     <div class="fiscal-code"><span>Receipt signature</span><code>${digitaxValue(sale.etims?.rcptSign)}</code></div>
+  </section>` : '';
+  const timsValue = (value?: string | number | null) => esc(value == null || value === '' ? '-' : String(value));
+  const timsRow = (label: string, value?: string | number | null) => `<div class="fiscal-row"><span>${esc(label)}</span><strong>${timsValue(value)}</strong></div>`;
+  const timsReceipt = signedTims ? `<section class="fiscal" aria-label="Control unit information">
+    <div class="fiscal-head"><strong>CU INFO</strong><span>Signed receipt</span></div>
+    <div class="fiscal-rows">
+      ${timsRow('Invoice number', sale.tims?.cuInvoiceNo)}
+      ${sale.tims?.rcptNo != null ? timsRow('Receipt number', sale.tims.rcptNo) : ''}
+      ${timsRow('Control unit', sale.tims?.cuSerial)}
+      ${timsRow('Date and time', etimsTime(sale.tims?.fiscalDateTime))}
+    </div>
+    ${sale.tims?.intrlData ? `<div class="fiscal-code"><span>Internal data</span><code>${timsValue(sale.tims.intrlData)}</code></div>` : ''}
+    ${sale.tims?.rcptSign ? `<div class="fiscal-code"><span>Receipt signature</span><code>${timsValue(sale.tims.rcptSign)}</code></div>` : ''}
   </section>` : '';
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(receiptDisplayNumber(sale.number))}</title><style>
@@ -474,12 +507,14 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .title{text-align:center;font-weight:700;margin:6px 0 4px}.banner{text-align:center;font-weight:700}
   .sec{margin:6px 0}.rule{margin:6px 0}
   .kv{display:flex;justify-content:space-between;gap:8px}.kv span:last-child{text-align:right}
-  .receipt-meta{margin:5px 0 7px;padding:4px 6px;border:1px solid #d9dee7;border-radius:3px;background:#fafbfc}
-  .receipt-meta-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dotted #d9dee7;line-height:1.25}
+  .receipt-meta{margin:6px 0 8px;padding:4px 7px;border:1px solid #b9cde4;border-radius:5px;background:linear-gradient(135deg,#f4f9ff,#fff 62%,#f4f8fb);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .receipt-meta-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:2.5px 0;border-bottom:1px dotted #cbd7e4;line-height:1.25}
   .receipt-meta-row:last-child{border-bottom:0}
-  .receipt-meta-row span:first-child{flex:0 0 29%;color:#596579;font-size:.84em}
-  .receipt-meta-row span:last-child{flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
-  .receipt-meta-row:first-child span{font-weight:700}
+  .receipt-meta-row span:first-child{flex:0 0 31%;color:#52667d;font-size:.8em;letter-spacing:.01em}
+  .receipt-meta-row span:last-child{flex:1;min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600;color:#172b45}
+  .receipt-meta-row:first-child{font-size:1.04em}
+  .receipt-meta-row:first-child span{font-weight:750;color:#14263b}
+  @media print{.receipt-meta{background:#f5f8fc!important;border-color:#879bb0}}
   table.items{width:100%;border-collapse:collapse}.items td,.items th{padding:2px 0;vertical-align:top}.items td+td,.items th+th{padding-left:6px}
   .iname{font-weight:600}
   .grand{font-weight:800}.grandbox{margin:4px 0}
@@ -487,7 +522,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .savings{text-align:center;font-weight:700;margin:6px 0}
   .msg{text-align:center;font-weight:700}
   .qr{text-align:center;margin:8px 0}.qr svg{width:32mm;height:32mm}
-  .qr.fiscal-qr{margin:4px 0 3px}.qr.fiscal-qr svg{width:24mm;height:24mm}.qr.fiscal-qr .small{font-size:.72em;margin-top:1px}
+  .qr.fiscal-qr{margin:3px 0 2px}.qr.fiscal-qr svg{width:18mm;height:18mm}.qr.fiscal-qr .small{font-size:.68em;margin-top:1px}
   .bc{text-align:center;margin:8px 0 2px}.bc svg{max-width:85%;height:12mm}
   .etims{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8em;word-break:break-all}
   .fiscal{margin:4px 0;border:1px solid #222;padding:4px 5px;font-size:.9em;line-height:1.25;break-inside:avoid;page-break-inside:avoid}
@@ -520,7 +555,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   ${model.taxSummary.length ? `${rule}<table class="items tax small"><thead><tr><th class="l">VAT summary</th><th class="r">Taxable</th><th class="r">Tax</th></tr></thead><tbody>${model.taxSummary.map((t) => `<tr><td>${esc(t.label)}</td><td class="r">${esc(t.taxable)}</td><td class="r">${esc(t.tax)}</td></tr>`).join('')}</tbody></table>` : ''}
   ${model.loyalty.length ? `${rule}<div class="sec">${kv(model.loyalty)}</div>` : ''}
   ${model.savings ? `<div class="savings">${esc(model.savings)}</div>` : ''}
-  ${signedDigitax ? `${rule}${digitaxReceipt}` : etims.length ? `${rule}<div class="etims">${etims.map(esc).join('<br>')}</div>` : ''}
+  ${signedTims ? `${rule}${timsReceipt}` : signedDigitax ? `${rule}${digitaxReceipt}` : etims.length ? `${rule}<div class="etims">${etims.map(esc).join('<br>')}</div>` : ''}
   ${qrSvg}
   ${model.bottom.length ? `${rule}<div class="sec">${kv(model.bottom)}</div>` : ''}
   ${model.message ? `<div class="msg sec">${nl(model.message)}</div>` : ''}
@@ -573,6 +608,7 @@ interface ReceiptReturn {
   reason?: string | null;
   isVoid?: boolean | null;
   etims?: ReceiptSale['etims'];
+  tims?: ReceiptSale['tims'];
 }
 
 /** A return printed as a credit note: same layout as a receipt, refund lines and the KRA block of the credit note. */
@@ -583,7 +619,7 @@ export function creditNoteAsReceipt(ret: ReceiptReturn, sale: { number: string }
     header: `CREDIT NOTE ${ret.number}\nFor receipt ${receiptDisplayNumber(sale.number)}${ret.reason ? `\nReason: ${ret.reason}` : ''}`,
     sale: {
       number: ret.number, completedAt: ret.createdAt, lines, totalCents: ret.refundCents ?? 0, taxCents: ret.lines.reduce((a, l) => a + (l.taxCents ?? 0), 0),
-      payments: [{ method: `refund ${method}`, amountCents: ret.refundCents ?? 0 }], etims: ret.etims,
+      payments: [{ method: `refund ${method}`, amountCents: ret.refundCents ?? 0 }], etims: ret.etims, tims: ret.tims,
     },
   };
 }

@@ -85,6 +85,11 @@ const productSchema = z.object({
     qtyUnitCd: z.string().trim().max(5).optional(),
     doNotSend: z.boolean().optional(),
   }).optional(),
+  fiscal: z.object({ doNotSend: z.boolean().optional() }).optional(),
+  tims: z.object({
+    taxCode: z.enum(['A', 'B', 'C', 'D', 'E']).optional().or(z.literal('')),
+    hsCode: z.string().trim().max(20).optional().or(z.literal('')),
+  }).optional(),
 });
 
 const createSchema = productSchema.extend({

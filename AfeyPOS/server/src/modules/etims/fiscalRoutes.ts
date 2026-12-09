@@ -31,19 +31,26 @@ function colour(state: string | undefined, enabled: boolean, waiting: number, at
 }
 
 async function queueCounts() {
-  const rows = await Promise.all([Sale, SaleReturn].map((m) => (m as typeof Sale).aggregate([{ $match: { 'etims.status': { $exists: true } } }, { $group: { _id: { c: '$etims.configId', s: '$etims.status' }, n: { $sum: 1 } } }])));
-  const by = new Map<string, Record<string, number>>();
-  for (const r of rows.flat()) {
-    const k = String(r._id.c);
-    const m = by.get(k) ?? {};
-    m[r._id.s] = (m[r._id.s] ?? 0) + r.n;
-    by.set(k, m);
+  const bySystem = new Map<string, Map<string, Record<string, number>>>();
+  for (const field of ['etims', 'tims'] as const) {
+    const rows = await Promise.all([Sale, SaleReturn].map((m) => (m as typeof Sale).aggregate([
+      { $match: { [`${field}.status`]: { $exists: true } } },
+      { $group: { _id: { c: `$${field}.configId`, s: `$${field}.status` }, n: { $sum: 1 } } },
+    ])));
+    const map = new Map<string, Record<string, number>>();
+    for (const row of rows.flat()) {
+      const key = String(row._id.c);
+      const counts = map.get(key) ?? {};
+      counts[row._id.s] = (counts[row._id.s] ?? 0) + row.n;
+      map.set(key, counts);
+    }
+    bySystem.set(field, map);
   }
-  return by;
+  return bySystem;
 }
 
 router.get('/fiscal/devices', VIEW, async (_req, res) => {
-  const [configs, states, counts] = await Promise.all([IntegrationConfig.find({ kind: 'etims' }).sort({ createdAt: 1 }), FiscalDeviceState.find({}).lean(), queueCounts()]);
+  const [configs, states, counts] = await Promise.all([IntegrationConfig.find({ kind: { $in: ['etims', 'tims'] } }).sort({ createdAt: 1 }), FiscalDeviceState.find({}).lean(), queueCounts()]);
   // Two servers numbering invoices for one device would clash at KRA: warn.
   const origins = await FiscalTransaction.aggregate([{ $match: { operation: { $in: ['invoice', 'credit_note'] } } }, { $group: { _id: '$configId', origins: { $addToSet: '$origin' } } }]);
   const originsBy = new Map(origins.map((o) => [String(o._id), o.origins as string[]]));
@@ -52,7 +59,11 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
   const data = await Promise.all(configs.map(async (c) => {
     const adapter = fiscalAdapter(c);
     const st = states.find((s) => String(s.configId) === String(c._id) && s.origin === here) ?? states.find((s) => String(s.configId) === String(c._id));
-    const q = counts.get(String(c._id)) ?? {};
+    const system = c.kind === 'tims' || c.provider === 'etr' ? 'tims' : 'etims';
+    const currentCounts = counts.get(system)?.get(String(c._id)) ?? {};
+    const legacyCounts = system === 'tims' && c.kind === 'etims' ? counts.get('etims')?.get(String(c._id)) ?? {} : {};
+    const q = { ...currentCounts };
+    for (const [status, count] of Object.entries(legacyCounts)) q[status] = (q[status] ?? 0) + count;
     const waiting = FISCAL_OPEN.reduce((a, s) => a + (q[s] ?? 0), 0);
     const attention = FISCAL_NEEDS_ATTENTION.reduce((a, s) => a + (q[s] ?? 0), 0);
     const caps = fiscalCapabilities(c);
@@ -60,7 +71,8 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
     if ((originsBy.get(String(c._id))?.length ?? 0) > 1) warnings.push(`Invoices for this device were numbered on more than one server (${originsBy.get(String(c._id))!.join(', ')}). Give each server its own device or KRA branch id, or numbers may clash.`);
     if (hq && caps.localOnly) warnings.push('This device is reached from the shop computer: its state here comes from the branch server.');
     return {
-      id: c._id, name: c.name, provider: c.provider, kind: fiscalKind(c), kindLabel: KIND_LABEL[fiscalKind(c)], environment: c.environment, enabled: c.enabled,
+      id: c._id, name: c.name, provider: c.provider, system, kind: fiscalKind(c), kindLabel: system === 'tims' ? `KRA TIMS · ${KIND_LABEL[fiscalKind(c)]}` : KIND_LABEL[fiscalKind(c)], environment: c.environment, enabled: c.enabled,
+      protocolStatus: system === 'tims' ? 'awaiting_vendor_documentation' : 'configured',
       branchIds: c.branchIds, tillIds: c.tillIds, info: await adapter.getDeviceInfo(), capabilities: caps,
       health: st ? { state: st.state, message: st.message, lastCheckAt: st.lastCheckAt, lastSuccessAt: st.lastSuccessAt, lastFailureAt: st.lastFailureAt, lastError: st.lastError, consecutiveFailures: st.consecutiveFailures, downSince: st.downSince, origin: st.origin } : null,
       queue: { ...q, waiting, attention }, colour: colour(st?.state, c.enabled, waiting, attention), warnings,
@@ -71,7 +83,7 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
 
 /** Test connection: never sends a fiscal invoice. */
 router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
-  const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'etims' });
+  const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: { $in: ['etims', 'tims'] } });
   if (!cfg) throw notFound('Fiscal device');
   const adapter = fiscalAdapter(cfg);
   const t0 = Date.now();
@@ -83,7 +95,7 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   }
   const problems = adapter.validateConfiguration();
   await recordHealth(cfg._id, st.state === 'online', st.message, st.state);
-  await logFiscal({ cfg, operation: 'test', ok: st.state !== 'offline', outcome: st.state, error: st.state === 'offline' ? st.message : undefined, durationMs: Date.now() - t0, userId: req.auth!.userId });
+  await logFiscal({ cfg, system: cfg.kind === 'tims' || cfg.provider === 'etr' ? 'tims' : 'etims', operation: 'test', ok: st.state === 'online', outcome: st.state, error: st.state !== 'online' ? st.message : undefined, durationMs: Date.now() - t0, userId: req.auth!.userId });
   await audit(req, { action: 'fiscal.device_tested', entity: 'IntegrationConfig', entityId: cfg._id, details: { state: st.state } });
   res.json({ data: { ...st, problems, capabilities: adapter.getCapabilities() } });
 });

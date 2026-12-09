@@ -276,7 +276,10 @@ export class EtrGateway implements EtimsGateway {
    * http: the program's documented status address (statusPath). null means not recorded: safe to send.
    */
   async findSale(sale: EtimsSale): Promise<EtrSignature | null> {
-    const invoice = toEtrInvoice(sale, this.seller);
+    return this.findInvoice(toEtrInvoice(sale, this.seller));
+  }
+
+  private async findInvoice(invoice: EtrInvoice): Promise<EtrSignature | null> {
     if (this.cfg.connection === 'simulator') return EtrGateway.simulatedSigned.get(invoice.invoiceNumber) ?? null;
     if (this.cfg.connection === 'folder') {
       const { inbox, outbox } = this.cfg;
@@ -331,11 +334,14 @@ export class EtrGateway implements EtimsGateway {
   async saveItem(_item: EtimsItem) {}
 
   async saveSale(sale: EtimsSale): Promise<EtrSignature> {
-    const invoice = toEtrInvoice(sale, this.seller);
+    return this.submitInvoice(toEtrInvoice(sale, this.seller), sale.invcNo);
+  }
+
+  private async submitInvoice(invoice: EtrInvoice, sequence: number): Promise<EtrSignature> {
     if (this.cfg.connection === 'simulator') {
       EtrGateway.simulated.push(invoice);
       const serial = this.cfg.cuSerial || 'KRAMW000SIM0001';
-      const no = `${serial.replace(/\D/g, '').padStart(10, '0').slice(-10)}${String(sale.invcNo).padStart(9, '0')}`;
+      const no = `${serial.replace(/\D/g, '').padStart(10, '0').slice(-10)}${String(sequence).padStart(9, '0')}`;
       const qr = new URLSearchParams({ mode: 'etr-simulator', cuInvoice: no, cuSerial: serial, dateTime: invoice.dateTime });
       const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `afeypos-sim://receipt?${qr.toString()}`, dateTime: invoice.dateTime }, this.cfg);
       EtrGateway.simulatedSigned.set(invoice.invoiceNumber, sig);

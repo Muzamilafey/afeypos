@@ -348,7 +348,7 @@ router.patch('/settings/tills/:id', requirePermission('branches.manage'), async 
 
 // ---------- integrations (secrets never returned) ----------
 const integrationSchema = z.object({
-  kind: z.enum(['mpesa', 'payment', 'etims', 'sms', 'email']),
+  kind: z.enum(['mpesa', 'payment', 'tims', 'etims', 'sms', 'email']),
   provider: z.string().min(2).max(40),
   name: z.string().trim().min(2).max(80),
   enabled: z.boolean().default(true),
@@ -363,7 +363,8 @@ const integrationSchema = z.object({
 const PROVIDERS: Record<string, string[]> = {
   mpesa: ['daraja', 'mock'],
   payment: PAYMENT_PROVIDERS.filter((p) => PAYMENT_PROVIDER_INFO[p].availability === 'available'),
-  etims: ['oscu', 'vscu', 'digitax', 'etr', 'mock'],
+  tims: ['etr'],
+  etims: ['oscu', 'vscu', 'digitax', 'mock'],
   sms: ['talksasa', 'africastalking', 'console'],
   email: ['smtp', 'console'],
 };
@@ -433,6 +434,14 @@ async function assertUniqueEtimsDevice(input: { id?: Types.ObjectId; enabled: bo
   }
 }
 
+async function assertUniqueTimsControlUnit(input: { id?: Types.ObjectId; enabled: boolean; environment: string; settings: Record<string, any> }) {
+  const serial = String(input.settings.cuSerial ?? '').trim().toUpperCase();
+  if (!input.enabled || !serial) return;
+  const configs = await IntegrationConfig.find({ kind: { $in: ['tims', 'etims'] }, provider: 'etr', enabled: true, ...(input.id ? { _id: { $ne: input.id } } : {}) }, { environment: 1, settings: 1, name: 1 }).lean();
+  const duplicate = configs.find((cfg) => String(cfg.environment) === input.environment && String(cfg.settings?.tin ?? '').trim().toUpperCase() === String(input.settings.tin ?? '').trim().toUpperCase() && String(cfg.settings?.bhfId ?? '') === String(input.settings.bhfId ?? '') && String(cfg.settings?.cuSerial ?? '').trim().toUpperCase() === serial);
+  if (duplicate) throw new AppError(409, 'TIMS_DEVICE_ALREADY_CONFIGURED', `${duplicate.name} already uses this control unit, PIN, branch and environment. Reuse the existing integration rather than starting a second invoice sequence.`);
+}
+
 async function assertNoOpenEtimsDocuments(configId: Types.ObjectId) {
   const [sales, returns] = await Promise.all([
     Sale.countDocuments({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }),
@@ -441,6 +450,14 @@ async function assertNoOpenEtimsDocuments(configId: Types.ObjectId) {
   if (sales + returns) {
     throw new AppError(409, 'ETIMS_DOCUMENTS_PENDING', 'Resolve or reconcile invoices assigned to this eTIMS device before disabling or replacing it.');
   }
+}
+
+async function assertNoOpenTimsDocuments(configId: Types.ObjectId) {
+  const [sales, returns] = await Promise.all([
+    Sale.countDocuments({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }),
+    SaleReturn.countDocuments({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }),
+  ]);
+  if (sales + returns) throw new AppError(409, 'TIMS_DOCUMENTS_PENDING', 'Resolve or reconcile invoices assigned to this TIMS control unit before disabling or replacing it.');
 }
 
 router.get('/settings/integrations', requirePermission('integrations.manage'), async (req, res) => {
@@ -478,6 +495,20 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
       if (['oscu', 'vscu'].includes(body.provider)) await assertUniqueEtimsDevice({ enabled: body.enabled, environment: body.environment, settings: body.settings });
     }
   }
+  if (body.kind === 'tims') {
+    if (body.provider !== 'etr') throw badRequest('TIMS requires a documented control-unit adapter');
+    const tin = String(body.settings.tin ?? '').trim().toUpperCase();
+    if (!/^(?:A|P)\d{9}[A-Z]$/.test(tin)) throw badRequest('TIMS: enter the 11-character KRA PIN registered to the control unit.');
+    if (!String(body.settings.cuSerial ?? '').trim()) throw badRequest('TIMS: enter the control-unit serial number.');
+    assertEtrSettings(body.settings, body.secrets ?? {});
+    if (['tremol', 'tremol_g03'].includes(String(body.settings.connection))) {
+      throw badRequest('This Tremol SDK does not document the KRA TIMS response fields needed to confirm fiscalization. Use a manufacturer-supported KRA adapter after its technical documentation is supplied.');
+    }
+    if (body.settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
+    if (body.settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');
+    body.settings.tin = tin;
+    await assertUniqueTimsControlUnit({ enabled: body.enabled, environment: body.environment, settings: body.settings });
+  }
   await scopeToTills(body);
   const { secrets, ...rest } = body;
   const cfg = new IntegrationConfig(rest);
@@ -494,6 +525,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   if (!cfg) throw notFound('Integration');
   await scopeToTills(body);
   const { secrets, ...rest } = body;
+  if (rest.provider && !PROVIDERS[cfg.kind].includes(rest.provider)) throw badRequest(`Unknown ${cfg.kind} provider`);
   const wasEnabled = cfg.enabled;
   const nextSettings = rest.settings ? { ...(cfg.settings ?? {}), ...rest.settings } : undefined;
   if (cfg.kind === 'etims' && cfg.settings?.initializedAt) {
@@ -503,6 +535,24 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
       (nextSettings && ['tin', 'bhfId', 'dvcSrlNo', 'baseUrl'].some((key) => String(nextSettings[key] ?? '') !== String(cfg.settings?.[key] ?? '')));
     if (identityChanged) {
       throw new AppError(409, 'ETIMS_DEVICE_IDENTITY_LOCKED', 'This initialized eTIMS device has an invoice sequence. Add a separate integration for a different PIN, branch, environment, serial number or VSCU address.');
+    }
+  }
+  if (cfg.kind === 'tims' || cfg.provider === 'etr') {
+    const settings = nextSettings ?? cfg.settings ?? {};
+    const provider = rest.provider ?? cfg.provider;
+    const environment = rest.environment ?? cfg.environment;
+    if (provider !== 'etr') throw badRequest('TIMS requires a manufacturer-supported control-unit adapter.');
+    const tin = String(settings.tin ?? '').trim().toUpperCase();
+    if (!/^(?:A|P)\d{9}[A-Z]$/.test(tin)) throw badRequest('TIMS: enter the 11-character KRA PIN registered to the control unit.');
+    if (!String(settings.cuSerial ?? '').trim()) throw badRequest('TIMS: enter the control-unit serial number.');
+    assertEtrSettings(settings, { ...openSecrets(cfg), ...(secrets ?? {}) });
+    if (['tremol', 'tremol_g03'].includes(String(settings.connection))) throw badRequest('This Tremol SDK does not document the KRA TIMS response fields needed to confirm fiscalization.');
+    if (settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
+    if (settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');
+    await assertUniqueTimsControlUnit({ id: cfg._id, enabled: rest.enabled ?? cfg.enabled, environment, settings });
+    const identityChanged = rest.environment !== undefined && rest.environment !== cfg.environment || nextSettings && ['tin', 'cuSerial', 'manufacturer', 'model', 'connection', 'url', 'inbox', 'outbox'].some((key) => String(nextSettings[key] ?? '') !== String(cfg.settings?.[key] ?? ''));
+    if (identityChanged && (await Sale.exists({ 'tims.configId': cfg._id }) || await SaleReturn.exists({ 'tims.configId': cfg._id }))) {
+      throw new AppError(409, 'TIMS_DEVICE_IDENTITY_LOCKED', 'This TIMS control unit already owns fiscal documents. Create a new integration for a different device or identity.');
     }
   }
   Object.assign(cfg, { ...rest, ...(nextSettings ? { settings: nextSettings } : {}) });
@@ -521,11 +571,13 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
     await assertUniqueEtimsDevice({ id: cfg._id, enabled: true, environment: cfg.environment, settings: cfg.settings ?? {} });
   }
   if (cfg.kind === 'etims' && wasEnabled && rest.enabled === false) await assertNoOpenEtimsDocuments(cfg._id);
+  if (cfg.kind === 'tims' && wasEnabled && rest.enabled === false) await assertNoOpenTimsDocuments(cfg._id);
   if (secrets && !(cfg.kind === 'etims' && cfg.provider === 'mock')) {
     cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
   }
   if (cfg.kind === 'payment') assertGatewayFields(cfg.provider, cfg.settings ?? {}, openSecrets(cfg));
   if (cfg.kind === 'etims' && cfg.provider === 'etr') assertEtrSettings(cfg.settings ?? {}, openSecrets(cfg));
+  if (cfg.kind === 'tims') assertEtrSettings(cfg.settings ?? {}, openSecrets(cfg));
   cfg.markModified('settings');
   await cfg.save();
   if (cfg.kind === 'etims' && cfg.enabled) await sweepFiscalQueue();
@@ -545,6 +597,7 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
     const r = await IntegrationConfig.findById(id);
     if (!r) throw notFound('Integration');
     if (r.kind === 'etims') await assertNoOpenEtimsDocuments(r._id);
+    if (r.kind === 'tims') await assertNoOpenTimsDocuments(r._id);
     // M-Pesa with money still coming in: turn it off instead, so late payments are still recognised.
     if (r.kind === 'mpesa') {
       const waiting = await PaymentIntent.countDocuments({ configId: r._id, status: 'pending' });
@@ -558,6 +611,7 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
   const current = await IntegrationConfig.findById(id);
   if (!current) throw notFound('Integration');
   if (current.kind === 'etims' && current.enabled) await assertNoOpenEtimsDocuments(current._id);
+  if (current.kind === 'tims' && current.enabled) await assertNoOpenTimsDocuments(current._id);
   const r = await IntegrationConfig.findOneAndUpdate({ _id: id }, { $set: { enabled: false } }, { new: true });
   if (!r) throw notFound('Integration');
   await audit(req, { action: 'integration.disabled', entity: 'IntegrationConfig', entityId: r._id });
@@ -569,6 +623,13 @@ router.post('/settings/integrations/:id/test', requirePermission('integrations.m
   const body = parse(z.object({ to: z.string().max(120).optional() }), req.body ?? {});
   const cfg = await IntegrationConfig.findById(idParam(req.params.id));
   if (!cfg) throw notFound('Integration');
+  if (cfg.kind === 'tims') {
+    const message = 'No KRA-approved TIMS manufacturer adapter is installed. No device or fiscal request was contacted.';
+    cfg.lastTest = { at: new Date(), ok: false, message } as any;
+    await cfg.save();
+    res.json({ data: { ok: false, message } });
+    return;
+  }
   let ok = false;
   let message = '';
   try {

@@ -1,0 +1,119 @@
+/** Translate the POS sale/return into the separate vendor-neutral TIMS control-unit invoice. */
+import { Customer, Product, Sale, Tenant, User } from '../../models/index.js';
+import { runAsPlatform } from '../../lib/context.js';
+import { IntegrationError } from '../http.js';
+import type { EtrInvoice } from '../etims/etr.js';
+
+const TAX_RATE: Record<string, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+const PAYMENT: Record<string, string> = { cash: 'cash', credit: 'credit', bank: 'bank', card: 'card', mpesa: 'mobile_money', gateway: 'mobile_money', loyalty: 'other', voucher: 'other', other: 'other' };
+const money = (cents: number) => Math.round(cents) / 100;
+
+function taxCode(product: any, rateBp: number) {
+  const mapped = String(product?.tims?.taxCode ?? product?.etims?.taxTyCd ?? '').toUpperCase();
+  if ('ABCDE'.includes(mapped) && mapped.length === 1 && TAX_RATE[mapped] * 100 === rateBp) return mapped;
+  if (rateBp === 1600) return 'B';
+  if (rateBp === 800) return 'E';
+  if (rateBp === 0) {
+    throw new IntegrationError(`Set the TIMS tax category for ${product?.name ?? 'this zero-rated item'} (exempt, zero-rated or non-VAT) before sending it to the control unit.`, undefined, undefined, false);
+  }
+  throw new IntegrationError(`TIMS does not have a configured tax category for ${rateBp / 100}% VAT on ${product?.name ?? 'this item'}.`, undefined, undefined, false);
+}
+
+function taxRows(lines: EtrInvoice['items']) {
+  const by = new Map<string, { code: string; rate: number; taxable: number; tax: number }>();
+  for (const line of lines) {
+    const row = by.get(line.taxCode) ?? { code: line.taxCode, rate: line.taxRate, taxable: 0, tax: 0 };
+    row.taxable += line.total - line.taxAmount;
+    row.tax += line.taxAmount;
+    by.set(line.taxCode, row);
+  }
+  return [...by.values()].map((row) => ({ ...row, taxable: Math.round(row.taxable * 100) / 100, tax: Math.round(row.tax * 100) / 100 }));
+}
+
+async function parties(cashierId: unknown, customerId: unknown) {
+  const [cashier, customer, tenant] = await Promise.all([
+    cashierId ? User.findById(cashierId, { name: 1 }).lean() : null,
+    customerId ? Customer.findById(customerId, { name: 1, kind: 1, phone: 1, taxPin: 1 }).lean() : null,
+    runAsPlatform(() => Tenant.findOne({}, { name: 1, settings: 1 }).lean()),
+  ]);
+  const walkIn = !customer || customer.kind === 'walk_in';
+  return {
+    cashier: cashier?.name ?? 'POS',
+    seller: { name: tenant?.name ?? undefined, pin: tenant?.settings?.taxPin ?? undefined },
+    buyer: { pin: walkIn ? null : customer?.taxPin ?? null, name: walkIn ? null : customer?.name ?? null, phone: walkIn ? null : customer?.phone ?? null },
+  };
+}
+
+async function invoiceItems(lines: any[]) {
+  const ids = [...new Set(lines.map((line) => String(line.productId)).filter(Boolean))];
+  const products = new Map((await Product.find({ _id: { $in: ids } }).lean()).map((product: any) => [String(product._id), product]));
+  const output: EtrInvoice['items'] = [];
+  for (const line of lines) {
+    const product: any = products.get(String(line.productId));
+    // The product exclusion applies across TIMS, OSCU, VSCU and DigiTax.
+    if (product?.fiscal?.doNotSend || product?.etims?.doNotSend) continue;
+    const quantity = Math.abs(Number(line.qty ?? 0));
+    if (!Number.isFinite(quantity) || quantity <= 0) throw new IntegrationError('TIMS invoice has an invalid item quantity.', undefined, undefined, false);
+    const totalCents = Math.abs(Number(line.totalCents ?? line.refundCents ?? 0));
+    const taxCents = Math.abs(Number(line.taxCents ?? 0));
+    const discountCents = Math.abs(Number(line.discountCents ?? 0) + Number(line.cartDiscountCents ?? 0));
+    const rateBp = Number(line.taxRateBp ?? 0);
+    const code = taxCode(product, rateBp);
+    const total = money(totalCents);
+    output.push({
+      name: String(line.name ?? product?.name ?? 'Item').slice(0, 200),
+      code: String(product?.plu ?? product?.sku ?? product?._id ?? `ITEM-${output.length + 1}`).slice(0, 40),
+      barcode: product?.barcodes?.[0]?.code ?? null,
+      ...(product?.tims?.hsCode ? { hsCode: String(product.tims.hsCode).slice(0, 20) } : {}),
+      quantity,
+      unit: String(product?.baseUnit ?? 'pc').slice(0, 12),
+      unitPrice: money(totalCents + discountCents) / quantity,
+      discount: money(discountCents),
+      total,
+      taxCode: code,
+      taxRate: TAX_RATE[code]!,
+      taxAmount: money(taxCents),
+    });
+  }
+  return output;
+}
+
+export async function serializeTimsSale(sale: any, sequence: number): Promise<EtrInvoice> {
+  const items = await invoiceItems(sale.lines ?? []);
+  if (!items.length) throw new IntegrationError('There are no TIMS-eligible lines on this sale.', undefined, undefined, false);
+  const h = await parties(sale.cashierId, sale.customerId);
+  const payment = [...(sale.payments ?? [])].sort((a: any, b: any) => Number(b.amountCents) - Number(a.amountCents))[0];
+  const byTax = taxRows(items);
+  const taxable = items.reduce((sum, item) => sum + item.total - item.taxAmount, 0);
+  const tax = items.reduce((sum, item) => sum + item.taxAmount, 0);
+  const total = items.reduce((sum, item) => sum + item.total, 0);
+  return {
+    type: 'sale', invoiceNumber: String(sale.number), sequence,
+    dateTime: new Date(sale.completedAt ?? sale.createdAt ?? Date.now()).toISOString(),
+    seller: h.seller, buyer: h.buyer, cashier: h.cashier, payment: PAYMENT[payment?.method] ?? 'other', items,
+    totals: { taxable: money(Math.round(taxable * 100)), tax: money(Math.round(tax * 100)), total: money(Math.round(total * 100)), byTax },
+  };
+}
+
+export async function serializeTimsCreditNote(ret: any, sequence: number, original?: any): Promise<EtrInvoice> {
+  const source = original ?? await Sale.findById(ret.saleId).lean();
+  const sourceLines = new Map((source?.lines ?? []).map((line: any) => [String(line._id), line]));
+  const normalized = (ret.lines ?? []).map((line: any) => {
+    const originalLine: any = sourceLines.get(String(line.lineId)) ?? {};
+    return { ...line, totalCents: line.refundCents, taxRateBp: originalLine.taxRateBp, discountCents: 0, cartDiscountCents: 0 };
+  });
+  const items = await invoiceItems(normalized);
+  if (!items.length) throw new IntegrationError('There are no TIMS-eligible lines on this credit note.', undefined, undefined, false);
+  const h = await parties(ret.processedBy, ret.customerId);
+  const byTax = taxRows(items);
+  const taxable = items.reduce((sum, item) => sum + item.total - item.taxAmount, 0);
+  const tax = items.reduce((sum, item) => sum + item.taxAmount, 0);
+  const total = items.reduce((sum, item) => sum + item.total, 0);
+  return {
+    type: 'credit_note', invoiceNumber: String(ret.number), relevantInvoiceNumber: String(source?.tims?.cuInvoiceNo ?? source?.number ?? ''),
+    originalReceipt: String(source?.number ?? ''), sequence,
+    dateTime: new Date(ret.createdAt ?? Date.now()).toISOString(), seller: h.seller, buyer: h.buyer, cashier: h.cashier,
+    payment: PAYMENT[ret.refundMethod] ?? 'cash', items,
+    totals: { taxable: money(Math.round(taxable * 100)), tax: money(Math.round(tax * 100)), total: money(Math.round(total * 100)), byTax },
+  };
+}

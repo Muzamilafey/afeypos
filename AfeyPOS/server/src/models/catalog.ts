@@ -110,6 +110,13 @@ const productSchema = new Schema(
       /** When true the item is NOT sent to KRA eTIMS (not registered, and its lines are left off fiscal invoices). */
       doNotSend: { type: Boolean, default: false },
     },
+    /** Shared fiscal eligibility, so an excluded SKU is omitted from TIMS and every eTIMS provider. */
+    fiscal: { doNotSend: { type: Boolean, default: false } },
+    /** TIMS tax mapping is kept separate from OSCU/VSCU item classification. */
+    tims: {
+      taxCode: { type: String, enum: ['A', 'B', 'C', 'D', 'E'] },
+      hsCode: { type: String, trim: true, maxlength: 20 },
+    },
   },
   { timestamps: true },
 );

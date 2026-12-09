@@ -85,6 +85,8 @@ export function ProductWizardPage() {
   const [pkgUnitCd, setPkgUnitCd] = useState('NT');
   const [originNationCd, setOriginNationCd] = useState('KE');
   const [etimsSend, setEtimsSend] = useState(true);
+  const [timsTaxCode, setTimsTaxCode] = useState('');
+  const [timsHsCode, setTimsHsCode] = useState('');
   const [labelCopies, setLabelCopies] = useState('1');
   const [labelPrice, setLabelPrice] = useState(true);
   const [online, setOnline] = useState(false);
@@ -194,6 +196,8 @@ export function ProductWizardPage() {
         trackStock: type === 'stock' && trackStock, trackBatches, trackSerials, allowFractional: fractional && !trackSerials, soldByWeight: weighed,
         reorderLevel: Number(reorderLevel) || 0, reorderQty: Number(reorderQty) || 0, maxStock: Number(maxStock) || 0, binLocation: binLocation || undefined,
         supplierId: supplierId || null, plu: plu || null, scaleIds: scaleIds.length ? scaleIds : undefined, label: { copies: Number(labelCopies) || 1, showPrice: labelPrice }, online: online ? { enabled: true } : undefined,
+        fiscal: caps.modules.includes('etims') ? { doNotSend: !etimsSend } : undefined,
+        tims: caps.modules.includes('etims') && etimsSend ? { ...(timsTaxCode ? { taxCode: timsTaxCode } : {}), ...(timsHsCode ? { hsCode: timsHsCode } : {}) } : undefined,
         etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(digitaxItemClassCode ? { digitaxItemClassCode } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
       };
       const wh = warehouseId || defaultWh?._id;
@@ -437,7 +441,7 @@ export function ProductWizardPage() {
           </div>
           {caps.modules.includes('etims') && (
             <div className="mt-4 max-w-md space-y-2">
-              <Checkbox label="Send this product to KRA (eTIMS)" checked={etimsSend} onChange={setEtimsSend} />
+              <Checkbox label="Send this product to KRA fiscal systems" checked={etimsSend} onChange={setEtimsSend} />
               {etimsSend ? <>
                 <EtimsItemClassPicker value={itemClsCd} onChange={setItemClsCd} digitaxValue={digitaxItemClassCode} onDigitaxChange={setDigitaxItemClassCode} />
                 <Field label="DigiTax item type" hint="Choose the KRA item type that matches this product.">
@@ -451,7 +455,11 @@ export function ProductWizardPage() {
                 <Field label="KRA tax type" hint="A 0% rate needs an explicit exempt, zero-rated or non-VAT category.">
                   <Select value={taxTyCd} onChange={(e) => setTaxTyCd(e.target.value)} placeholder="Automatic from VAT rate" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                 </Field>
-              </> : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product is excluded from KRA item registration. A DigiTax invoice containing it will be blocked until the product is mapped; AfeyPOS will not omit an invoice line.</p>}
+                <Field label="TIMS tax category" hint="Separate mapping for a TIMS control unit, where its vendor protocol requires one.">
+                  <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Choose for zero-rated VAT" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
+                </Field>
+                <Field label="TIMS HS code (if required by device)"><Input maxLength={20} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value.trim())} /></Field>
+              </> : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product is excluded from KRA fiscal invoices. It remains on the customer sale and is omitted from fiscal requests; the checkout is not blocked.</p>}
             </div>
           )}
           {plu && (labelScales.data ?? []).length > 0 && (

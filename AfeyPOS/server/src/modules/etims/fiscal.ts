@@ -53,6 +53,7 @@ export async function withDeviceLock<T>(configId: Types.ObjectId, leaseMs: numbe
 
 export interface FiscalLogInput {
   cfg: Cfg;
+  system?: 'tims' | 'etims';
   operation: 'invoice' | 'credit_note' | 'status_query' | 'reconcile' | 'test' | 'health';
   doc?: { kind: 'sale' | 'return'; id: unknown; number?: string; invcNo?: number | null; branchId?: unknown; attempt?: number };
   outcome?: string;
@@ -67,7 +68,7 @@ export interface FiscalLogInput {
 
 export async function logFiscal(i: FiscalLogInput) {
   await FiscalTransaction.create({
-    configId: i.cfg._id, deviceName: i.cfg.name, deviceKind: fiscalKind(i.cfg), origin: auditOrigin(), branchId: i.doc?.branchId ?? undefined,
+    configId: i.cfg._id, deviceName: i.cfg.name, deviceKind: fiscalKind(i.cfg), origin: auditOrigin(), system: i.system ?? (i.cfg.kind === 'tims' || i.cfg.provider === 'etr' ? 'tims' : 'etims'), branchId: i.doc?.branchId ?? undefined,
     operation: i.operation, docKind: i.doc?.kind, docId: i.doc?.id, docNumber: i.doc?.number, invcNo: i.doc?.invcNo ?? undefined, attempt: i.doc?.attempt,
     outcome: i.outcome, ok: i.ok, error: i.error?.slice(0, 500), request: sanitizeForLog(i.request), response: sanitizeForLog(i.response), durationMs: i.durationMs,
     userId: i.userId ?? undefined, note: i.note?.slice(0, 500),

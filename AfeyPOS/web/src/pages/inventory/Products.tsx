@@ -267,11 +267,11 @@ export function ProductEditPage() {
         {caps.modules.includes('etims') && (
           <Card title="KRA eTIMS">
             <div className="space-y-3">
-              <Checkbox label="Send this product to KRA (eTIMS)" checked={!p.etims?.doNotSend}
-                onChange={(v) => set('etims', { ...p.etims, doNotSend: !v })} />
-              {p.etims?.doNotSend ? (
+              <Checkbox label="Send this product to KRA fiscal systems" checked={!(p.fiscal?.doNotSend || p.etims?.doNotSend)}
+                onChange={(v) => { set('fiscal', { ...p.fiscal, doNotSend: !v }); set('etims', { ...p.etims, doNotSend: !v }); }} />
+              {(p.fiscal?.doNotSend || p.etims?.doNotSend) ? (
                 <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
-                  This product is excluded from KRA item registration. A DigiTax invoice containing it will be blocked until the product is mapped; AfeyPOS will not omit an invoice line.
+                  This product stays on the customer sale and is omitted from fiscal requests. Checkout continues normally.
                 </p>
               ) : (
                 <>
@@ -281,6 +281,11 @@ export function ProductEditPage() {
                     <Select value={p.etims?.taxTyCd ?? ''} onChange={(e) => set('etims', { ...p.etims, taxTyCd: e.target.value })} placeholder="Automatic (from VAT rate)"
                       options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                   </Field>
+                  <Field label="TIMS tax category" hint="Separate mapping for the legacy TIMS control unit.">
+                    <Select value={p.tims?.taxCode ?? ''} onChange={(e) => set('tims', { ...p.tims, taxCode: e.target.value || undefined })} placeholder="Choose for zero-rated VAT"
+                      options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
+                  </Field>
+                  <Field label="TIMS HS code (if required by the device)"><Input maxLength={20} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
                   <Field label="DigiTax item type" hint="Raw material, finished product, or service without stock.">
                     <Select value={p.etims?.itemTyCd ?? (p.type === 'service' ? '3' : '2')} onChange={(e) => set('etims', { ...p.etims, itemTyCd: e.target.value })} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
                   </Field>

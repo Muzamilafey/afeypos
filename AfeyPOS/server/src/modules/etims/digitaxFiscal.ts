@@ -60,7 +60,7 @@ async function saveItemMapping(product: any, cfg: Cfg, item: { id: string; code?
 
 /** Creates/finds one DigiTax item without blind duplicate creates and waits for its real eTIMS item code. */
 export async function ensureDigitaxItem(product: any, cfg: Cfg, options: { refreshByBarcode?: boolean } = {}): Promise<{ itemId: string; etimsItemCode: string }> {
-  if (product.etims?.doNotSend) throw new IntegrationError('This product is excluded from eTIMS.', undefined, undefined, false);
+  if (product.fiscal?.doNotSend || product.etims?.doNotSend) throw new IntegrationError('This product is excluded from KRA fiscal submission.', undefined, undefined, false);
   const digitaxClassCode = String(product.etims?.digitaxItemClassCode ?? '').trim();
   const kraClassCode = String(product.etims?.itemClsCd ?? '').trim();
   const classCode = digitaxClassCode || kraClassCode;
@@ -147,7 +147,7 @@ async function digitaxItems(lines: any[], cfg: Cfg, getAmounts: (line: any) => {
     const product: any = products.get(String(line.productId));
     if (!product) throw new IntegrationError('A sale product was removed before DigiTax submission; contact an administrator.', undefined, undefined, false);
     // Keep the product on the POS sale and stock movement, but omit it from every fiscal provider payload.
-    if (product.etims?.doNotSend) continue;
+    if (product.fiscal?.doNotSend || product.etims?.doNotSend) continue;
     const mapped = await ensureDigitaxItem(product, cfg, { refreshByBarcode: options.refreshItemIds });
     const amounts = getAmounts(line);
     const code = digitaxTaxType(amounts.rateBp, product.etims?.taxTyCd);

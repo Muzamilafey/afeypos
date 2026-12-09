@@ -5,8 +5,7 @@
 import fs from 'node:fs';
 import { IntegrationConfig } from '../../models/index.js';
 import { EtimsClient, MockEtimsGateway, type EtimsGateway, type EtimsSale } from '../../integrations/etims/client.js';
-import { EtrGateway, type EtrConfig } from '../../integrations/etims/etr.js';
-import { TremolGateway, type TremolConfig } from '../../integrations/etims/tremol.js';
+import { TremolGateway } from '../../integrations/etims/tremol.js';
 import {
   FiscalUnsupportedError, type DeviceInfo, type DeviceStatus, type FiscalAdapter, type FiscalCapabilities, type FiscalKind, type FiscalSignature, type StatusAnswer,
 } from '../../integrations/fiscal/adapter.js';
@@ -36,7 +35,10 @@ const NONE: FiscalCapabilities = { submitInvoice: false, submitCreditNote: false
  * What each kind supports. Debit notes and cancellation are not offered: Afey POS has no debit note document and
  * neither eTIMS sales API nor the ETR programs we support document a cancel; a sale is reversed with a credit note.
  */
-export function fiscalCapabilities(cfg: { provider: string; settings?: any }): FiscalCapabilities {
+export function fiscalCapabilities(cfg: { provider: string; kind?: string; settings?: any }): FiscalCapabilities {
+  // ETR records created by older builds are legacy TIMS. Never expose their
+  // former generic transport as an eTIMS adapter.
+  if (cfg.kind === 'tims' || cfg.provider === 'etr') return { ...NONE, localOnly: true };
   const k = fiscalKind(cfg);
   const sells = { submitInvoice: true, submitCreditNote: true };
   switch (k) {
@@ -73,33 +75,22 @@ class DigitaxEtimsGateway implements EtimsGateway {
 export function etimsGateway(cfg: Cfg): EtimsGateway {
   if (cfg.provider === 'mock') return new MockEtimsGateway(String(cfg._id));
   const s = cfg.settings ?? {};
+  if (cfg.provider === 'etr') return new UnsupportedLegacyTimsGateway();
   if (cfg.provider === 'digitax') return new DigitaxEtimsGateway(cfg);
-  if (cfg.provider === 'etr' && ['tremol', 'tremol_g03'].includes(s.connection)) {
-    // Tremol G03 through ZFP Lab Server. The ETR Connect profile additionally configures the physical serial/TCP link.
-    const etrConnect = s.connection === 'tremol_g03';
-    const tremol: TremolConfig = {
-      url: s.url, operatorNum: s.operatorNum, operatorPass: etrConnect ? openSecrets(cfg).operatorPass : openSecrets(cfg).operatorPass ?? s.operatorPass, requireOperatorPassword: etrConnect,
-      ...(etrConnect ? { linkMode: s.deviceLink, comPort: s.comPort, baudRate: Number(s.baudRate) || undefined, deviceIp: s.deviceIp, devicePort: Number(s.devicePort) || 34952, devicePassword: openSecrets(cfg).devicePassword } : {}), cuSerial: s.cuSerial,
-      timeoutSeconds: Number(s.timeoutSeconds) || undefined,
-      vatClassByTaxCode: Object.fromEntries(['A', 'B', 'C', 'D', 'E'].flatMap((code) => s[`vatClass${code}`] ? [[code, String(s[`vatClass${code}`])]] : [])) as TremolConfig['vatClassByTaxCode'],
-      fieldInvoice: s.fieldInvoice, fieldSerial: s.fieldSerial, fieldQr: s.fieldQr, fieldDate: s.fieldDate,
-    };
-    return new TremolGateway(tremol);
-  }
-  if (cfg.provider === 'etr') {
-    // An ETR device on this computer, through the program that comes with it.
-    const etr: EtrConfig = {
-      connection: s.connection === 'folder' || s.connection === 'simulator' ? s.connection : 'http', profile: s.protocol === 'imaster_v2' ? 'imaster_v2' : 'generic', url: s.url, invoicePath: s.invoicePath, inbox: s.inbox, outbox: s.outbox,
-      cuSerial: s.cuSerial, timeoutSeconds: Number(s.timeoutSeconds) || undefined, fieldInvoice: s.fieldInvoice, fieldSerial: s.fieldSerial, fieldQr: s.fieldQr, fieldDate: s.fieldDate,
-      statusPath: s.statusPath || undefined, authHeader: openSecrets(cfg).authHeader,
-    };
-    return new EtrGateway(etr, { name: s.registeredName, pin: s.tin });
-  }
   return new EtimsClient({
     mode: cfg.provider === 'vscu' ? 'vscu' : 'oscu', environment: cfg.environment as 'sandbox' | 'production',
     tin: String(s.tin ?? ''), bhfId: String(s.bhfId ?? '00'), dvcSrlNo: s.dvcSrlNo, sdcId: s.sdcId, mrcNo: s.mrcNo,
     baseUrl: s.baseUrl, cmcKey: openSecrets(cfg).cmcKey, vscuApiVersion: s.vscuApiVersion,
   });
+}
+
+/** Compatibility wrapper for old ETR records. It keeps admin pages readable while all fiscal calls fail closed. */
+class UnsupportedLegacyTimsGateway implements EtimsGateway {
+  private unavailable() { return new FiscalUnsupportedError('KRA-approved TIMS manufacturer adapter', 'legacy ETR configuration'); }
+  async initialize(): Promise<never> { throw this.unavailable(); }
+  async testConnection(): Promise<never> { throw this.unavailable(); }
+  async saveItem(): Promise<never> { throw this.unavailable(); }
+  async saveSale(): Promise<never> { throw this.unavailable(); }
 }
 
 async function reachable(url: string, ms = 3000) {
@@ -128,6 +119,8 @@ class ConfiguredAdapter implements FiscalAdapter {
   validateConfiguration() {
     const s = this.cfg.settings ?? {};
     const problems: string[] = [];
+    if (this.cfg.kind === 'tims') return ['No KRA-approved TIMS manufacturer adapter is installed; fiscal requests are disabled.'];
+    if (this.cfg.provider === 'etr') return ['Legacy ETR configuration is routed to TIMS; no approved manufacturer adapter is installed.'];
     if (this.kind !== 'mock' && !/^(?:A|P)\d{9}[A-Z]$/.test(String(s.tin ?? '').trim().toUpperCase())) problems.push('Enter an 11-character KRA PIN: A for an individual or P for a business, followed by 9 digits and a final letter.');
     if (this.kind !== 'mock' && this.kind !== 'digitax' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
     if (this.kind === 'digitax' && !openSecrets(this.cfg).apiKey) problems.push('DigiTax X-API-Key is missing');
@@ -166,6 +159,7 @@ class ConfiguredAdapter implements FiscalAdapter {
   async getStatus(): Promise<DeviceStatus> {
     const s = this.cfg.settings ?? {};
     if (!this.cfg.enabled) return { state: 'unknown', message: 'Turned off' };
+    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'No approved TIMS vendor adapter is installed; no connection was attempted.' };
     switch (this.kind) {
       case 'mock':
       case 'etr_simulator':
@@ -202,6 +196,7 @@ class ConfiguredAdapter implements FiscalAdapter {
 
   /** Asked for by a person: also checks that KRA's address answers at all (a plain web request, no fiscal call). */
   async testConnection(): Promise<DeviceStatus> {
+    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'No approved TIMS vendor adapter is installed; no connection was attempted.' };
     if (this.kind === 'etr_tremol') {
       try { return { state: 'online', message: await (this.gw as TremolGateway).testConnection() }; }
       catch (err: any) { return { state: 'offline', message: String(err?.message ?? err) }; }

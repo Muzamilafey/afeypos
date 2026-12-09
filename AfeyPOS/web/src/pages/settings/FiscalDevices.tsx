@@ -8,7 +8,7 @@ import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageHeader, Select, Stat, Tabs, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 
-type Tab = 'devices' | 'transactions' | 'reports' | 'find';
+type Tab = 'devices' | 'transactions' | 'tims' | 'reports' | 'find';
 
 const FISCAL_LABEL: Record<string, string> = {
   pending: 'Pending', processing: 'Processing', signed: 'Fiscalized', rejected: 'Rejected', failed: 'Failed', awaiting_confirmation: 'Awaiting confirmation',
@@ -39,13 +39,65 @@ export function FiscalDevicesPage() {
     <div className="max-w-6xl">
       <PageHeader title="Tax & fiscal devices" subtitle="KRA eTIMS (OSCU / VSCU) and TIMS ETR devices: their health, every fiscal transaction, reconciliation and fiscal reports"
         actions={can('integrations.manage') ? <Link to="/settings/integrations"><Button variant="secondary"><Icon name="plus" className="h-4 w-4" />Add or edit a device</Button></Link> : undefined} />
-      <Tabs value={tab} onChange={(k) => setTab(k as Tab)} tabs={[{ key: 'devices', label: 'Devices' }, { key: 'transactions', label: 'Fiscal transactions' }, { key: 'reports', label: 'Reports' }, ...(can('integrations.manage') ? [{ key: 'find', label: 'Find a device' }] : [])]} />
+      <Tabs value={tab} onChange={(k) => setTab(k as Tab)} tabs={[{ key: 'devices', label: 'Devices' }, { key: 'transactions', label: 'eTIMS transactions' }, { key: 'tims', label: 'TIMS transactions' }, { key: 'reports', label: 'Reports' }, ...(can('integrations.manage') ? [{ key: 'find', label: 'Find a device' }] : [])]} />
       {tab === 'devices' && <DevicesTab />}
       {tab === 'transactions' && <TransactionsTab />}
+      {tab === 'tims' && <TimsTransactionsTab />}
       {tab === 'reports' && <ReportsTab />}
       {tab === 'find' && <FindTab />}
     </div>
   );
+}
+
+function TimsTransactionsTab() {
+  const toast = useToast();
+  const { can } = useAuth();
+  const [status, setStatus] = useState('');
+  const [selected, setSelected] = useState<any>(null);
+  const [note, setNote] = useState('');
+  const [cuInvoiceNo, setCuInvoiceNo] = useState('');
+  const [cuSerial, setCuSerial] = useState('');
+  const [rcptSign, setRcptSign] = useState('');
+  const [qrUrl, setQrUrl] = useState('');
+  const statusQuery = useQuery({ queryKey: ['tims-status'], queryFn: () => api<{ data: any }>('/tims/status').then((r) => r.data), refetchInterval: 15_000 });
+  const query = useQuery({ queryKey: ['tims-transactions', status], queryFn: () => api<{ data: any[] }>(`/tims/transactions?limit=200${status ? `&status=${encodeURIComponent(status)}` : ''}`).then((r) => r.data), refetchInterval: 10_000 });
+  const counts = statusQuery.data?.counts ?? {};
+  const send = async (action: string) => {
+    if (!selected) return;
+    const body: Record<string, unknown> = { action };
+    if (action !== 'check') body.note = note;
+    if (action === 'record') Object.assign(body, { cuInvoiceNo, cuSerial, rcptSign, ...(qrUrl ? { qrUrl } : {}) });
+    try {
+      await api(`/tims/transactions/${selected.kind}/${selected.id}/reconcile`, { body });
+      toast.success('TIMS record updated');
+      setSelected(null); setNote(''); setCuInvoiceNo(''); setCuSerial(''); setRcptSign(''); setQrUrl('');
+      void query.refetch(); void statusQuery.refetch();
+    } catch (error) { toast.error(error); }
+  };
+  const rows = (query.data ?? []).map((row) => ({ ...row, _id: String(row.id) }));
+  return <div className="space-y-3" data-testid="tims-transaction-monitor">
+    <Card title="TIMS control units">
+      <p className="mb-3 text-sm text-amber-800">No KRA-approved manufacturer adapter is installed in this build. Sales continue, and no TIMS request is sent until the correct vendor API/SDK is implemented.</p>
+      <div className="grid gap-2 sm:grid-cols-3">{(statusQuery.data?.devices ?? []).map((device: any) => <div key={device.id} className="rounded-md border border-ink-100 p-2 text-xs"><b>{device.name}</b><div>{device.manufacturer || 'Manufacturer not set'} {device.model || ''}</div><div>CU {device.serial || 'Serial not set'} · {device.environment}</div><Badge tone="amber">Awaiting vendor adapter</Badge></div>)}{!statusQuery.data?.devices?.length && <span className="text-sm text-ink-500">No TIMS device configured.</span>}</div>
+    </Card>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{['pending', 'signed', 'failed', 'requires_reconciliation'].map((key) => <Stat key={key} label={FISCAL_LABEL[key] ?? key} value={String(counts[key] ?? 0)} tone={key === 'failed' || key === 'requires_reconciliation' ? 'red' : undefined} />)}</div>
+    <div className="flex items-end gap-2"><Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value)} options={[{ value: '', label: 'All statuses' }, ...Object.entries(FISCAL_LABEL).map(([value, label]) => ({ value, label }))]} /></Field></div>
+    <ErrorBox error={query.error ?? statusQuery.error} />
+    <DataTable rows={rows} loading={query.isLoading} empty="No TIMS documents in this period" columns={[
+      { key: 'number', header: 'Sale / return', render: (row: any) => <div><b>{row.number}</b><span className="ml-2 text-xs text-ink-500">{row.kind === 'sale' ? 'Sale' : 'Credit note'}</span><div className="text-xs text-ink-500">{dateTime(row.at)}</div></div> },
+      { key: 'tims', header: 'Control unit reference', render: (row: any) => <div className="font-mono text-xs">{row.tims?.cuInvoiceNo || `Afey ${row.tims?.invcNo ?? '—'}`}<div>{row.tims?.cuSerial ?? ''}</div></div> },
+      { key: 'status', header: 'Status', render: (row: any) => <div><FiscalStatusBadge status={row.tims?.status} />{row.tims?.error && <div className="mt-1 max-w-xs text-xs text-red-700">{row.tims.error}</div>}</div> },
+      { key: 'amount', header: 'Amount', render: (row: any) => money(row.amountCents) },
+      { key: 'actions', header: '', render: (row: any) => row.tims?.status === 'signed' ? null : can('integrations.manage') ? <Button size="sm" variant="secondary" onClick={() => setSelected(row)}>Reconcile</Button> : null },
+    ]} />
+    {selected && <Modal open onClose={() => setSelected(null)} title={`TIMS · ${selected.number}`}>
+      <div className="space-y-3 text-sm"><div><FiscalStatusBadge status={selected.tims?.status} /> <span className="ml-2">{money(selected.amountCents)}</span></div><p className="text-xs text-ink-600">Check the physical control-unit journal before recording a signature or confirming a resend. Only details shown by the control unit should be entered.</p>
+        <Field label="Audit note"><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What did you verify?" /></Field>
+        <div className="grid gap-2 sm:grid-cols-2"><Field label="CU invoice number"><Input value={cuInvoiceNo} onChange={(e) => setCuInvoiceNo(e.target.value)} /></Field><Field label="CU serial number"><Input value={cuSerial} onChange={(e) => setCuSerial(e.target.value)} /></Field><Field label="Receipt signature"><Input value={rcptSign} onChange={(e) => setRcptSign(e.target.value)} /></Field><Field label="CU QR link (optional)"><Input value={qrUrl} onChange={(e) => setQrUrl(e.target.value)} /></Field></div>
+        <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void send('check')}>Check device status</Button><Button disabled={note.trim().length < 5 || !cuInvoiceNo.trim() || !cuSerial.trim() || rcptSign.trim().length < 4} onClick={() => void send('record')}>Record signed CU receipt</Button><Button variant="secondary" disabled={note.trim().length < 5} onClick={() => void send('resend')}>Confirm not recorded and resend</Button><Button variant="danger" disabled={note.trim().length < 5} onClick={() => void send('mark_failed')}>Mark not fiscalized</Button></div>
+      </div>
+    </Modal>}
+  </div>;
 }
 
 function DevicesTab() {
@@ -57,8 +109,8 @@ function DevicesTab() {
     setBusy(id);
     try {
       const r = await api<{ data: { state: string; message: string; problems: string[] } }>(`/fiscal/devices/${id}/test`, { body: {} });
-      if (r.data.state === 'offline') toast.error(r.data.message);
-      else toast.success(r.data.message);
+      if (r.data.state === 'online') toast.success(r.data.message);
+      else toast.error(r.data.message);
       q.refetch();
     } catch (e) { toast.error(e); } finally { setBusy(null); }
   };

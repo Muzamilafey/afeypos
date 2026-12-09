@@ -25,6 +25,8 @@ import { WeighModal } from '../components/Weigh';
 
 /** Fiscal states that can still receive a signature in the background. */
 const FISCAL_WAITING = ['pending', 'processing', 'awaiting_confirmation', 'device_disconnected'];
+const fiscalStatusOf = (sale: any) => sale?.tims?.status ? `tims:${sale.tims.status}` : sale?.etims?.status ? `etims:${sale.etims.status}` : '';
+const fiscalWaitingOnSale = (sale: any) => FISCAL_WAITING.includes(sale?.tims?.status) || FISCAL_WAITING.includes(sale?.etims?.status);
 import { openCustomerDisplay, useCustomerDisplayFeed, type DisplayState } from './CustomerDisplay';
 
 interface Product {
@@ -37,7 +39,7 @@ interface Cart { id: string; label: string; lines: Line[]; customer: { _id: stri
   /** Payments taken for this sale that was not completed (e.g. Back pressed after M-Pesa confirmed), and an M-Pesa prompt still waiting. */
   checkout?: { payments: Payment[]; pendingIntentId?: string } }
 interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
-interface EtimsSigningDevice { id: string; name: string; mode: string; environment: string; serial?: string; isDefault: boolean; initialised: boolean }
+interface EtimsSigningDevice { id: string; name: string; system: 'tims' | 'etims'; mode: string; environment: string; serial?: string; isDefault: boolean; initialised: boolean }
 
 function etimsDevicesQuery(tillId: string) {
   return {
@@ -52,7 +54,7 @@ function etimsDevicesQuery(tillId: string) {
       signal.addEventListener('abort', abort, { once: true });
       const timeout = window.setTimeout(abort, 1200);
       try {
-        return (await api<{ data: EtimsSigningDevice[] }>('/etims/devices', { query: { tillId }, signal: controller.signal })).data;
+      return (await api<{ data: EtimsSigningDevice[] }>('/fiscal/signing-devices', { query: { tillId }, signal: controller.signal })).data;
       } finally {
         window.clearTimeout(timeout);
         signal.removeEventListener('abort', abort);
@@ -1342,7 +1344,7 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
         tillId: till._id,
         customerId: cart.customer?._id,
         customerPhone: askPhone && !cart.customer ? phone.trim() || undefined : undefined,
-        etimsConfigId: initializedEtimsDevices.length > 1 ? selectedEtimsDevice?.id : undefined,
+        fiscalConfigId: selectedEtimsDevice?.id,
         priceList: cart.priceList,
         couponCode: cart.couponCode || undefined,
         lines: cart.lines.map((l) => ({ productId: l.product._id, unitCode: l.unitCode, qty: l.qty, unitPriceCents: l.unitPriceCents !== l.quotedCents ? l.unitPriceCents : undefined, discountCents: l.discountCents || undefined, serials: l.serials.length ? l.serials : undefined, prescriptionRef: l.prescriptionRef })),
@@ -1460,9 +1462,9 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
           )}
           {has('etims') && initializedEtimsDevices.length > 1 && (
             <div className="mb-3">
-              <Field label="KRA eTIMS signing device" hint="Which configured device sends and signs this sale">
+              <Field label="KRA fiscal signing system" hint="Choose exactly one system to issue this sale">
                 <Select value={selectedEtimsDevice?.id ?? ''} onChange={(e) => setEtrId(e.target.value)}
-                  options={initializedEtimsDevices.map((d) => ({ value: d.id, label: `${d.name} · ${d.mode.toUpperCase()}${d.serial ? ` · ${d.serial}` : ''}${d.environment === 'sandbox' ? ' (test)' : ''}` }))} />
+                  options={initializedEtimsDevices.map((d) => ({ value: d.id, label: `${d.system.toUpperCase()} · ${d.name} · ${d.mode.toUpperCase()}${d.serial ? ` · ${d.serial}` : ''}${d.environment === 'sandbox' ? ' (test)' : ''}` }))} />
               </Field>
             </div>
           )}
@@ -1761,12 +1763,12 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
   // Print as soon as the sale completes; fiscal signing continues in the background.
   const [sale, setSale] = useState<any>(initial);
   const autoPrintStarted = useRef(false);
-  const previousFiscalStatus = useRef(initial.etims?.status);
+  const previousFiscalStatus = useRef(fiscalStatusOf(initial));
   // The way most of the sale was paid, for the success animation.
   const paidWith = [...(initial.payments ?? [])].sort((a: any, b: any) => b.amountCents - a.amountCents)[0]?.method as string | undefined;
   // Refresh quietly so a later preview or manual reprint has DigiTax's SCU response.
   useEffect(() => {
-    if (!initial.etims || !FISCAL_WAITING.includes(initial.etims.status)) return;
+    if (!fiscalWaitingOnSale(initial)) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const startedAt = Date.now();
@@ -1774,7 +1776,7 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
       const s = await api<{ data: any }>(`/sales/${initial._id}`).then((r) => r.data).catch(() => null);
       if (!active) return;
       if (s) setSale(s);
-      if (s && !FISCAL_WAITING.includes(s.etims?.status)) return;
+      if (s && !fiscalWaitingOnSale(s)) return;
       const delay = Date.now() - startedAt < 30_000 ? 1000 : 5000;
       timer = setTimeout(() => { void refresh(); }, delay);
     };
@@ -1783,14 +1785,14 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial._id]);
   useEffect(() => {
-    const status = sale.etims?.status;
-    const justSigned = status === 'signed' && previousFiscalStatus.current !== 'signed';
+    const status = fiscalStatusOf(sale);
+    const justSigned = status.endsWith(':signed') && previousFiscalStatus.current !== status;
     previousFiscalStatus.current = status;
     if (!justSigned || receiptHtml === null) return;
     void api<Response>(`/sales/${sale._id}/receipt?format=html`, { raw: true })
       .then((r) => r.text()).then(setReceiptHtml).catch(toast.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sale.etims?.status]);
+  }, [sale.tims?.status, sale.etims?.status]);
   // Cash sale: the drawer opens at once, independently of receipt printing.
   const cashSale = (initial.payments ?? []).some((p: any) => p.method === 'cash');
   const drawerOpened = useRef(false);
@@ -1806,18 +1808,18 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
   const print = async () => {
     setPrintState({ state: 'printing' });
     try {
-      // Give DigiTax up to two seconds to return the CU signature so the automatic print can include it.
+      // Give the configured fiscal system up to two seconds to return CU details for the same receipt.
       // Printing continues on timeout; a later manual reprint uses the latest fiscal receipt.
-      if (sale.etims?.device === 'digitax' && FISCAL_WAITING.includes(sale.etims?.status)) {
+      if (fiscalWaitingOnSale(sale)) {
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
           const remaining = deadline - Date.now();
           const refreshed = await api<{ data: any }>(`/sales/${sale._id}`, { signal: AbortSignal.timeout(Math.min(400, remaining)) }).then((r) => r.data).catch(() => null);
           if (refreshed) {
             setSale(refreshed);
-            if (refreshed.etims?.status === 'signed' || !FISCAL_WAITING.includes(refreshed.etims?.status)) break;
+            if (refreshed.tims?.status === 'signed' || refreshed.etims?.status === 'signed' || !fiscalWaitingOnSale(refreshed)) break;
           }
-          const pause = Math.min(250, deadline - Date.now());
+          const pause = Math.min(200, deadline - Date.now());
           if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
         }
       }

@@ -481,18 +481,20 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
 const providerLabel = (kind: string, p: string) =>
   kind === 'payment' ? PAYMENT_PROVIDER_INFO[p as PaymentProviderKey]?.label ?? p : p === 'oscu' ? 'OSCU (online, KRA servers)' : p === 'vscu' ? 'VSCU (KRA software on your network)' : p === 'etr' ? 'ETR device on the Afey POS computer' : p === 'digitax' ? 'DigiTax Kenya eTIMS' : p === 'mock' ? 'Simulator (testing)' : p === 'console' ? 'Development log (no delivery)' : p === 'daraja' ? 'Safaricom Daraja' : p;
 
-type IntegrationKind = 'mpesa' | 'payment' | 'etims' | 'sms' | 'email';
+type IntegrationKind = 'mpesa' | 'payment' | 'tims' | 'etims' | 'sms' | 'email';
 const KIND_INFO: Record<IntegrationKind, { label: string; icon: string; blurb: string }> = {
   mpesa: { label: 'M-Pesa', icon: 'phone', blurb: 'STK push at the till, Paybill and Till payments, payouts' },
   payment: { label: 'Payment gateways', icon: 'card', blurb: 'Cards and mobile money through Paystack, Flutterwave and others' },
+  tims: { label: 'KRA TIMS', icon: 'shield', blurb: 'Legacy control units through their documented manufacturer adapter' },
   etims: { label: 'KRA eTIMS', icon: 'shield', blurb: 'Signs sales and credit notes with KRA' },
   sms: { label: 'SMS', icon: 'megaphone', blurb: 'Receipts, reminders and campaigns by text' },
   email: { label: 'Email', icon: 'mail', blurb: 'Receipts, statements, documents with PDFs' },
 };
-type IntegrationTab = 'payments' | 'new' | 'etims' | 'communication';
+type IntegrationTab = 'payments' | 'new' | 'tims' | 'etims' | 'communication';
 const CATEGORIES: { key: IntegrationTab; label: string; kinds: IntegrationKind[] }[] = [
   { key: 'payments', label: 'Payments', kinds: ['mpesa', 'payment'] },
-  { key: 'new', label: 'New integrations', kinds: ['mpesa', 'payment', 'etims', 'sms', 'email'] },
+  { key: 'new', label: 'New integrations', kinds: ['mpesa', 'payment', 'tims', 'etims', 'sms', 'email'] },
+  { key: 'tims', label: 'KRA TIMS', kinds: ['tims'] },
   { key: 'etims', label: 'KRA eTIMS', kinds: ['etims'] },
   { key: 'communication', label: 'Communication', kinds: ['sms', 'email'] },
 ];
@@ -510,7 +512,7 @@ const OTHER_PROVIDERS: Record<string, string> = {
 };
 const TILE_COLORS = ['#4a9be3', '#62b86f', '#9b7fd6', '#e8625b', '#f3c24c', '#3fb8b0'];
 const NAMES: Record<string, string> = { talksasa: 'Talk Sasa', africastalking: "Africa's Talking", smtp: 'SMTP email (any mail service)' };
-const providerTitle = (kind: IntegrationKind, p: string) => (NAMES[p] ? NAMES[p]! : kind === 'mpesa' ? (p === 'mock' ? 'M-Pesa simulator' : 'M-Pesa (Safaricom Daraja)') : kind === 'etims' && p === 'mock' ? 'KRA eTIMS simulator' : kind === 'sms' && p === 'console' ? 'SMS to the server log' : kind === 'email' && p === 'console' ? 'Email to the server log' : providerLabel(kind, p));
+const providerTitle = (kind: IntegrationKind, p: string) => (kind === 'tims' && p === 'etr' ? 'TIMS control unit (manufacturer adapter)' : NAMES[p] ? NAMES[p]! : kind === 'mpesa' ? (p === 'mock' ? 'M-Pesa simulator' : 'M-Pesa (Safaricom Daraja)') : kind === 'etims' && p === 'mock' ? 'KRA eTIMS simulator' : kind === 'sms' && p === 'console' ? 'SMS to the server log' : kind === 'email' && p === 'console' ? 'Email to the server log' : providerLabel(kind, p));
 
 function ProviderAvatar({ name, size = 'md' }: { name: string; size?: 'md' | 'lg' }) {
   const color = TILE_COLORS[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % TILE_COLORS.length];
@@ -629,7 +631,7 @@ export function IntegrationsPage() {
     setError(null);
     setEtrDiscovery(null);
     setTremolDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', connection: 'http' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);
@@ -670,7 +672,7 @@ export function IntegrationsPage() {
       // Who uses it (M-Pesa): every branch, chosen branches (all their tills), or chosen tills only.
       const scope = scopeOf(edit);
       // M-Pesa and KRA ETR devices: whole business, chosen branches or chosen tills. Gateways: business or branches.
-      const perTill = edit.kind === 'mpesa' || edit.kind === 'etims';
+      const perTill = edit.kind === 'mpesa' || edit.kind === 'etims' || edit.kind === 'tims';
       const scoped = perTill || edit.kind === 'payment';
       const usedBy = scoped ? { branchIds: scope === 'branches' ? edit.branchIds ?? [] : [], tillIds: perTill && scope === 'tills' ? edit.tillIds ?? [] : [] } : {};
       if (scoped && scope === 'branches' && !usedBy.branchIds?.length) throw new Error('Choose at least one branch, or "All branches and tills"');
@@ -703,7 +705,7 @@ export function IntegrationsPage() {
 
   return (
     <div className="max-w-6xl">
-      <PageHeader title="Integrations" subtitle="Connect payments, KRA eTIMS, SMS and email. Credentials are encrypted on the server and never shown again." />
+      <PageHeader title="Integrations" subtitle="Connect KRA TIMS and eTIMS independently, along with payments, SMS and email. Credentials are encrypted on the server and never shown again." />
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Connected" value={rows.length} icon="plug" color="blue" />
         <Stat label="Live (real money / messages)" value={live} icon="check" color="green" />
@@ -725,7 +727,7 @@ export function IntegrationsPage() {
 
       <div id="integrations-panel" role="tabpanel" aria-labelledby={`integrations-tab-${category}`} tabIndex={0}>
       {category !== 'new' && <section className="mb-6" aria-labelledby="connected-h">
-        <h2 id="connected-h" className="mb-2 text-xs font-bold uppercase tracking-wide text-ink-500">{category === 'payments' ? 'Configured payments' : category === 'etims' ? 'KRA eTIMS connections' : 'Communication connections'}</h2>
+        <h2 id="connected-h" className="mb-2 text-xs font-bold uppercase tracking-wide text-ink-500">{category === 'payments' ? 'Configured payments' : category === 'tims' ? 'KRA TIMS control units' : category === 'etims' ? 'KRA eTIMS connections' : 'Communication connections'}</h2>
         {connected.length === 0 ? (
           <div className="card flex flex-wrap items-center justify-between gap-3 p-5 text-sm text-ink-500"><span className="flex items-center gap-3"><Icon name="plug" className="h-5 w-5" />Nothing configured here yet.</span>{category === 'payments' ? <Button size="sm" variant="secondary" onClick={() => setCategory('new')}>Browse new integrations</Button> : <span>Available providers are listed below.</span>}</div>
         ) : (
@@ -878,7 +880,7 @@ export function IntegrationsPage() {
                 )}
               </section>
             )}
-            {(edit.kind === 'mpesa' || edit.kind === 'etims') && locs.data && (locs.data.branches.length > 1 || locs.data.tills.length > 1) && <MpesaUsedBy edit={edit} setEdit={setEdit} locs={locs.data} kind={edit.kind} />}
+            {(edit.kind === 'mpesa' || edit.kind === 'etims' || edit.kind === 'tims') && locs.data && (locs.data.branches.length > 1 || locs.data.tills.length > 1) && <MpesaUsedBy edit={edit} setEdit={setEdit} locs={locs.data} kind={edit.kind} />}
             {edit.kind === 'payment' && locs.data && locs.data.branches.length > 1 && <MpesaUsedBy edit={edit} setEdit={setEdit} locs={locs.data} branchesOnly />}
             {edit.kind === 'mpesa' ? (
               <MpesaFields edit={edit} setEdit={setEdit} c2bPanel={edit.id
@@ -890,6 +892,11 @@ export function IntegrationsPage() {
             <fieldset className="space-y-3">
               <legend className="mb-1 text-xs font-bold uppercase tracking-wide text-ink-500">{edit.kind === 'etims' && edit.provider === 'mock' ? 'Simulator' : 'Account details'}</legend>
               <div className="grid gap-3 sm:grid-cols-2">
+                {edit.kind === 'tims' && <>
+                  <Field label="Control-unit manufacturer"><Input value={edit.settings?.manufacturer ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, manufacturer: e.target.value } })} /></Field>
+                  <Field label="Control-unit model"><Input value={edit.settings?.model ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, model: e.target.value } })} /></Field>
+                  <Field label="Manufacturer API / SDK documentation reference" hint="For the approved adapter review. A reference alone does not enable fiscal requests."><Input value={edit.settings?.vendorDocumentationReference ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, vendorDocumentationReference: e.target.value } })} /></Field>
+                </>}
                 {edit.kind === 'payment' && info?.fields.filter((f) => !f.secret).map((f) => f.options ? (
                   <Field key={f.key} label={`${f.label}${f.required ? ' *' : ''}`} hint={f.help}><Select value={edit.settings?.[f.key] ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [f.key]: e.target.value } })} options={[{ value: '', label: 'Select…' }, ...f.options]} /></Field>
                 ) : (
@@ -907,8 +914,8 @@ export function IntegrationsPage() {
                   || (k.startsWith('vatClass') && !['tremol', 'tremol_g03'].includes(edit.settings?.connection))
                   || (['url', 'invoicePath', 'statusPath', 'inbox', 'outbox', 'operatorNum', 'timeoutSeconds', 'fieldInvoice', 'fieldSerial', 'fieldQr'].includes(k) && edit.settings?.connection === 'simulator')
                 ) ? null : k === 'connection' && edit.provider === 'etr' ? (
-                  <Field key={k} label={l}><Select value={edit.settings?.connection ?? 'http'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, connection: e.target.value, ...(e.target.value !== 'http' ? { protocol: 'generic' } : {}), ...(e.target.value === 'tremol_g03' && !edit.settings?.url ? { url: 'http://127.0.0.1:4444' } : {}) } })} options={[
-                    { value: 'http', label: 'Its program listens on this computer (web address)' }, { value: 'folder', label: 'Folder exchange (inbox / outbox)' }, { value: 'tremol', label: 'Tremol ZFP Lab Server (preconfigured connection)' }, { value: 'tremol_g03', label: 'Tremol G03 (ETR Connect: configure USB or LAN)' }, { value: 'simulator', label: 'Simulator (training, nothing sent to KRA)' },
+                  <Field key={k} label={l}><Select value={edit.settings?.connection ?? 'http'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, connection: e.target.value, ...(e.target.value !== 'http' ? { protocol: 'generic' } : {}) } })} options={[
+                    { value: 'http', label: 'Manufacturer control-unit program (HTTP)' }, { value: 'folder', label: 'Manufacturer control-unit program (folder exchange)' },
                   ]} /></Field>
                 ) : k === 'deviceLink' && edit.provider === 'etr' ? (
                   <Field key={k} label={l}><Select value={edit.settings?.deviceLink ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, deviceLink: e.target.value } })} options={[{ value: '', label: 'Select G03 connection' }, { value: 'serial', label: 'USB / serial (COM port)' }, { value: 'tcp', label: 'TCP/IP (LAN or Wi-Fi)' }]} /></Field>
@@ -922,6 +929,10 @@ export function IntegrationsPage() {
                   <Field key={k} label={l}><Input value={edit.settings?.[k] ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: k === 'port' ? Number(e.target.value) : e.target.value } })} /></Field>
                 ))}
               </div>
+              {edit.kind === 'tims' && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
+                <p className="font-semibold">TIMS protocol readiness</p>
+                <p className="mt-1">This build has no manufacturer-approved TIMS adapter. AfeyPOS completes sales normally and sends no TIMS request until the vendor API/SDK and KRA approval are implemented. eTIMS OSCU, VSCU and DigiTax remain separate.</p>
+              </div>}
               {edit.provider === 'etr' && edit.settings?.connection === 'http' && edit.settings?.protocol === 'imaster_v2' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Maulex configuration confirms the local print server port 8080 and response markers res=OK, DeviceInvoiceNo, and qrcode. Afey sends its standard ETR JSON by HTTP POST and requires res=OK plus a device invoice number. The Maulex folder does not document the endpoint path or request schema: get those from the iMaster vendor before production and enter the confirmed invoice path above. Without a documented status endpoint, an unanswered sale stays in reconciliation and is never blindly resent.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">ETR Connect applies the G03 USB/TCP settings through ZFPLabServer and reads the CU serial and status before signing. Map Afey tax codes to the actual PLU VAT classes on this device. This connector supports fiscal sales only; Afey marks a sale signed only when the Kenya G03 stack returns a KRA CU invoice number. Confirm the Kenya firmware's buyer PIN, trader invoice number, QR, KRA signature, credit-note, and status-query behavior with your Tremol dealer before production.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Products need a matching 1–5 digit PLU programmed on the fiscal unit. Map each used KRA tax code to the unit’s VAT class. For non-cash tenders, its payment slot label must include the matching method (card, bank, mobile/M-Pesa, credit/account, or other). Afey checks the device status, PLUs, VAT rates, and receipt total before closing. The bundled ZFP SDK does not define KRA signatures; use a Kenya KRA-enabled program that returns the CU invoice number and QR fields.</p>}

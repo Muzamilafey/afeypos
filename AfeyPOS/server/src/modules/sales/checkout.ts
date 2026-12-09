@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import { allocateProportionally, calculateTax, lineAmount, mergeCheckoutRules, paymentMethodAllowed, PAYMENT_METHOD_OPTIONS, pointsEarned, percentOf, PRICE_LISTS, roundQty, type Permission, type PriceListKey } from '@afeypos/shared';
 import {
-  OnlineOrder, CashMovement, Customer, LedgerEntry, PaymentIntent, Product, Promotion, Sale, SalesDocument, SerialItem, Shift, Till, User, Branch,
+  OnlineOrder, CashMovement, Customer, IntegrationConfig, LedgerEntry, PaymentIntent, Product, Promotion, Sale, SalesDocument, SerialItem, Shift, Till, User, Branch,
 } from '../../models/index.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
@@ -19,7 +19,9 @@ import { resolveUnit } from '../catalog/units.js';
 import { consumeOverride } from '../auth/routes.js';
 import { changePoints, customerTier, programOf, spendVoucher } from '../loyalty/service.js';
 import { queueSaleForEtims } from '../etims/service.js';
+import { queueSaleForTims } from '../tims/service.js';
 import { claimForSale } from '../terminals/service.js';
+import { logger } from '../../lib/logger.js';
 
 export const PAYMENT_METHODS = ['cash', 'mpesa', 'card', 'bank', 'credit', 'loyalty', 'voucher', 'gateway', 'other'] as const;
 
@@ -66,6 +68,8 @@ export const checkoutSchema = z.object({
   ageVerified: z.boolean().optional(),
   /** Which KRA ETR device signs this sale (when the till may use more than one). */
   etimsConfigId: objectId.optional(),
+  /** The one explicitly selected fiscal issuer. Kept separate from the legacy eTIMS-only field above. */
+  fiscalConfigId: objectId.optional(),
   overrideToken: z.string().optional(),
   salesDocumentId: objectId.optional(),
   /** Completing an online order: the prices the customer was given are honoured. */
@@ -470,7 +474,20 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     },
   ]);
 
-  await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: input.etimsConfigId as any, noServiceBehavior: rules.kra.noServiceBehavior });
+  try {
+    const selectedFiscalId = input.fiscalConfigId ?? input.etimsConfigId;
+    const selectedFiscal = selectedFiscalId ? await IntegrationConfig.findById(selectedFiscalId) : null;
+    if (selectedFiscalId && !selectedFiscal) {
+      // A stale/missing selection never falls through to a different fiscal issuer; checkout stays complete.
+    } else if (selectedFiscal && (selectedFiscal.kind === 'tims' || selectedFiscal.provider === 'etr')) {
+      await queueSaleForTims(saleId, till.branchId, caps, { tillId: till._id, configId: selectedFiscal._id });
+    } else {
+      await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: selectedFiscal?._id ?? input.etimsConfigId as any, noServiceBehavior: rules.kra.noServiceBehavior });
+    }
+  } catch (error) {
+    // Fiscal queue/connector failures are logged for operators but never undo a paid, persisted sale.
+    logger.error({ err: error, saleId: String(saleId) }, 'Could not enqueue fiscal receipt; checkout remains completed');
+  }
   await audit(req, {
     action: 'sale.completed',
     entity: 'Sale',

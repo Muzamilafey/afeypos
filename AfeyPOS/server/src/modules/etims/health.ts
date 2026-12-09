@@ -12,11 +12,13 @@ import { logger } from '../../lib/logger.js';
 import { fiscalAdapter } from './adapters.js';
 import { logFiscal, recordHealth } from './fiscal.js';
 import { hurryFiscalQueue, sweepFiscalQueue } from './service.js';
+import { hurryTimsQueue, sweepTimsQueue } from '../tims/service.js';
 
 export async function checkFiscalDevices() {
   const hq = env().DEPLOYMENT_MODE === 'hq';
   let back = false;
-  for (const cfg of await IntegrationConfig.find({ kind: 'etims', enabled: true })) {
+  for (const cfg of await IntegrationConfig.find({ kind: { $in: ['etims', 'tims'] }, enabled: true })) {
+    if (cfg.kind === 'tims' && cfg.settings?.connection !== 'simulator' && cfg.settings?.vendorDocumentationVerified !== true) continue;
     const adapter = fiscalAdapter(cfg);
     // A device on a shop computer cannot be reached from the online head office.
     if (hq && adapter.getCapabilities().localOnly) continue;
@@ -32,7 +34,8 @@ export async function checkFiscalDevices() {
     }
   }
   if (back) await hurryFiscalQueue();
-  const requeued = await sweepFiscalQueue();
+  if (back) await hurryTimsQueue();
+  const requeued = await sweepFiscalQueue() + await sweepTimsQueue();
   if (requeued) logger.info({ requeued }, 'fiscal invoices queued again');
   return { requeued };
 }

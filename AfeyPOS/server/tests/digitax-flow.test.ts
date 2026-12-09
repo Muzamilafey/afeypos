@@ -83,11 +83,12 @@ describe('DigiTax AfeyPOS flow (mocked API)', () => {
 
       const product = await createProduct(pos, {
         name: 'DigiTax Tea', sku: 'DIGITAX-TEA', prices: { retail: 23200 }, taxRateBp: 1600,
-        etims: { itemClsCd: '5059690800', itemTyCd: '2', pkgUnitCd: 'NT', qtyUnitCd: 'U', originNationCd: 'KE' },
+        etims: { itemClsCd: '5059690800', digitaxItemClassCode: '50596908', itemTyCd: '2', pkgUnitCd: 'NT', qtyUnitCd: 'U', originNationCd: 'KE' },
         openingStock: [{ warehouseId, qty: 10 }],
       });
       await runJobs();
-      expect(remoteItem).toMatchObject({ id: 'digitax-item-1', status: 'COMPLETED', item_bar_code: String(product._id), etims_item_code: 'KRA-ITEM-1' });
+      const registeredProduct = await pos.get(`/products/${product._id}`);
+      expect(remoteItem, `DigiTax item registration error: ${registeredProduct.body.data.etims?.error ?? 'none'}`).toMatchObject({ id: 'digitax-item-1', status: 'COMPLETED', item_bar_code: String(product._id), etims_item_code: 'KRA-ITEM-1' });
 
       const saleResponse = await pos.post('/sales', {
         clientRequestId: rid(), tillId, etimsConfigId: configId, lines: [{ productId: product._id, qty: 1 }],
@@ -111,7 +112,8 @@ describe('DigiTax AfeyPOS flow (mocked API)', () => {
       expect(fiscalSearch[0].etims.digitaxInvoiceNo).toBe('KRA-INV-1');
       expect(salePosts).toBe(1);
       const signedReceipt = await pos.get(`/sales/${saleId}/receipt?format=text`);
-      expect(signedReceipt.text).toContain('KRA invoice no.');
+      expect(signedReceipt.text).toContain('CU INFO');
+      expect(signedReceipt.text).toContain('Invoice No.');
       expect(signedReceipt.text).toContain('KRA-INV-1');
       expect(signedReceipt.text).toContain('KRA-SIGN-1');
 

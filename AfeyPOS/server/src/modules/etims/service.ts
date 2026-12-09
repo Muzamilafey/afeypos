@@ -14,7 +14,7 @@ import { IntegrationError } from '../../integrations/http.js';
 import { etimsDate, type EtimsSale, type EtimsSaleLine } from '../../integrations/etims/client.js';
 import { EtrGateway, type EtrSignature } from '../../integrations/etims/etr.js';
 import { FISCAL_OPEN, statusForError, type FiscalSignature, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
-import { configsForTill, findActiveConfig, openSecrets } from '../integrations/configs.js';
+import { configsForTill, openSecrets } from '../integrations/configs.js';
 import { etimsGateway, fiscalAdapter } from './adapters.js';
 import { digitaxCompletedSignature, digitaxOfflineUrl, digitaxStatus, type DigitaxRecord } from '../../integrations/digitax/client.js';
 import { buildDigitaxCreditNotePayload, buildDigitaxSalePayload, digitaxClientForConfig, digitaxTraderReference, ensureDigitaxItem } from './digitaxFiscal.js';
@@ -30,7 +30,7 @@ function isDigitaxItemIdNotFound(err: any) {
 export { etimsGateway } from './adapters.js';
 
 export function isEtimsSimulator(cfg: { provider: string; settings?: Record<string, any> | null }) {
-  return cfg.provider === 'mock' || (cfg.provider === 'etr' && cfg.settings?.connection === 'simulator');
+  return cfg.provider === 'mock';
 }
 
 /** KRA tax type from the line's VAT rate unless the product overrides it. */
@@ -59,12 +59,14 @@ const r2 = (cents: number) => Math.round(cents) / 100;
 const PAYMENT_CODE: Record<string, string> = { cash: '01', credit: '02', bank: '04', card: '05', mpesa: '06', gateway: '06', loyalty: '07', voucher: '07', other: '07' };
 
 export async function etimsConfigForBranch(branchId?: Types.ObjectId | null, tillId?: Types.ObjectId | null) {
-  return findActiveConfig('etims', branchId, tillId);
+  const configs = await configsForTill('etims', branchId, tillId);
+  const supported = configs.filter((cfg) => cfg.provider !== 'etr');
+  return supported.find((cfg) => cfg.isDefault) ?? supported[0] ?? null;
 }
 
 /** The ETR devices a till may sign with: its own, then its branch's, then the ones for the whole business. */
 export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, tillId?: Types.ObjectId | null) {
-  return configsForTill('etims', branchId, tillId);
+  return (await configsForTill('etims', branchId, tillId)).filter((cfg) => cfg.provider !== 'etr');
 }
 
 function canReserveFiscalNumbers(cfg: Cfg) {
@@ -73,7 +75,6 @@ function canReserveFiscalNumbers(cfg: Cfg) {
     if (cfg.provider === 'vscu') return Boolean(cfg.settings?.initializedAt);
     if (cfg.provider === 'oscu') return Boolean(openSecrets(cfg).cmcKey);
     if (cfg.provider === 'mock') return Boolean(cfg.settings?.initializedAt);
-    if (cfg.provider === 'etr') return Boolean(cfg.settings?.initializedAt || cfg.settings?.sdcId || cfg.settings?.cuSerial);
     return true;
   } catch {
     return false;
@@ -85,7 +86,7 @@ async function saleHasSendableLine(saleId: Types.ObjectId) {
   const sale = await Sale.findById(saleId, { lines: 1 }).lean();
   const ids = (sale?.lines ?? []).map((l: any) => l.productId).filter(Boolean);
   if (!ids.length) return false;
-  const excluded = new Set((await Product.find({ _id: { $in: ids }, 'etims.doNotSend': true }, { _id: 1 }).lean()).map((p) => String(p._id)));
+  const excluded = new Set((await Product.find({ _id: { $in: ids }, $or: [{ 'fiscal.doNotSend': true }, { 'etims.doNotSend': true }] }, { _id: 1 }).lean()).map((p) => String(p._id)));
   return (sale!.lines as any[]).some((l) => l.productId && !excluded.has(String(l.productId)));
 }
 
@@ -114,7 +115,9 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
   // The device the till chose, if it may use it; otherwise the till's own, its branch's, or the business's.
   const allowed = caps.modules.includes('etims') ? await etimsDevicesForTill(branchId, opts.tillId) : [];
   const requested = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : undefined;
-  const cfg = requested && canReserveFiscalNumbers(requested) ? requested : allowed.find(canReserveFiscalNumbers) ?? null;
+  const cfg = opts.configId
+    ? (requested && canReserveFiscalNumbers(requested) ? requested : null)
+    : allowed.find(canReserveFiscalNumbers) ?? null;
   if (!cfg) {
     if (opts.noServiceBehavior !== 'skip') {
       await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } } });
@@ -134,6 +137,7 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
 
 /** Called inside the return transaction: a credit note referencing the original invoice. */
 export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id: Types.ObjectId; branchId: Types.ObjectId; etims?: { invcNo?: number | null; configId?: Types.ObjectId | null } | null }, caps: { modules: readonly string[] }) {
+  if ((sale as any).tims?.configId) return;
   if (!caps.modules.includes('etims') || !sale.etims?.invcNo) return;
   const cfg = sale.etims.configId ? await IntegrationConfig.findById(sale.etims.configId) : await etimsConfigForBranch(sale.branchId);
   if (!cfg) return;
@@ -169,7 +173,7 @@ async function buildLines(lines: LineIn[], requireKraClassification: boolean) {
   for (const l of lines) {
     const p: any = products.get(String(l.productId));
     // Products the business marked "do not send to KRA" are left off the fiscal invoice entirely.
-    if (p?.etims?.doNotSend) continue;
+    if (p?.fiscal?.doNotSend || p?.etims?.doNotSend) continue;
     const itemClsCd = String(p?.etims?.itemClsCd ?? '');
     if (requireKraClassification && !/^\d{10}$/.test(itemClsCd)) {
       throw new IntegrationError(`KRA item classification is missing or invalid for ${p?.name ?? l.name ?? 'an item'}. Sync the KRA classification list and choose its 10-digit code before retrying.`, undefined, undefined, false);
@@ -645,7 +649,7 @@ registerJob('etims.item', async ({ productId }: { productId: string }) => {
   const p: any = await Product.findById(productId).lean();
   if (!p) return;
   // The business chose not to send this item to KRA: do not register it.
-  if (p.etims?.doNotSend) return;
+  if (p.fiscal?.doNotSend || p.etims?.doNotSend) return;
   const qtyUnit = p.etims?.qtyUnitCd || QTY_UNIT[p.baseUnit] || 'U';
   const pkg = p.etims?.pkgUnitCd || 'NT';
   const itemCd = await itemCodeFor(p, pkg, qtyUnit);

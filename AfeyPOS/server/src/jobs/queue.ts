@@ -56,8 +56,9 @@ export async function runNextJob(now = new Date()): Promise<boolean> {
     await Job.updateOne({ _id: job._id }, { $set: { status: 'completed', completedAt: new Date(), lastError: null }, $unset: { lockedUntil: 1 } });
   } catch (err: any) {
     const dead = job.attempts >= job.maxAttempts;
-    const retryBaseMs = job.type === 'etims.submit' ? 250 : 5_000;
-    const retryCapMs = job.type === 'etims.submit' ? 2_000 : 30 * 60_000;
+    const fiscalSubmission = ['etims.submit', 'tims.submit'].includes(job.type);
+    const retryBaseMs = fiscalSubmission ? 250 : 5_000;
+    const retryCapMs = fiscalSubmission ? 2_000 : 30 * 60_000;
     const backoffMs = Math.min(retryCapMs, 2 ** job.attempts * retryBaseMs);
     logger.warn({ err: err?.message, type: job.type, attempts: job.attempts, dead }, 'job failed');
     await Job.updateOne(
