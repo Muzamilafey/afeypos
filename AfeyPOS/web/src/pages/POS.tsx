@@ -1868,20 +1868,6 @@ function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: s
           logo={paidWith === 'mpesa' ? <MpesaMark className="h-8" /> : undefined}>
           {sale.changeCents > 0 && <div className="pay-pop mt-1 text-xl font-semibold text-emerald-700" style={{ animationDelay: '0.45s' }}>Change: {money(sale.changeCents)}</div>}
         </PaySuccess>
-        {sale.etims?.device === 'digitax' && sale.etims.status === 'signed' && <section className="mt-4 overflow-hidden rounded-xl border border-emerald-200 bg-white text-left shadow-sm dark:border-emerald-900 dark:bg-ink-900" aria-label="Signed SCU information">
-          <div className="flex items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-900 dark:bg-emerald-950/40">
-            <div><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-700 dark:text-emerald-300">KRA eTIMS</div><h3 className="mt-0.5 text-sm font-semibold text-ink-900 dark:text-white">SCU receipt information</h3></div>
-            <Badge tone="green">Signed</Badge>
-          </div>
-          <div className="grid grid-cols-2 gap-2 p-3 text-xs">
-            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Date and time</div><div className="mt-1 font-semibold text-ink-900 dark:text-white">{[sale.etims.digitaxDate, sale.etims.digitaxTime].filter(Boolean).join(' ')}</div></div>
-            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Control unit number</div><div className="mt-1 break-all font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.digitaxSerialNo}</div></div>
-            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Invoice number</div><div className="mt-1 break-all font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.digitaxInvoiceNo}</div></div>
-            <div className="rounded-lg bg-ink-50 px-3 py-2 dark:bg-ink-800"><div className="text-ink-500">Receipt number</div><div className="mt-1 font-mono font-semibold text-ink-900 dark:text-white">{sale.etims.rcptNo}</div></div>
-            <div className="col-span-2 rounded-lg border border-ink-100 px-3 py-2 dark:border-ink-800"><div className="text-ink-500">Internal data</div><div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink-800 dark:text-ink-200">{sale.etims.intrlData}</div></div>
-            <div className="col-span-2 rounded-lg border border-ink-100 px-3 py-2 dark:border-ink-800"><div className="text-ink-500">Receipt signature</div><div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink-800 dark:text-ink-200">{sale.etims.rcptSign}</div></div>
-          </div>
-        </section>}
       </div>
       <div className="mt-4 space-y-2">
         {printState && <PrintingVisual state={printState.state} message={printState.message} />}

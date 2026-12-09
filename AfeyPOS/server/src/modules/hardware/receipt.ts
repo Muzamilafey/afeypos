@@ -98,13 +98,19 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
   }
   if (e.device === 'digitax') {
     return [
-      'SCU INFORMATION',
-      ...wrap('Date: ', [e.digitaxDate, e.digitaxTime].filter(Boolean).join(' ')),
-      ...wrap('Control Unit Number: ', e.digitaxSerialNo ?? ''),
-      ...wrap('INVOICE NUMBER: ', e.digitaxInvoiceNo ?? ''),
-      ...wrap('Internal Data: ', e.intrlData ?? ''),
-      ...wrap('Receipt Signature: ', e.rcptSign ?? ''),
-      ...(e.rcptNo != null ? wrap('Receipt Number: ', String(e.rcptNo)) : []),
+      '',
+      '-'.repeat(width),
+      pad('KRA eTIMS', 'SIGNED', width),
+      '-'.repeat(width),
+      pad('Invoice No.:', e.digitaxInvoiceNo ?? '', width),
+      ...(e.rcptNo != null ? [pad('Receipt No.:', String(e.rcptNo), width)] : []),
+      pad('Control Unit:', e.digitaxSerialNo ?? '', width),
+      pad('Date:', [e.digitaxDate, e.digitaxTime].filter(Boolean).join(' '), width),
+      'Internal Data:',
+      ...wrapText(e.intrlData ?? '', Math.max(1, width - 2)).map((line) => `  ${line}`),
+      'Receipt Signature:',
+      ...wrapText(e.rcptSign ?? '', Math.max(1, width - 2)).map((line) => `  ${line}`),
+      '-'.repeat(width),
     ];
   }
   if (e.status !== 'signed') return [];
@@ -441,6 +447,20 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const head = compact ? '' : `<thead><tr><th class="l">Item</th><th class="c">Qty</th>${s.show.unitPrice ? '<th class="r">Price</th>' : ''}<th class="r">Total</th></tr></thead>`;
   const grand = model.totals.find((t) => t.grand)!;
   const etims = etimsLines(sale, 40);
+  const signedDigitax = sale.etims?.device === 'digitax' && sale.etims.status === 'signed';
+  const digitaxValue = (value?: string | number | null) => esc(value == null || value === '' ? '-' : String(value));
+  const digitaxRow = (label: string, value?: string | number | null) => `<div class="fiscal-row"><span>${esc(label)}</span><strong>${digitaxValue(value)}</strong></div>`;
+  const digitaxReceipt = signedDigitax ? `<section class="fiscal" aria-label="KRA eTIMS fiscal details">
+    <div class="fiscal-head"><strong>KRA eTIMS</strong><span>Signed receipt</span></div>
+    <div class="fiscal-rows">
+      ${digitaxRow('Invoice number', sale.etims?.digitaxInvoiceNo)}
+      ${digitaxRow('Receipt number', sale.etims?.rcptNo)}
+      ${digitaxRow('Control unit', sale.etims?.digitaxSerialNo)}
+      ${digitaxRow('Date and time', [sale.etims?.digitaxDate, sale.etims?.digitaxTime].filter(Boolean).join(' '))}
+    </div>
+    <div class="fiscal-code"><span>Internal data</span><code>${digitaxValue(sale.etims?.intrlData)}</code></div>
+    <div class="fiscal-code"><span>Receipt signature</span><code>${digitaxValue(sale.etims?.rcptSign)}</code></div>
+  </section>` : '';
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(receiptDisplayNumber(sale.number))}</title><style>
   @page{size:${paperMm}mm auto;margin:4mm}
@@ -462,6 +482,14 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .qr{text-align:center;margin:8px 0}.qr svg{width:32mm;height:32mm}
   .bc{text-align:center;margin:8px 0 2px}.bc svg{max-width:85%;height:12mm}
   .etims{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8em;word-break:break-all}
+  .fiscal{margin:7px 0;border:1px solid #222;padding:5px 6px;break-inside:avoid;page-break-inside:avoid}
+  .fiscal-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-bottom:4px;border-bottom:1px solid #222;font-size:.78em;letter-spacing:.04em;text-transform:uppercase}
+  .fiscal-head span{font-size:.86em;font-weight:400;letter-spacing:0;text-transform:none}
+  .fiscal-rows{padding:3px 0;border-bottom:1px dotted #777}
+  .fiscal-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1px 0;font-size:.78em}
+  .fiscal-row span{flex:0 0 auto;color:#444}.fiscal-row strong{min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
+  .fiscal-code{padding-top:4px}.fiscal-code span{display:block;margin-bottom:1px;color:#444;font-size:.69em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+  .fiscal-code code{display:block;font: .72em/1.35 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;word-break:break-all}
   ${TEMPLATE_CSS[s.template]}
   @media screen{body{padding:14px 12px;box-shadow:0 1px 3px rgba(0,0,0,.15);margin:10px auto}html{background:#e9ebee}body{background:#fff}}
   </style></head><body>
@@ -483,7 +511,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   ${model.taxSummary.length ? `${rule}<table class="items tax small"><thead><tr><th class="l">VAT summary</th><th class="r">Taxable</th><th class="r">Tax</th></tr></thead><tbody>${model.taxSummary.map((t) => `<tr><td>${esc(t.label)}</td><td class="r">${esc(t.taxable)}</td><td class="r">${esc(t.tax)}</td></tr>`).join('')}</tbody></table>` : ''}
   ${model.loyalty.length ? `${rule}<div class="sec">${kv(model.loyalty)}</div>` : ''}
   ${model.savings ? `<div class="savings">${esc(model.savings)}</div>` : ''}
-  ${etims.length ? `${rule}<div class="etims">${etims.map(esc).join('<br>')}</div>` : ''}
+  ${signedDigitax ? `${rule}${digitaxReceipt}` : etims.length ? `${rule}<div class="etims">${etims.map(esc).join('<br>')}</div>` : ''}
   ${qrSvg}
   ${model.bottom.length ? `${rule}<div class="sec">${kv(model.bottom)}</div>` : ''}
   ${model.message ? `<div class="msg sec">${nl(model.message)}</div>` : ''}
