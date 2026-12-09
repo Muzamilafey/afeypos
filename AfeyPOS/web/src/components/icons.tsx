@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   map: 'M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14',
   plug: 'M9 2v6M15 2v6M6 8h12v4a6 6 0 01-12 0zM12 18v4',
   printer: 'M6 9V3h12v6M6 18H4v-7h16v7h-2M8 14h8v7H8z',
+  save: 'M5 3h12l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8',
   search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-5-5',
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',

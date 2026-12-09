@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import net from 'node:net';
 import { z } from 'zod';
-import { BiometricDevice, HardwareDevice, PaymentTerminal, Sale, Till, Tenant, WeighingScale } from '../../models/index.js';
+import { BiometricDevice, HardwareDevice, LabelPrintJob, LabelTemplate, PaymentTerminal, Sale, Till, Tenant, WeighingScale } from '../../models/index.js';
 import { COMPAT_STATUS, CONNECTION_LABELS, HARDWARE_CATALOG, HARDWARE_CATEGORIES, detectBarcode } from '@afeypos/shared';
 import { idParam, objectId, parse } from '../../http/validate.js';
-import { requirePermission } from '../../http/auth.js';
+import { requireModule, requirePermission } from '../../http/auth.js';
 import { AppError, badRequest, notFound } from '../../lib/errors.js';
 import { listLocalPrinters, printToLocalPrinter, serverHasPrinters } from './localPrinter.js';
 import { audit } from '../../lib/audit.js';
@@ -14,6 +14,26 @@ import { receiptContext, renderReceiptEscPos, renderReceiptHtml, renderReceiptTe
 import { EscPosBuilder } from './escpos.js';
 
 const router = Router();
+
+const labelTemplateSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  category: z.enum(['sticky', 'promo', 'wholesale']).default('sticky'),
+  widthMm: z.number().int().min(20).max(200), heightMm: z.number().int().min(10).max(200),
+  mediaType: z.enum(['thermal_roll', 'thermal_gap', 'cardstock', 'sheet']).default('thermal_gap'),
+  design: z.enum(['supermarket', 'medicine', 'clean']).default('supermarket'),
+  color: z.enum(['red', 'blue', 'green', 'black', 'purple', 'yellow']).default('blue'),
+  fields: z.object({ name: z.boolean(), price: z.boolean(), wasPrice: z.boolean(), barcode: z.boolean(), sku: z.boolean(), caseQty: z.boolean(), batchExpiry: z.boolean() }).default({ name: true, price: true, wasPrice: false, barcode: true, sku: true, caseQty: false, batchExpiry: false }),
+  headline: z.string().trim().max(80).default('SPECIAL OFFER · SAVE 20%'),
+});
+
+const printJobSchema = z.object({
+  name: z.string().trim().max(100).default('Label batch'), templateName: z.string().max(60).optional(),
+  category: z.enum(['sticky', 'promo', 'wholesale']).default('sticky'),
+  status: z.enum(['sent', 'dialog_opened', 'failed']), printer: z.string().max(120).optional(),
+  language: z.enum(['zpl', 'tspl', 'browser']).optional(), labelCount: z.number().int().min(0).max(10000),
+  items: z.array(z.object({ name: z.string().max(60), unit: z.string().max(40).optional(), price: z.string().max(20), barcode: z.string().max(40), copies: z.number().int().min(1).max(500), batchNo: z.string().max(40).optional(), expiry: z.string().max(10).optional() })).max(500),
+  error: z.string().max(500).optional(),
+});
 
 const KINDS = ['receipt_printer', 'label_printer', 'a4_printer', 'cash_drawer', 'customer_display', 'scale', 'barcode_scanner', 'rfid_reader', 'fingerprint_reader'] as const;
 
@@ -302,16 +322,18 @@ function labelPayload(language: 'zpl' | 'tspl', items: z.infer<typeof labelItems
 }
 
 /** Label data in ZPL or TSPL for label printers (browser labels are rendered client-side). */
-router.post('/hardware/labels', requirePermission('products.read'), async (req, res) => {
+router.post('/hardware/labels', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
   const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half', 'compact']).default('standard'), items: labelItems }), req.body);
+  if (body.items.reduce((sum, item) => sum + item.copies, 0) > 10000) throw badRequest('A print batch can contain at most 10,000 labels');
   res.json({ data: { language: body.language, size: body.size, payload: labelPayload(body.language, body.items, body.size) } });
 });
 
 /** Prints labels from the server: to a printer installed on the Afey POS computer, or to a network label printer. */
-router.post('/hardware/labels/print', requirePermission('products.read'), async (req, res) => {
-  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half', 'compact']).default('standard'), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional() }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
-  const data = Buffer.from(labelPayload(body.language, body.items, body.size), 'utf8');
+router.post('/hardware/labels/print', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
+  const body = parse(z.object({ language: z.enum(['zpl', 'tspl']), size: z.enum(['standard', 'half', 'compact']).default('standard'), items: labelItems, localPrinter: z.string().trim().min(1).max(120).optional(), deviceId: objectId.optional(), name: z.string().max(100).optional(), templateName: z.string().max(60).optional(), category: z.enum(['sticky', 'promo', 'wholesale']).default('sticky') }).refine((b) => Boolean(b.localPrinter) !== Boolean(b.deviceId), 'Choose one printer'), req.body);
   const count = body.items.reduce((a, i) => a + i.copies, 0);
+  if (count > 10000) throw badRequest('A print batch can contain at most 10,000 labels');
+  const data = Buffer.from(labelPayload(body.language, body.items, body.size), 'utf8');
   if (body.localPrinter) {
     if (!serverHasPrinters()) throw new AppError(400, 'USE_BRIDGE', 'The online head-office server has no printers: print through this PC (print window) or its device bridge');
     await printToLocalPrinter(body.localPrinter, data);
@@ -322,14 +344,85 @@ router.post('/hardware/labels/print', requirePermission('products.read'), async 
     assertNetworkPrintingAllowed(d.settings.host);
     await sendRaw(d.settings.host, d.settings.port ?? 9100, data);
   }
-  await audit(req, { action: 'labels.printed', details: { labels: count, printer: body.localPrinter ?? String(body.deviceId), language: body.language } });
+  void LabelPrintJob.create({
+    name: body.name || 'Label batch', templateName: body.templateName, category: body.category, status: 'sent',
+    printer: body.localPrinter ?? String(body.deviceId), language: body.language, labelCount: count,
+    productCount: new Set(body.items.map((i) => i.name)).size, items: body.items, userId: req.auth!.userId,
+  }).catch(() => undefined);
+  void audit(req, { action: 'labels.printed', details: { labels: count, printer: body.localPrinter ?? String(body.deviceId), language: body.language } }).catch(() => undefined);
   res.json({ ok: true, labels: count });
 });
 
 /** Label printers configured under Hardware (for the print panel; no settings beyond name and connection). */
-router.get('/hardware/label-printers', requirePermission('products.read'), async (_req, res) => {
-  const rows = await HardwareDevice.find({ kind: 'label_printer' }, { name: 1, connection: 1, 'settings.labelLanguage': 1 }).sort({ name: 1 }).lean();
-  res.json({ data: rows.map((d) => ({ _id: d._id, name: d.name, connection: d.connection, language: d.settings?.labelLanguage ?? 'zpl', serverCanPrint: d.connection === 'network' && env().DEPLOYMENT_MODE !== 'hq' })) });
+router.get('/hardware/label-printers', requireModule('labels'), requirePermission('products.read'), async (_req, res) => {
+  const rows = await HardwareDevice.find({ kind: 'label_printer', active: true }, { name: 1, connection: 1, 'settings.labelLanguage': 1, status: 1 }).sort({ name: 1 }).lean();
+  res.json({ data: rows.map((d) => ({ _id: d._id, name: d.name, connection: d.connection, language: d.settings?.labelLanguage ?? 'zpl', online: Boolean(d.status?.ok), serverCanPrint: d.connection === 'network' && env().DEPLOYMENT_MODE !== 'hq' })) });
+});
+
+router.get('/hardware/labels/templates', requireModule('labels'), requirePermission('products.read'), async (_req, res) => {
+  const rows = await LabelTemplate.find().sort({ updatedAt: -1, name: 1 }).limit(100).lean();
+  res.json({ data: rows });
+});
+
+router.post('/hardware/labels/templates', requireModule('labels'), requirePermission('products.manage'), async (req, res) => {
+  const body = parse(labelTemplateSchema, req.body);
+  const row = await LabelTemplate.create({ ...body, createdBy: req.auth!.userId, updatedBy: req.auth!.userId });
+  res.status(201).json({ data: row });
+});
+
+router.put('/hardware/labels/templates/:id', requireModule('labels'), requirePermission('products.manage'), async (req, res) => {
+  const id = idParam(req.params.id);
+  const body = parse(labelTemplateSchema, req.body);
+  const row = await LabelTemplate.findOneAndUpdate({ _id: id }, { $set: { ...body, updatedBy: req.auth!.userId } }, { new: true, runValidators: true });
+  if (!row) throw notFound('Label template');
+  res.json({ data: row });
+});
+
+router.delete('/hardware/labels/templates/:id', requireModule('labels'), requirePermission('products.manage'), async (req, res) => {
+  const row = await LabelTemplate.findOneAndDelete({ _id: idParam(req.params.id) });
+  if (!row) throw notFound('Label template');
+  res.json({ ok: true });
+});
+
+router.get('/hardware/labels/overview', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const get = (key: string) => parts.find((p) => p.type === key)?.value ?? '';
+  const today = new Date(`${get('year')}-${get('month')}-${get('day')}T00:00:00+03:00`);
+  const tenantId = req.tenant!._id;
+  const [templateCount, printerCount, todayRows, dialogCount, recentJobs] = await Promise.all([
+    LabelTemplate.countDocuments(),
+    HardwareDevice.countDocuments({ kind: 'label_printer', active: true, 'status.ok': true }),
+    LabelPrintJob.aggregate([{ $match: { tenantId, createdAt: { $gte: today }, status: 'sent' } }, { $group: { _id: null, labels: { $sum: '$labelCount' }, batches: { $sum: 1 } } }]),
+    LabelPrintJob.countDocuments({ createdAt: { $gte: today }, status: 'dialog_opened' }),
+    LabelPrintJob.find({}, { name: 1, templateName: 1, category: 1, status: 1, printer: 1, labelCount: 1, productCount: 1, items: 1, createdAt: 1 }).sort({ createdAt: -1 }).limit(8).lean(),
+  ]);
+  const labelsToday = todayRows[0]?.labels ?? 0;
+  const batchesToday = todayRows[0]?.batches ?? 0;
+  res.json({ data: { labelsToday, batchesToday, dialogCount, templateCount, printerCount, recentJobs } });
+});
+
+router.get('/hardware/labels/jobs', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
+  const { page, limit } = parse(z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(100).default(25) }), req.query);
+  const [rows, total] = await Promise.all([
+    LabelPrintJob.find({}, { name: 1, templateName: 1, category: 1, status: 1, printer: 1, language: 1, labelCount: 1, productCount: 1, createdAt: 1, error: 1 }).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    LabelPrintJob.countDocuments(),
+  ]);
+  res.json({ data: rows, total, page, limit });
+});
+
+router.get('/hardware/labels/jobs/:id', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
+  const row = await LabelPrintJob.findById(idParam(req.params.id)).lean();
+  if (!row) throw notFound('Label print job');
+  res.json({ data: row });
+});
+
+/** Browser and bridge print paths report their outcome here; direct server print jobs are recorded below. */
+router.post('/hardware/labels/jobs', requireModule('labels'), requirePermission('products.read'), async (req, res) => {
+  const body = parse(printJobSchema, req.body);
+  if (body.items.reduce((sum, item) => sum + item.copies, 0) > 10000) throw badRequest('A print batch can contain at most 10,000 labels');
+  const productCount = new Set(body.items.map((i) => i.name)).size;
+  const row = await LabelPrintJob.create({ ...body, productCount, userId: req.auth!.userId });
+  res.status(201).json({ data: row });
 });
 
 export const hardwareRoutes = router;

@@ -120,6 +120,42 @@ const hardwareDeviceSchema = new Schema(
 );
 export const HardwareDevice = tenantModel('HardwareDevice', hardwareDeviceSchema);
 
+/** Saved, business-scoped label layouts used by the label designer and print queue. */
+const labelTemplateSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 60 },
+  category: { type: String, enum: ['sticky', 'promo', 'wholesale'], default: 'sticky' },
+  widthMm: { type: Number, required: true, min: 20, max: 200 },
+  heightMm: { type: Number, required: true, min: 10, max: 200 },
+  mediaType: { type: String, enum: ['thermal_roll', 'thermal_gap', 'cardstock', 'sheet'], default: 'thermal_gap' },
+  design: { type: String, enum: ['supermarket', 'medicine', 'clean'], default: 'supermarket' },
+  color: { type: String, enum: ['red', 'blue', 'green', 'black', 'purple', 'yellow'], default: 'blue' },
+  fields: { type: Schema.Types.Mixed, default: { name: true, price: true, wasPrice: false, barcode: true, sku: true, caseQty: false, batchExpiry: false } },
+  headline: { type: String, maxlength: 80, default: 'SPECIAL OFFER · SAVE 20%' },
+  createdBy: ObjectId,
+  updatedBy: ObjectId,
+}, { timestamps: true });
+labelTemplateSchema.index({ tenantId: 1, name: 1 }, { unique: true });
+labelTemplateSchema.index({ tenantId: 1, updatedAt: -1 });
+export const LabelTemplate = tenantModel('LabelTemplate', labelTemplateSchema);
+
+/** Print history stores the exact submitted snapshot so an operator can identify and repeat a batch. */
+const labelPrintJobSchema = new Schema({
+  name: { type: String, maxlength: 100, default: 'Label batch' },
+  templateName: { type: String, maxlength: 60 },
+  category: { type: String, enum: ['sticky', 'promo', 'wholesale'], default: 'sticky' },
+  status: { type: String, enum: ['sent', 'dialog_opened', 'failed'], required: true },
+  printer: { type: String, maxlength: 120 },
+  language: { type: String, enum: ['zpl', 'tspl', 'browser'] },
+  labelCount: { type: Number, required: true, min: 0, max: 10000 },
+  productCount: { type: Number, required: true, min: 0, max: 1000 },
+  items: { type: [{ name: String, unit: String, price: String, barcode: String, copies: Number, batchNo: String, expiry: String, _id: false }], default: [] },
+  userId: ObjectId,
+  error: { type: String, maxlength: 500 },
+  createdAt: { type: Date, default: () => new Date() },
+}, { timestamps: false });
+labelPrintJobSchema.index({ tenantId: 1, createdAt: -1 });
+export const LabelPrintJob = tenantModel('LabelPrintJob', labelPrintJobSchema);
+
 const biometricDeviceSchema = new Schema(
   {
     name: { type: String, required: true },

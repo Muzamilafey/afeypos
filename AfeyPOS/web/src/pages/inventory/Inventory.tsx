@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, newRequestId } from '../../lib/api';
@@ -7,7 +7,7 @@ import { useList, useLocations } from '../../lib/hooks';
 import { dateTime, money, qty } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
 import { ProductPicker } from '../../components/ProductPicker';
-import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, StatusBadge, useConfirm, useToast } from '../../components/ui';
+import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Stat, StatusBadge, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { labelBarcodeSvg } from '@afeypos/shared';
 import { PrintingVisual } from '../../components/PayVisuals';
@@ -261,16 +261,20 @@ type LabelSize = 'standard' | 'half' | 'compact';
 type LabelOutput = 'sticker' | 'shelf';
 type LabelDesign = 'supermarket' | 'medicine' | 'clean';
 type LabelColor = 'red' | 'blue' | 'green' | 'black';
+type LabelFields = { name: boolean; price: boolean; wasPrice: boolean; barcode: boolean; sku: boolean; caseQty: boolean; batchExpiry: boolean };
+type SavedLabelTemplate = { _id?: string; name: string; category: 'sticky' | 'promo' | 'wholesale'; widthMm: number; heightMm: number; mediaType: 'thermal_roll' | 'thermal_gap' | 'cardstock' | 'sheet'; design: LabelDesign; color: string; fields: LabelFields; headline: string };
+const DEFAULT_LABEL_FIELDS: LabelFields = { name: true, price: true, wasPrice: false, barcode: true, sku: true, caseQty: false, batchExpiry: false };
 
 /** Adhesive barcode labels or a styled price tag printed on ordinary 58/80 mm receipt paper. */
-function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize; output?: LabelOutput; design?: LabelDesign; color?: LabelColor; paperWidth?: 58 | 80; offerPercent?: number; offerName?: string } = {}) {
+function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize; output?: LabelOutput; design?: LabelDesign; color?: LabelColor; paperWidth?: 58 | 80; offerPercent?: number; offerName?: string; widthMm?: number; heightMm?: number; fields?: LabelFields; headline?: string } = {}) {
   const size = opts.size ?? 'standard';
   const output = opts.output ?? 'sticker';
   const design = opts.design ?? 'supermarket';
-  const accent = ({ red: '#d8292f', blue: '#1681d2', green: '#16824b', black: '#202b37' } as const)[opts.color ?? 'red'];
+  const accent = ({ red: '#d8292f', blue: '#1681d2', green: '#16824b', black: '#202b37', purple: '#7c3aed', yellow: '#eab308' } as Record<string, string>)[opts.color ?? 'red'];
   const printRows = (r: LabelRow) => Array.from({ length: opts.preview ? 1 : r.copies }, () => r);
   if (output === 'shelf') {
-    const width = opts.paperWidth ?? 58;
+    const width = opts.widthMm ?? opts.paperWidth ?? 58;
+    const height = opts.heightMm ?? 40;
     const body = rows.flatMap((r) => printRows(r).map(() => {
       const offer = Number(opts.offerPercent) > 0;
       const sale = offer ? Math.round(r.priceCents * (1 - Number(opts.offerPercent) / 100)) : r.priceCents;
@@ -303,13 +307,29 @@ function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSiz
   return `<!doctype html><html><head><meta charset="utf-8"><title>Labels</title><style>${style}</style></head><body>${body}</body></html>`;
 }
 
+function templateLabelsHtml(rows: LabelRow[], template: SavedLabelTemplate, preview = false, offerPercent = 0) {
+  const fields = { ...DEFAULT_LABEL_FIELDS, ...template.fields };
+  const colors: Record<string, string> = { red: '#dc2626', blue: '#2563eb', green: '#059669', black: '#1f2937', purple: '#7c3aed', yellow: '#eab308' };
+  const color = colors[template.color] ?? colors.blue!;
+  const items = rows.flatMap((r) => Array.from({ length: preview ? 1 : r.copies }, () => {
+    const salePrice = offerPercent > 0 ? Math.round(r.priceCents * (1 - offerPercent / 100)) : r.priceCents;
+    const barcode = fields.barcode && r.code && /^[\x20-\x7e]+$/.test(r.code) ? labelBarcodeSvg(r.code, { heightMm: Math.min(9, template.heightMm / 4), maxWidthMm: template.widthMm - 8 }) : '';
+    const batch = fields.batchExpiry ? [r.batchNo, r.expiry ? `EXP ${r.expiry}` : ''].filter(Boolean).join(' · ') : '';
+    const info = [fields.sku ? r.p.sku : '', fields.caseQty ? unitLine(r) : '', batch].filter(Boolean).join(' · ');
+    const price = fields.price ? `${offerPercent > 0 && fields.wasPrice ? `<del>${money(r.priceCents)}</del>` : ''}<b class="price">${money(salePrice)}</b>` : '';
+    return `<article class="tag"><header>${escHtml(template.category === 'promo' ? template.headline : 'AFEY POS')}</header><main>${fields.name ? `<strong class="name">${escHtml(r.p.name)}</strong>` : ''}${info ? `<small>${escHtml(info)}</small>` : ''}${price}${barcode ? `<div class="barcode">${barcode}<small>${escHtml(r.code!)}</small></div>` : ''}</main></article>`;
+  })).join('');
+  const style = `@page{size:${template.widthMm}mm ${template.heightMm}mm;margin:0}*{box-sizing:border-box}body{margin:0;font:10px Arial,sans-serif;${preview ? 'background:#eef2f7;display:flex;flex-wrap:wrap;gap:10px;padding:10px' : ''}}.tag{width:${template.widthMm}mm;height:${template.heightMm}mm;overflow:hidden;border:.5mm solid ${color};background:#fff;color:#111;display:flex;flex-direction:column;${preview ? 'border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'}}header{padding:1mm 2mm;background:${template.design === 'clean' ? '#fff' : color};color:${template.design === 'clean' ? color : '#fff'};font-weight:700;font-size:8px;border-bottom:.3mm solid ${color};white-space:nowrap;overflow:hidden}main{height:100%;padding:1.5mm;display:flex;flex-direction:column;align-items:center;justify-content:space-around;text-align:center}.name{font-size:11px;line-height:1.1;max-height:9mm;overflow:hidden}.price{font-size:17px;color:${color};line-height:1}.barcode svg{display:block;height:8mm;max-width:${template.widthMm - 8}mm}.barcode small{font:6px monospace}.tag{border-radius:${template.design === 'clean' ? '0' : '2mm'}}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(template.name)}</title><style>${style}</style></head><body>${items}</body></html>`;
+}
+
 type PrinterChoice = { id: string; label: string; group: string; via: 'browser' | 'bridge' | 'bridge-system' | 'server' | 'device'; name?: string; language?: 'zpl' | 'tspl' };
 
 /**
  * Side panel to choose the printer and print the labels there: the print window on this PC, a printer through the
  * device bridge on this PC, a printer installed on the Afey POS computer, or a network label printer.
  */
-function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean }) {
+function PrintLabelsPanel({ rows, onClose, canApplyOffer, template }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean; template?: SavedLabelTemplate }) {
   const toast = useToast();
   const choices = useQuery({
     queryKey: ['label-printers'],
@@ -330,11 +350,11 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
   const saved = (() => { try { return JSON.parse(localStorage.getItem('afey.labelPrinter') ?? '{}'); } catch { return {}; } })();
   const [choiceId, setChoiceId] = useState<string>(saved.id ?? 'browser');
   const [language, setLanguage] = useState<'zpl' | 'tspl'>(saved.language ?? 'zpl');
-  const [size, setSize] = useState<LabelSize>(saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard');
-  const [output, setOutput] = useState<LabelOutput>('sticker');
-  const [design, setDesign] = useState<LabelDesign>('supermarket');
-  const [color, setColor] = useState<LabelColor>('red');
-  const [paperWidth, setPaperWidth] = useState<58 | 80>(58);
+  const [size, setSize] = useState<LabelSize>(() => template?.widthMm === 30 && template.heightMm === 20 ? 'compact' : template?.widthMm === 50 && template.heightMm === 15 ? 'half' : saved.size === 'half' || saved.size === 'compact' ? saved.size : 'standard');
+  const [output, setOutput] = useState<LabelOutput>(template?.mediaType === 'thermal_roll' ? 'shelf' : 'sticker');
+  const [design, setDesign] = useState<LabelDesign>(template?.design ?? 'supermarket');
+  const [color, setColor] = useState<LabelColor>((template?.color === 'blue' || template?.color === 'green' || template?.color === 'black' ? template.color : 'red'));
+  const [paperWidth, setPaperWidth] = useState<58 | 80>(template?.widthMm === 80 ? 80 : 58);
   const [offer, setOffer] = useState(false);
   const [offerName, setOfferName] = useState('Special offer');
   const [offerPercent, setOfferPercent] = useState('10');
@@ -345,15 +365,17 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
   const list = choices.data ?? [];
   const choice = list.find((c) => c.id === choiceId) ?? list[0];
   const direct = choice && choice.via !== 'browser';
+  const templateBrowserOnly = Boolean(template && (template.category !== 'sticky' || template.widthMm !== 50 || ![15, 30].includes(template.heightMm) || template.color !== 'red' || template.design !== 'supermarket' || Object.keys(DEFAULT_LABEL_FIELDS).some((k) => template.fields?.[k as keyof LabelFields] !== DEFAULT_LABEL_FIELDS[k as keyof LabelFields])));
   const total = rows.reduce((a, r) => a + r.copies, 0);
   const groups = [...new Set(list.map((c) => c.group))];
   const pct = Math.max(0, Math.min(90, Number(offerPercent) || 0));
   const offerPrice = (price: number) => Math.max(0, Math.round(price * (1 - pct / 100)));
-  const items = rows.map((r) => ({ name: `${offer && promotionApplied ? `${offerName}: ` : ''}${r.p.name}`.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${((offer && promotionApplied ? offerPrice(r.priceCents) : r.priceCents) / 100).toFixed(2)}`, barcode: r.code!, copies: r.copies }));
-  const unsupportedBarcodes = rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? ''));
+  const fields = template?.fields ?? DEFAULT_LABEL_FIELDS;
+  const items = rows.map((r) => ({ name: `${offer && promotionApplied ? `${offerName}: ` : ''}${r.p.name}`.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${((offer && promotionApplied ? offerPrice(r.priceCents) : r.priceCents) / 100).toFixed(2)}`, barcode: r.code ?? '', copies: r.copies, batchNo: r.batchNo, expiry: r.expiry }));
+  const unsupportedBarcodes = fields.barcode ? rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? '')) : [];
   const tooWideBarcodes = rows.filter((r) => {
     if (!r.code || !/^[\x20-\x7e]+$/.test(r.code)) return false;
-    const maxWidthMm = output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
+    const maxWidthMm = template ? template.widthMm - 8 : output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
     const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm });
     return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > maxWidthMm;
   });
@@ -375,6 +397,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
   };
   const print = async () => {
     if (!choice) return;
+    if (templateBrowserOnly && choice.via !== 'browser') { toast.error('This template needs the print window so its full layout and size are preserved'); return; }
     if (output === 'shelf' && choice.via !== 'browser') { toast.error('Choose “Print window on this computer” to print thermal shelf tags'); return; }
     if (offer && !promotionApplied) { toast.error('Apply the offer to POS before printing offer prices'); return; }
     if (unsupportedBarcodes.length) { toast.error('Some barcodes contain characters this label format cannot print. Edit them to use standard printable characters, then retry.'); return; }
@@ -384,7 +407,8 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
     setState({ state: 'printing' });
     try {
       if (choice.via === 'browser') {
-        await printHtmlString(labelsHtml(rows, { size, output, design, color, paperWidth, offerPercent: offer && promotionApplied ? pct : 0, offerName }));
+        await printHtmlString(template ? templateLabelsHtml(rows, template, false, offer && promotionApplied ? pct : 0) : labelsHtml(rows, { size, output, design, color, paperWidth, offerPercent: offer && promotionApplied ? pct : 0, offerName }));
+        await api('/hardware/labels/jobs', { body: { name: template?.name ?? 'Label batch', templateName: template?.name, category: template?.category ?? 'sticky', status: 'dialog_opened', printer: choice.label, language: 'browser', labelCount: total, items } }).catch(() => undefined);
         setState({ state: 'browser' });
         return;
       }
@@ -392,12 +416,14 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
         const payload = (await api<{ data: { payload: string } }>('/hardware/labels', { body: { language, size, items } })).data.payload;
         const base64 = btoa(unescape(encodeURIComponent(payload)));
         await bridge('/print/raw', choice.via === 'bridge' ? { printer: choice.name, base64 } : { systemPrinter: choice.name, base64 }, 20_000);
+        await api('/hardware/labels/jobs', { body: { name: template?.name ?? 'Label batch', templateName: template?.name, category: template?.category ?? 'sticky', status: 'sent', printer: choice.label, language, labelCount: total, items } }).catch(() => undefined);
       } else {
-        await api('/hardware/labels/print', { body: { language, size, items, ...(choice.via === 'server' ? { localPrinter: choice.name } : { deviceId: choice.name }) } });
+        await api('/hardware/labels/print', { body: { language, size, items, name: template?.name ?? 'Label batch', templateName: template?.name, category: template?.category ?? 'sticky', ...(choice.via === 'server' ? { localPrinter: choice.name } : { deviceId: choice.name }) } });
       }
       setState({ state: 'done', message: `${total} labels sent to ${choice.label}` });
       toast.success(`${total} labels sent to ${choice.label}`);
     } catch (e: any) {
+      await api('/hardware/labels/jobs', { body: { name: template?.name ?? 'Label batch', templateName: template?.name, category: template?.category ?? 'sticky', status: 'failed', printer: choice.label, language: choice.via === 'browser' ? 'browser' : language, labelCount: total, items, error: e?.message ?? 'The printer was not reached' } }).catch(() => undefined);
       setState({ state: 'failed', message: e?.message ?? 'The printer was not reached' });
     }
   };
@@ -405,7 +431,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
   const printDescription = output === 'shelf' ? `${paperWidth} mm roll shelf tags` : `${sizeLabel} labels`;
   return (
     <Modal open onClose={onClose} title="Print labels" subtitle={`${total} ${output === 'shelf' ? 'shelf tag' : 'label'}${total === 1 ? '' : 's'} · ${printDescription}`} icon="printer" size="lg"
-      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || (output === 'shelf' && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={!choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || (output === 'shelf' && choice.via !== 'browser') || (templateBrowserOnly && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
       <div className="space-y-4" data-testid="print-labels-panel">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Label type"><Select value={output} onChange={(e) => setOutput(e.target.value as LabelOutput)} options={[{ value: 'sticker', label: 'Barcode sticker' }, { value: 'shelf', label: 'Shelf price tag (thermal roll)' }]} /></Field>
@@ -422,6 +448,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
           </select>
         </Field>
         {choices.isLoading && <p className="text-xs text-ink-500">Looking for printers…</p>}
+        {templateBrowserOnly && choice?.via !== 'browser' && <p className="rounded bg-amber-50 p-2 text-xs text-amber-800">This saved size or design needs the browser print window. Select it above to keep the layout accurate.</p>}
         {choice?.via === 'browser' && output === 'sticker' && <p className="text-xs text-ink-500">Opens the print window: use {sizeLabel} labels and print at 100% scale.</p>}
         {offer && <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/20">
           <Checkbox label="Mark as offer and apply to POS now" checked={offer} onChange={(v) => { if (!promotionApplied) setOffer(v); }} />
@@ -444,7 +471,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
         {state && <PrintingVisual state={state.state} message={state.message} />}
         <div>
           <div className="label">Preview (one of each)</div>
-          <iframe title="Label preview" srcDoc={labelsHtml(rows, { preview: true, size, output, design, color, paperWidth, offerPercent: offer ? pct : 0, offerName })} sandbox="" className="h-64 w-full rounded-md border border-ink-100 dark:border-ink-800" />
+          <iframe title="Label preview" srcDoc={template ? templateLabelsHtml(rows, template, true, offer && promotionApplied ? pct : 0) : labelsHtml(rows, { preview: true, size, output, design, color, paperWidth, offerPercent: offer ? pct : 0, offerName })} sandbox="" className="h-64 w-full rounded-md border border-ink-100 dark:border-ink-800" />
           {unsupportedBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{unsupportedBarcodes.length} barcode{unsupportedBarcodes.length === 1 ? '' : 's'} contain unsupported characters and cannot be printed.</p>}
           {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} need a shorter code to keep the bars scannable at full width.</p>}
         </div>
@@ -453,7 +480,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer }: { rows: LabelRow[]; 
   );
 }
 
-type LabelRow = { key: string; p: any; unitCode: string; unitName: string; factor: number; code: string | null; priceCents: number; copies: number; on: boolean };
+type LabelRow = { key: string; p: any; unitCode: string; unitName: string; factor: number; code: string | null; priceCents: number; copies: number; on: boolean; batchNo?: string; expiry?: string };
 
 /** One label line per unit the product is sold in: its own barcode and its own price (unit price, else base x factor). */
 function labelRows(p: any): LabelRow[] {
@@ -471,10 +498,11 @@ function labelRows(p: any): LabelRow[] {
   });
 }
 
-export function LabelsPage() {
+function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
   const toast = useToast();
   const { can, has } = useAuth();
   const [rows, setRows] = useState<LabelRow[]>([]);
+  const [workingTemplate, setWorkingTemplate] = useState(template);
   const [error, setError] = useState<unknown>(null);
   const upd = (key: string, patch: Partial<LabelRow>) => setRows((all) => all.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const add = (p: any) => setRows((all) => [...all.filter((r) => r.p._id !== p._id), ...labelRows(p)]);
@@ -487,12 +515,29 @@ export function LabelsPage() {
   };
   const printable = rows.filter((r) => r.on && r.code && r.copies > 0);
   const [panel, setPanel] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('afey.labelReprint');
+      if (!raw) return;
+      const batch = JSON.parse(raw) as { items?: { name: string; unit?: string; price: string; barcode: string; copies: number; batchNo?: string; expiry?: string }[] };
+      if (Array.isArray(batch.items) && batch.items.length) {
+        setRows(batch.items.map((i, index) => {
+          const price = Number(i.price.replace(/[^0-9.]/g, ''));
+          const p = { _id: `reprint-${index}`, name: i.name, sku: i.barcode, baseUnit: i.unit || 'pc', attributes: {} };
+          return { key: `reprint-${index}`, p, unitCode: p.baseUnit, unitName: i.unit || 'Piece', factor: 1, code: i.barcode || null, priceCents: Number.isFinite(price) ? Math.round(price * 100) : 0, copies: i.copies, on: true, batchNo: i.batchNo, expiry: i.expiry };
+        }));
+        setPanel(true);
+      }
+      localStorage.removeItem('afey.labelReprint');
+    } catch { /* ignore malformed saved batch */ }
+  }, []);
   const products = [...new Map(rows.map((r) => [r.p._id, r.p])).values()];
   return (
     <div className="max-w-4xl">
-      <PageHeader title="Shelf labels & barcodes" subtitle="Print scannable barcode stickers, or styled shelf price tags on ordinary 58/80 mm thermal receipt rolls."
+      <PageHeader title="Batch print queue" subtitle="Search products, choose label quantities and print the batch on a selected printer."
         actions={<Button onClick={() => setPanel(true)} disabled={!printable.length}><Icon name="printer" className="h-4 w-4" />Print {printable.reduce((a, r) => a + r.copies, 0) || ''} labels</Button>} />
-      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} />}
+      {workingTemplate && <div className="mb-3 flex items-center justify-between rounded border border-blue-200 bg-blue-50 p-2 text-sm text-blue-900"><span>Using <strong>{workingTemplate.name}</strong> · {workingTemplate.widthMm} × {workingTemplate.heightMm} mm</span><Button size="sm" variant="ghost" onClick={() => { setWorkingTemplate(undefined); try { localStorage.removeItem('afey.labelTemplate'); } catch { /* storage unavailable */ } }}>Clear template</Button></div>}
+      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} template={workingTemplate} />}
       <Card>
         <ProductPicker onPick={add} />
         <div className="mt-3 space-y-3" data-testid="label-rows">
@@ -509,6 +554,7 @@ export function LabelsPage() {
                     <span className="font-semibold tabular-nums">{money(r.priceCents)}</span>
                     {r.code ? <span className="font-mono text-xs text-ink-500">{r.code}</span>
                       : <span className="flex items-center gap-2 text-xs text-amber-700">No barcode for this unit{can('products.manage') && <Button size="sm" variant="secondary" onClick={() => makeBarcode(r)}>Make in-store barcode</Button>}</span>}
+                    {workingTemplate?.fields.batchExpiry && <div className="flex gap-2"><Input className="w-28" maxLength={40} placeholder="Batch no." value={r.batchNo ?? ''} onChange={(e) => upd(r.key, { batchNo: e.target.value })} aria-label={`Batch number for ${p.name}`} /><Input className="w-36" type="date" value={r.expiry ?? ''} onChange={(e) => upd(r.key, { expiry: e.target.value })} aria-label={`Expiry date for ${p.name}`} /></div>}
                     <span className="flex-1" />
                     <Input className="w-20" type="number" min={0} value={r.copies} onChange={(e) => upd(r.key, { copies: Math.max(0, Number(e.target.value) || 0) })} aria-label={`Copies of ${p.name} ${r.unitName}`} />
                   </li>
@@ -521,4 +567,157 @@ export function LabelsPage() {
       </Card>
     </div>
   );
+}
+
+const LABEL_PRESETS: SavedLabelTemplate[] = [
+  { name: 'Standard Retail Sticky Barcode', category: 'sticky', widthMm: 50, heightMm: 30, mediaType: 'thermal_gap', design: 'supermarket', color: 'red', fields: { ...DEFAULT_LABEL_FIELDS }, headline: 'SPECIAL OFFER · SAVE 20%' },
+  { name: 'Supermarket Weekend Promo', category: 'promo', widthMm: 100, heightMm: 70, mediaType: 'cardstock', design: 'supermarket', color: 'red', fields: { ...DEFAULT_LABEL_FIELDS, wasPrice: true }, headline: 'WEEKEND SPECIAL · SAVE 20%' },
+  { name: 'Wholesale Carton & Pallet Tag', category: 'wholesale', widthMm: 100, heightMm: 150, mediaType: 'cardstock', design: 'clean', color: 'black', fields: { ...DEFAULT_LABEL_FIELDS, caseQty: true, batchExpiry: true }, headline: 'WHOLESALE' },
+  { name: 'Fresh Produce & Scale Sticker', category: 'sticky', widthMm: 50, heightMm: 40, mediaType: 'thermal_gap', design: 'medicine', color: 'green', fields: { ...DEFAULT_LABEL_FIELDS }, headline: 'FRESH PRODUCE' },
+  { name: 'Multi-Buy & Clearance Tag', category: 'promo', widthMm: 70, heightMm: 50, mediaType: 'cardstock', design: 'supermarket', color: 'yellow', fields: { ...DEFAULT_LABEL_FIELDS, wasPrice: true }, headline: 'CLEARANCE · BUY 2 GET 1' },
+  { name: 'Bulk Volume Tier Shelf Sign', category: 'wholesale', widthMm: 100, heightMm: 70, mediaType: 'cardstock', design: 'clean', color: 'blue', fields: { ...DEFAULT_LABEL_FIELDS, caseQty: true }, headline: 'BULK PRICING' },
+];
+
+const LABEL_VIEWS = [
+  { mode: 'hub', path: '/labels', label: 'Label printing hub' },
+  { mode: 'designer', path: '/labels/designer', label: 'Label designer' },
+  { mode: 'batch', path: '/labels/batch', label: 'Batch print queue' },
+  { mode: 'jobs', path: '/labels/jobs', label: 'Print history' },
+  { mode: 'templates', path: '/labels/templates', label: 'Template library' },
+] as const;
+
+function LabelViewNav({ mode }: { mode: string }) {
+  return <nav className="mb-4 flex flex-wrap gap-2 border-b border-ink-200 pb-2 dark:border-ink-800" aria-label="Label printing">
+    {LABEL_VIEWS.map((v) => <Link key={v.mode} to={v.path} className={`rounded px-3 py-2 text-sm ${mode === v.mode ? 'bg-brand-600 font-semibold text-white' : 'text-ink-600 hover:bg-ink-100 dark:text-ink-300 dark:hover:bg-ink-800'}`}>{v.label}</Link>)}
+  </nav>;
+}
+
+function LabelHub() {
+  const overview = useQuery({ queryKey: ['labels-overview'], queryFn: () => api<{ data: any }>('/hardware/labels/overview').then((r) => r.data), refetchInterval: 30_000 });
+  const printers = useQuery({ queryKey: ['label-printers'], queryFn: () => api<{ data: any[] }>('/hardware/label-printers').then((r) => r.data) });
+  const d = overview.data;
+  const jobs: any[] = d?.recentJobs ?? [];
+  return <div>
+    <PageHeader title="Label Printing Hub" subtitle="Design product labels, manage templates and send print batches to your label printers." actions={<Link to="/labels/batch" className="inline-flex items-center gap-2 rounded-sm bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600"><Icon name="printer" className="h-4 w-4" />New print batch</Link>} />
+    <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <Stat label="Labels sent today" value={d?.labelsToday ?? '—'} hint={`${d?.batchesToday ?? 0} direct printer batches`} color="purple" icon="barcode" />
+      <Stat label="Saved templates" value={d?.templateCount ?? '—'} hint="Your reusable label layouts" color="blue" icon="file" />
+      <Stat label="Printers ready" value={d?.printerCount ?? '—'} hint="Tested label printers" color="teal" icon="printer" />
+      <Stat label="Print windows opened" value={d?.dialogCount ?? '—'} hint="Browser label print windows launched today" color="yellow" icon="tag" />
+    </div>
+    <div className="mb-4 grid gap-3 lg:grid-cols-3">
+      <Card title="Sticky Product & Shelf Tags" className="h-full"><Badge tone="blue">Sticky label</Badge><span className="float-right text-xs text-ink-500">50 × 30 mm</span><h2 className="mt-2 font-semibold">Barcode and shelf labels</h2><p className="mt-1 min-h-10 text-sm text-ink-500">Adhesive stickers for products, packs, produce and shelf rails.</p><div className="mt-3 flex justify-between border-t border-ink-100 pt-3 dark:border-ink-800"><Link className="text-sm text-brand-600 underline" to="/labels/designer?preset=0">Open in designer</Link><Link className="rounded bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white" to="/labels/batch">Select products</Link></div></Card>
+      <Card title="Supermarket & Retail Promos" className="h-full"><Badge tone="amber">Promo tag</Badge><span className="float-right text-xs text-ink-500">100 × 70 mm</span><h2 className="mt-2 font-semibold">Promotional price tags</h2><p className="mt-1 min-h-10 text-sm text-ink-500">Bold sale labels with original pricing and promotion headlines.</p><div className="mt-3 flex justify-between border-t border-ink-100 pt-3 dark:border-ink-800"><Link className="text-sm text-brand-600 underline" to="/labels/templates">Browse promo tags</Link><Link className="rounded bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white" to="/labels/designer?preset=1">Create promo</Link></div></Card>
+      <Card title="Wholesale Case & Bulk Labels" className="h-full"><Badge tone="green">Wholesale case</Badge><span className="float-right text-xs text-ink-500">100 × 150 mm</span><h2 className="mt-2 font-semibold">Carton and pallet labels</h2><p className="mt-1 min-h-10 text-sm text-ink-500">Outer-case labels with pack details and wholesale pricing.</p><div className="mt-3 flex justify-between border-t border-ink-100 pt-3 dark:border-ink-800"><Link className="text-sm text-brand-600 underline" to="/labels/templates">View case templates</Link><Link className="rounded bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white" to="/labels/designer?preset=2">Print cartons</Link></div></Card>
+    </div>
+    <div className="grid gap-4 lg:grid-cols-[290px_1fr]">
+      <Card title="Connected Printers" actions={<Link className="text-xs text-brand-600 underline" to="/settings/hardware">Configure</Link>}>
+        {printers.isLoading ? <Loading /> : (printers.data ?? []).length ? <div className="space-y-2">{printers.data!.slice(0, 6).map((p: any) => <div key={p._id} className="flex items-center justify-between rounded border border-ink-100 p-2 text-sm dark:border-ink-800"><div><div className="font-medium">{p.name}</div><div className="text-xs text-ink-500">{p.connection} · {String(p.language ?? 'zpl').toUpperCase()}</div></div><Badge tone={p.online ? 'green' : 'amber'}>{p.online ? 'Ready' : 'Check setup'}</Badge></div>)}</div> : <p className="text-sm text-ink-500">No label printer configured. You can still use the browser print window.</p>}
+        <Link to="/settings/hardware" className="mt-3 inline-block text-xs text-brand-600 underline">Add or test a printer</Link>
+      </Card>
+      <Card title="Recent Print Jobs" actions={<Link className="text-xs text-brand-600 underline" to="/labels/jobs">View full history</Link>}>
+        {jobs.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr><th className="border-b p-2 text-left text-xs text-ink-500">Batch</th><th className="border-b p-2 text-left text-xs text-ink-500">Template</th><th className="border-b p-2 text-left text-xs text-ink-500">Type</th><th className="border-b p-2 text-right text-xs text-ink-500">Labels</th><th className="border-b p-2 text-left text-xs text-ink-500">Action</th></tr></thead><tbody>{jobs.map((j: any) => <tr key={j._id}><td className="border-b p-2"><div className="font-medium">{j.name}</div><div className="text-xs text-ink-500">{dateTime(j.createdAt)}</div></td><td className="border-b p-2">{j.templateName ?? 'Custom batch'}</td><td className="border-b p-2"><Badge tone={j.category === 'promo' ? 'amber' : j.category === 'wholesale' ? 'green' : 'blue'}>{j.category}</Badge></td><td className="border-b p-2 text-right tabular-nums">{j.labelCount}</td><td className="border-b p-2">{j.items?.length ? <button className="text-xs text-brand-600 underline" onClick={() => { try { localStorage.setItem('afey.labelReprint', JSON.stringify(j)); } catch { /* storage unavailable */ } window.location.assign('/labels/batch'); }}>Load batch</button> : <span className="text-xs text-ink-400">—</span>}</td></tr>)}</tbody></table></div> : <p className="text-sm text-ink-500">No label batches have been printed yet.</p>}
+      </Card>
+    </div>
+  </div>;
+}
+
+function LabelTemplateDesigner() {
+  const [params] = useSearchParams();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { can } = useAuth();
+  const list = useQuery({ queryKey: ['label-templates'], queryFn: () => api<{ data: SavedLabelTemplate[] }>('/hardware/labels/templates').then((r) => r.data) });
+  const [draft, setDraft] = useState<SavedLabelTemplate>(() => ({ ...LABEL_PRESETS[0]!, _id: undefined, name: 'New label template', category: 'sticky' }));
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const id = params.get('id');
+  const presetIndex = Number(params.get('preset'));
+  useEffect(() => {
+    if (loaded) return;
+    if (id && list.data) {
+      const found = list.data.find((t) => t._id === id);
+      if (found) setDraft(found);
+      setLoaded(true);
+    } else if (params.has('preset') && Number.isInteger(presetIndex) && LABEL_PRESETS[presetIndex]) {
+      setDraft({ ...LABEL_PRESETS[presetIndex]!, _id: undefined });
+      setLoaded(true);
+    } else if (!id) setLoaded(true);
+  }, [id, list.data, loaded, params, presetIndex]);
+  const update = (patch: Partial<SavedLabelTemplate>) => setDraft((d) => ({ ...d, ...patch }));
+  const updateField = (key: keyof LabelFields, value: boolean) => setDraft((d) => ({ ...d, fields: { ...d.fields, [key]: value } }));
+  const sample: LabelRow = { key: 'preview', p: { _id: 'preview', name: 'Kabras White Sugar 2kg', sku: 'SKU-1042', baseUnit: 'pc', attributes: { department: 'Dry Groceries' } }, unitCode: 'pc', unitName: 'Piece', factor: 1, code: '616110010421', priceCents: 29500, copies: 1, on: true };
+  const save = async () => {
+    if (!can('products.manage')) { toast.error('Saving templates needs products.manage permission'); return; }
+    setBusy(true);
+    try {
+      const r = draft._id
+        ? await api<{ data: SavedLabelTemplate }>(`/hardware/labels/templates/${draft._id}`, { method: 'PUT', body: draft })
+        : await api<{ data: SavedLabelTemplate }>('/hardware/labels/templates', { body: draft });
+      setDraft(r.data);
+      await qc.invalidateQueries({ queryKey: ['label-templates'] });
+      await qc.invalidateQueries({ queryKey: ['labels-overview'] });
+      toast.success('Label template saved');
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  const testPrint = () => printHtmlString(templateLabelsHtml([sample], draft)).catch((e) => toast.error(e));
+  return <div>
+    <PageHeader title="Label Designer" subtitle="Build reusable product labels with live catalog fields and a print-size preview." actions={<><Button variant="secondary" onClick={testPrint}>Test print</Button><Button onClick={save} loading={busy}><Icon name="save" className="h-4 w-4" />Save template</Button></>} />
+    <div className="grid gap-4 xl:grid-cols-[220px_minmax(0,1fr)_260px]">
+      <Card title="POS Data Fields"><p className="mb-3 text-xs text-ink-500">Select the product information to print.</p><div className="space-y-3">{([['name', 'Product name'], ['price', 'Selling price'], ['wasPrice', 'Promo / was price'], ['barcode', 'EAN-13 / Code-128'], ['sku', 'SKU'], ['caseQty', 'Case / pack quantity'], ['batchExpiry', 'Batch and expiry']] as [keyof LabelFields, string][]).map(([key, label]) => <div key={key} className="border-b border-ink-100 pb-2 dark:border-ink-800"><Checkbox label={label} checked={draft.fields[key]} onChange={(v) => updateField(key, v)} /></div>)}</div><div className="mt-4"><div className="label">Sample product</div><div className="rounded border p-2 text-sm"><strong>{sample.p.name}</strong><div className="text-xs text-ink-500">{sample.p.sku} · {money(sample.priceCents)}</div></div></div></Card>
+      <div className="min-h-[540px] rounded border border-dotted border-ink-300 bg-[#f4f7fb] p-5 dark:bg-ink-900"><div className="mx-auto mb-5 max-w-fit rounded-full border bg-white px-4 py-2 text-xs text-ink-500">{draft.widthMm} × {draft.heightMm} mm <span className="mx-2">|</span>{draft.mediaType.replace('_', ' ')} <span className="mx-2">|</span>Live preview</div><iframe title="Designed label preview" srcDoc={templateLabelsHtml([sample], draft, true)} sandbox="" className="mx-auto h-[390px] w-full max-w-[700px] rounded border border-ink-200 bg-white" /></div>
+      <Card title="Label Stock & Size"><Field label="Template name"><Input maxLength={60} value={draft.name} onChange={(e) => update({ name: e.target.value })} /></Field><div className="mt-3 grid grid-cols-2 gap-2"><Field label="Width (mm)"><Input type="number" min={20} max={200} value={draft.widthMm} onChange={(e) => update({ widthMm: Math.max(20, Math.min(200, Number(e.target.value) || 20)) })} /></Field><Field label="Height (mm)"><Input type="number" min={10} max={200} value={draft.heightMm} onChange={(e) => update({ heightMm: Math.max(10, Math.min(200, Number(e.target.value) || 10)) })} /></Field></div><Field label="Label type"><Select value={draft.category} onChange={(e) => update({ category: e.target.value as SavedLabelTemplate['category'] })} options={[{ value: 'sticky', label: 'Sticky label' }, { value: 'promo', label: 'Promo tag' }, { value: 'wholesale', label: 'Wholesale case' }]} /></Field><Field label="Media type"><Select value={draft.mediaType} onChange={(e) => update({ mediaType: e.target.value as SavedLabelTemplate['mediaType'] })} options={[{ value: 'thermal_gap', label: 'Thermal label roll (gap)' }, { value: 'thermal_roll', label: 'Continuous thermal roll' }, { value: 'cardstock', label: 'Promotional cardstock' }, { value: 'sheet', label: 'A4 / sheet labels' }]} /></Field><Field label="Design"><Select value={draft.design} onChange={(e) => update({ design: e.target.value as LabelDesign })} options={[{ value: 'supermarket', label: 'Supermarket promo' }, { value: 'medicine', label: 'Fresh / pharmacy' }, { value: 'clean', label: 'Minimal clean' }]} /></Field><div className="mt-3"><div className="label">Accent colour</div><div className="flex gap-2">{(['red', 'blue', 'green', 'purple', 'yellow', 'black'] as const).map((color) => <button key={color} type="button" aria-label={`${color} accent`} onClick={() => update({ color })} className={`h-7 w-7 rounded border-2 ${draft.color === color ? 'border-ink-900' : 'border-white'}`} style={{ backgroundColor: color }} />)}</div></div>{draft.category === 'promo' && <Field className="mt-3" label="Promo headline"><Input maxLength={80} value={draft.headline} onChange={(e) => update({ headline: e.target.value })} /></Field>}</Card>
+    </div>
+  </div>;
+}
+
+function LabelTemplateLibrary() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const templates = useQuery({ queryKey: ['label-templates'], queryFn: () => api<{ data: SavedLabelTemplate[] }>('/hardware/labels/templates').then((r) => r.data) });
+  const useTemplate = (t: SavedLabelTemplate) => {
+    try { localStorage.setItem('afey.labelTemplate', JSON.stringify(t)); window.location.assign('/labels/batch'); }
+    catch { toast.error('This browser cannot save the selected template'); }
+  };
+  const remove = async (t: SavedLabelTemplate) => {
+    if (!t._id || !window.confirm(`Delete the template “${t.name}”?`)) return;
+    try { await api(`/hardware/labels/templates/${t._id}`, { method: 'DELETE' }); await qc.invalidateQueries({ queryKey: ['label-templates'] }); await qc.invalidateQueries({ queryKey: ['labels-overview'] }); toast.success('Template deleted'); }
+    catch (e) { toast.error(e); }
+  };
+  const cards = [...LABEL_PRESETS.map((t, i) => ({ ...t, presetIndex: i })), ...(templates.data ?? []).map((t) => ({ ...t, presetIndex: -1 }))];
+  return <div><PageHeader title="Promotional & Shelf Label Library" subtitle="Choose a ready layout or customize and save your own." actions={<Link className="inline-flex items-center gap-2 rounded-sm bg-brand-500 px-4 py-2 text-sm font-semibold text-white" to="/labels/designer">New blank template</Link>} />
+    {templates.isLoading ? <Loading /> : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{cards.map((t, i) => <Card key={t._id ?? `preset-${i}`}><div className="mb-3 flex h-32 items-center justify-center rounded bg-slate-100 p-4 dark:bg-ink-800"><div className="flex h-20 w-40 flex-col justify-center border bg-white p-2 text-center shadow-sm" style={{ borderColor: t.color }}><strong className="truncate text-sm">{t.category === 'promo' ? t.headline : 'Product label'}</strong><span className="mt-1 truncate text-xs">{t.name}</span><b className="text-lg">Ksh 295</b></div></div><div className="flex items-center justify-between"><Badge tone={t.category === 'promo' ? 'amber' : t.category === 'wholesale' ? 'green' : 'blue'}>{t.category === 'promo' ? 'Promo tag' : t.category === 'wholesale' ? 'Wholesale case' : 'Sticky label'}</Badge><span className="text-xs text-ink-500">{t.widthMm} × {t.heightMm} mm</span></div><h2 className="mt-2 font-semibold">{t.name}</h2><p className="mt-1 min-h-10 text-xs text-ink-500">{t.mediaType.replace('_', ' ')} · {t.design} design</p><div className="mt-3 flex justify-between border-t border-ink-100 pt-3 dark:border-ink-800">{t.presetIndex >= 0 ? <Link className="text-sm text-brand-600 underline" to={`/labels/designer?preset=${t.presetIndex}`}>Customize</Link> : <Link className="text-sm text-brand-600 underline" to={`/labels/designer?id=${t._id}`}>Customize</Link>}<div className="flex gap-2">{t._id && can('products.manage') && <Button size="sm" variant="ghost" onClick={() => remove(t)}>Delete</Button>}<Button size="sm" onClick={() => useTemplate(t)}>Use template</Button></div></div></Card>)}</div>}
+  </div>;
+}
+
+function LabelJobHistory() {
+  const [page, setPage] = useState(1);
+  const toast = useToast();
+  const jobs = useQuery({ queryKey: ['label-jobs', page], queryFn: () => api<{ data: any[]; total: number; page: number; limit: number }>('/hardware/labels/jobs', { query: { page, limit: 25 } }) });
+  const loadBatch = async (id: string) => {
+    try {
+      const job = await api<{ data: any }>(`/hardware/labels/jobs/${id}`).then((r) => r.data);
+      localStorage.setItem('afey.labelReprint', JSON.stringify(job));
+      window.location.assign('/labels/batch');
+    } catch (e) { toast.error(e); }
+  };
+  const rows = jobs.data?.data ?? [];
+  const total = jobs.data?.total ?? 0;
+  return <div><PageHeader title="Label Print History" subtitle="Review recent print batches or reload their saved product snapshot into the queue." actions={<Link className="rounded-sm bg-brand-500 px-4 py-2 text-sm font-semibold text-white" to="/labels/batch">New print batch</Link>} />
+    {jobs.isError && <ErrorBox error={jobs.error} />}
+    <Card>
+      {jobs.isLoading ? <Loading /> : rows.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{['Batch', 'Template', 'Type', 'Labels', 'Printer', 'Status', 'Action'].map((h) => <th key={h} className="border-b p-2 text-left text-xs text-ink-500">{h}</th>)}</tr></thead><tbody>{rows.map((j: any) => <tr key={j._id}><td className="border-b p-2"><div className="font-medium">{j.name}</div><div className="text-xs text-ink-500">{dateTime(j.createdAt)}{j.error ? ` · ${j.error}` : ''}</div></td><td className="border-b p-2">{j.templateName ?? 'Custom batch'}</td><td className="border-b p-2"><Badge tone={j.category === 'promo' ? 'amber' : j.category === 'wholesale' ? 'green' : 'blue'}>{j.category}</Badge></td><td className="border-b p-2 tabular-nums">{j.labelCount}</td><td className="border-b p-2">{j.printer ?? '—'}</td><td className="border-b p-2"><StatusBadge status={j.status} /></td><td className="border-b p-2">{j.productCount > 0 && <Button size="sm" variant="secondary" onClick={() => loadBatch(j._id)}>Load batch</Button>}</td></tr>)}</tbody></table></div> : <p className="py-8 text-center text-sm text-ink-500">No print jobs have been recorded yet.</p>}
+      <div className="mt-3 flex items-center justify-between text-xs text-ink-500"><span>{total ? `Page ${page} · ${total} print jobs` : 'No jobs'}</span><div className="flex gap-2"><Button size="sm" variant="secondary" disabled={page <= 1 || jobs.isLoading} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</Button><Button size="sm" variant="secondary" disabled={page * 25 >= total || jobs.isLoading} onClick={() => setPage((p) => p + 1)}>Next</Button></div></div>
+    </Card>
+  </div>;
+}
+
+export function LabelsPage({ mode = 'hub' }: { mode?: string }) {
+  const [template] = useState<SavedLabelTemplate | undefined>(() => {
+    if (mode !== 'batch') return undefined;
+    try { return JSON.parse(localStorage.getItem('afey.labelTemplate') ?? 'null') || undefined; } catch { return undefined; }
+  });
+  return <div className="max-w-[1400px]"><LabelViewNav mode={mode} />{mode === 'designer' ? <LabelTemplateDesigner /> : mode === 'batch' ? <LabelBatchQueue template={template} /> : mode === 'jobs' ? <LabelJobHistory /> : mode === 'templates' ? <LabelTemplateLibrary /> : <LabelHub />}</div>;
 }

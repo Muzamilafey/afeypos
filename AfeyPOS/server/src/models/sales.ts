@@ -42,6 +42,10 @@ const etimsSubmissionSchema = new Schema(
     digitaxOfflineUrl: String,
     digitaxMayHaveReached: { type: Boolean, default: false },
     digitaxPolledAt: Date,
+    /** Fast background status checks made after the original submission (max 3). */
+    digitaxPollAttempts: { type: Number, default: 0 },
+    /** Actual DigiTax create-sale requests; automatic submits stop at three. */
+    digitaxSubmitAttempts: { type: Number, default: 0 },
     digitaxResponse: Schema.Types.Mixed,
     digitaxOriginalSaleId: String,
     attempts: { type: Number, default: 0 },

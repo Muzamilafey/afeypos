@@ -136,7 +136,7 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
   const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('sale', saleId) : undefined;
   const offlineUrl = cfg.provider === 'digitax' ? digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), String(traderInvoiceNumber ?? '')) : undefined;
   await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', configId: cfg._id, invcNo, rptNo, orgInvcNo: 0, attempts: 0, statusChangedAt: new Date(), simulated: isEtimsSimulator(cfg), ...(traderInvoiceNumber ? { device: 'digitax', traderInvoiceNumber, digitaxStatus: 'PENDING', digitaxOfflineUrl: offlineUrl, qrUrl: offlineUrl } : {}) } } });
-  await enqueue('etims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `etims:sale:${saleId}` });
+  await enqueue('etims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: cfg.provider === 'digitax' ? 3 : 60, dedupeKey: `etims:sale:${saleId}` });
 }
 
 /** Called inside the return transaction: a credit note referencing the original invoice. */
@@ -308,10 +308,11 @@ export async function buildFiscalPayload(kind: 'sale' | 'return', doc: any, cfg?
  *  4. the outcome is stored on the document and in the fiscal transaction log.
  * The same invoice number is used on every attempt.
  */
-registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: string }) => {
+registerJob('etims.submit', async ({ kind, id, quickPoll }: { kind: 'sale' | 'return'; id: string; quickPoll?: boolean }) => {
   const model = fiscalModel(kind);
   const doc: any = await model.findById(id).lean();
   if (!doc?.etims || !FISCAL_OPEN.includes(doc.etims.status)) return;
+  if (quickPoll && Number(doc.etims.digitaxPollAttempts ?? 0) >= 3) return;
   let cfg = doc.etims.configId ? await IntegrationConfig.findById(doc.etims.configId) : null;
   if (!cfg && doc.etims.queuedWithoutService) {
     const ready = (await etimsDevicesForTill(doc.branchId, doc.tillId)).find(canReserveFiscalNumbers);
@@ -356,6 +357,13 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
   const settle = (set: Record<string, unknown>, inc = true) => model.updateOne({ _id: id }, { $set: { 'etims.statusChangedAt': new Date(), ...set }, $unset: { 'etims.claimUntil': 1 }, ...(inc ? { $inc: { 'etims.attempts': 1 } } : {}) });
 
   if (cfg.provider === 'digitax') {
+    const scheduleDigitaxPoll = async (attempt: number) => {
+      if (attempt > 3) return;
+      await enqueue('etims.submit', { kind, id, quickPoll: true }, {
+        runAt: new Date(Date.now() + 250), maxAttempts: 3,
+        dedupeKey: `etims:${kind}:${id}:digitax-poll:${attempt}`,
+      });
+    };
     let mayHaveReached = Boolean(doc.etims.digitaxMayHaveReached);
     try {
       await withDeviceLock(cfg._id, LEASE_MS, async () => {
@@ -365,8 +373,11 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
         let record: DigitaxRecord | null = null;
         const hadReached = mayHaveReached;
 
-        if (kind === 'sale' && doc.etims.digitaxId) record = await client.getSale(String(doc.etims.digitaxId));
-        else if (hadReached || doc.etims.digitaxId) {
+        if (kind === 'sale' && doc.etims.digitaxId) {
+          try { record = await client.getSale(String(doc.etims.digitaxId)); }
+          catch (err: any) { if (Number(err?.status) !== 404) throw err; }
+        }
+        if (!record && (hadReached || doc.etims.digitaxId)) {
           record = kind === 'sale'
             ? await client.findSaleByTrader(traderInvoiceNumber, at)
             : await client.findCreditNoteByTrader(traderInvoiceNumber);
@@ -385,8 +396,12 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
             ...(offline ? { 'etims.digitaxOfflineUrl': offline } : {}),
           };
           if (status === 'PENDING') {
-            await settle({ ...common, 'etims.status': 'awaiting_confirmation', 'etims.error': 'DigiTax has queued this invoice. It is not yet confirmed by KRA; AfeyPOS will check again automatically.' });
+            const previousPolls = Number(doc.etims.digitaxPollAttempts ?? 0);
+            const pollAttempts = previousPolls + (via === 'status_query' && previousPolls < 3 ? 1 : 0);
+            await settle({ ...common, 'etims.status': 'awaiting_confirmation', 'etims.digitaxPollAttempts': pollAttempts, 'etims.error': 'DigiTax has queued this invoice. It is not yet confirmed by KRA; AfeyPOS will check again automatically.' });
             await model.updateOne({ _id: id }, { $set: { 'etims.qrUrl': offline || doc.etims.qrUrl || '' }, $unset: { 'etims.resendConfirmedBy': 1 } });
+            if (via === 'device') await scheduleDigitaxPoll(1);
+            else if (pollAttempts < 3) await scheduleDigitaxPoll(pollAttempts + 1);
             await logFiscal({ cfg, operation: via === 'device' ? operation : 'status_query', doc: ref, outcome: 'pending', ok: true, request: { trader_invoice_number: traderInvoiceNumber }, response: answer });
             await recordHealth(cfg._id, true, 'DigiTax queued an invoice; waiting for eTIMS status');
             return;
@@ -430,6 +445,14 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
 
         if (record) { await persistRecord(record, 'status_query'); return; }
         if (hadReached && !doc.etims.resendConfirmedBy) {
+          const pollAttempts = Number(doc.etims.digitaxPollAttempts ?? 0);
+          if (pollAttempts < 3) {
+            const completedPolls = pollAttempts + 1;
+            await settle({ 'etims.status': 'awaiting_confirmation', 'etims.digitaxStatus': 'PENDING', 'etims.digitaxPollAttempts': completedPolls, 'etims.error': 'DigiTax has not returned this invoice yet. AfeyPOS will check the same reference again.' });
+            await logFiscal({ cfg, operation: 'status_query', doc: ref, outcome: 'pending', ok: true, request: { trader_invoice_number: traderInvoiceNumber }, response: { found: false, pollAttempt: completedPolls } });
+            await scheduleDigitaxPoll(completedPolls + 1);
+            return;
+          }
           const message = 'DigiTax has no visible record yet for this trader invoice reference. AfeyPOS will not submit it again automatically; check the DigiTax dashboard and reconcile it here.';
           await settle({ 'etims.status': 'requires_reconciliation', 'etims.digitaxStatus': 'UNKNOWN', 'etims.error': message });
           await logFiscal({ cfg, operation: 'status_query', doc: ref, outcome: 'requires_reconciliation', ok: false, request: { trader_invoice_number: traderInvoiceNumber }, response: { found: false }, error: message });
@@ -448,6 +471,14 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
           payload = await buildDigitaxCreditNotePayload(doc, cfg, traderInvoiceNumber, original);
         }
 
+        const submitAttempts = Number(doc.etims.digitaxSubmitAttempts ?? 0);
+        if (submitAttempts >= 3 && !doc.etims.resendConfirmedBy) {
+          const message = 'AfeyPOS stopped automatic DigiTax submissions after three requests. An administrator can review the saved response and explicitly retry if appropriate.';
+          await settle({ 'etims.status': 'failed', 'etims.error': message, 'etims.digitaxStatus': 'NOT_SUBMITTED' });
+          await logFiscal({ cfg, operation, doc: ref, outcome: 'failed', ok: false, error: message, request: { trader_invoice_number: traderInvoiceNumber } });
+          return;
+        }
+
         const offline = digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), traderInvoiceNumber);
         await model.updateOne({ _id: id }, {
           $set: {
@@ -457,6 +488,7 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
           },
           // Consume the audited resend authorization before POST so a process crash cannot reuse it.
           ...(doc.etims.resendConfirmedBy ? { $unset: { 'etims.resendConfirmedBy': 1 } } : {}),
+          $inc: { 'etims.digitaxSubmitAttempts': 1 },
         });
         mayHaveReached = true;
         let submitting = true;
@@ -468,8 +500,10 @@ registerJob('etims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: 
               // A 400 item lookup rejection is definitive: DigiTax did not queue this invoice. Refresh each
               // product's DigiTax ID by its AfeyPOS barcode, then make one corrected attempt.
               if (!isDigitaxItemIdNotFound(err)) throw err;
+              if (submitAttempts + 1 >= 3) throw err;
               mayHaveReached = false;
               payload = await buildDigitaxSalePayload(doc, cfg, traderInvoiceNumber, { refreshItemIds: true });
+              await model.updateOne({ _id: id }, { $set: { 'etims.digitaxMayHaveReached': true }, $inc: { 'etims.digitaxSubmitAttempts': 1 } });
               mayHaveReached = true;
               created = await client.createSale(payload);
             }

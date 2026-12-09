@@ -135,7 +135,11 @@ export function App() {
         <Route path="inventory/adjustments" element={<Gate perm="inventory.adjust"><AdjustmentsPage /></Gate>} />
         <Route path="inventory/transfers" element={<Gate perm="inventory.transfer" module="stockTransfers"><TransfersPage /></Gate>} />
         <Route path="inventory/stocktakes" element={<Gate perm="inventory.stocktake" module="stocktake"><StocktakesPage /></Gate>} />
-        <Route path="labels" element={<Gate perm="products.read"><LabelsPage /></Gate>} />
+        <Route path="labels" element={<Gate perm="products.read" module="labels"><LabelsPage mode="hub" /></Gate>} />
+        <Route path="labels/designer" element={<Gate perm="products.read" module="labels"><LabelsPage mode="designer" /></Gate>} />
+        <Route path="labels/batch" element={<Gate perm="products.read" module="labels"><LabelsPage mode="batch" /></Gate>} />
+        <Route path="labels/jobs" element={<Gate perm="products.read" module="labels"><LabelsPage mode="jobs" /></Gate>} />
+        <Route path="labels/templates" element={<Gate perm="products.read" module="labels"><LabelsPage mode="templates" /></Gate>} />
         <Route path="purchasing" element={<Gate perm="purchasing.read" module="purchasing"><PurchasingPage tab="orders" /></Gate>} />
         <Route path="purchasing/quotations" element={<Gate perm="purchasing.read" module="purchasing"><PurchasingPage tab="quotations" /></Gate>} />
         <Route path="purchasing/receiving" element={<Gate perm="purchasing.read" module="purchasing"><PurchasingPage tab="receiving" /></Gate>} />

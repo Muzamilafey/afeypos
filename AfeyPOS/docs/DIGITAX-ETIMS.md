@@ -70,13 +70,15 @@ Common codes from the DigiTax guide:
 
 ## 4. What happens at checkout
 
-1. AfeyPOS saves the sale locally and creates its fiscal queue record with a stable trader invoice reference (`AF-S-<sale id>`). A return uses `AF-C-<return id>`.
+1. AfeyPOS saves the sale locally and creates its fiscal queue record with a stable trader invoice reference (`AF-S-<sale id>`). A return uses `AF-C-<return id>`. Checkout returns without waiting for DigiTax; the background worker checks the durable queue every 500 ms.
 2. The worker resolves each product's completed DigiTax item mapping and builds the sale from the saved quantities, prices, discounts, VAT, payment method, customer PIN/name, branch integration, and sale date.
-3. AfeyPOS records that the request may have reached DigiTax before sending it. It sends one request to the DigiTax sale endpoint with the stable trader reference.
-4. AfeyPOS polls DigiTax by its returned ID or the trader reference. A DigiTax callback only wakes this poll; AfeyPOS fetches the authoritative record from DigiTax before changing the fiscal state.
+3. AfeyPOS records that the request may have reached DigiTax before sending it. Automatic sale submission is capped at three create requests in total and reuses the same trader reference. It only resends when the prior request is known to have been rejected or not reached DigiTax.
+4. After a queued response, AfeyPOS makes up to three quick status checks by the returned ID or trader reference. It continues durable status checks in the background if DigiTax is still pending. A callback only wakes a status check; AfeyPOS fetches the authoritative record before changing the fiscal state. An uncertain create request is never blindly repeated because that could create a duplicate invoice.
 5. The sale is marked signed only after DigiTax reports `COMPLETED` and provides the invoice number, receipt signature, internal data, and eTIMS URL. AfeyPOS stores those values and prints them on the receipt.
 
 A queued, pending, submitted, incomplete, or unknown result is not a signed KRA invoice. AfeyPOS shows a pending/reconciliation state and does not invent a KRA invoice number or signature.
+
+Checkout is independent of DigiTax latency. The background worker starts promptly, but the DigiTax API and KRA signing time are outside AfeyPOS's control, so AfeyPOS cannot guarantee a signed receipt within three seconds. The till does not show retry progress; the existing fiscal administration pages retain transaction status and recovery details.
 
 ## 5. Offline behavior and receipts
 

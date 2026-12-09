@@ -17,7 +17,7 @@ async function main() {
   const server = http.createServer(app);
   attachRealtime(server, e.CORS_ORIGINS.split(',').map((s) => s.trim()));
   if (e.JOBS_ENABLED) {
-    startWorker();
+    startWorker(500);
     startScheduler();
   }
   startBranchSync();
