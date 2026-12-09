@@ -15,3 +15,4 @@ export * from './store.js';
 export * from './terminals.js';
 export * from './scales.js';
 export * from './fiscal.js';
+export * from './softwareUpdates.js';

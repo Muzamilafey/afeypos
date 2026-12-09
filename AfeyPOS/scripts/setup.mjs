@@ -9,6 +9,7 @@
 //   --mongo-user <u> --mongo-password <p> [--mongo-auth-source admin]   a MongoDB that needs a login
 //   --public-url <url>            address staff use (default http://<this computer's LAN IP>:<port>)
 //   --data-dir <dir>              uploads and backups (default ./data next to the app)
+//   --update-data-dir <dir>       staged update state outside the replaceable app folder
 //   --app-dir <dir>               stable path of the app if this copy is one of several versions
 //   --shop-host <name>            serve the online shop for this host name (e.g. shop.myshop.co.ke)
 //   --hq-url <url> --sync-token <token> --branch-code <code>   branch servers: where and how to sync
@@ -99,6 +100,7 @@ if (givenKey) {
   set('ENCRYPTION_KEY', givenKey);
 }
 setDefault('ENCRYPTION_KEY', crypto.randomBytes(32).toString('base64'), /^(|REPLACE.*)$/);
+setDefault('AFEY_UPDATE_SERVICE_TOKEN', crypto.randomBytes(32).toString('base64url'), /^$/);
 // This script prepares a server; development uses `npm run local` instead.
 set('NODE_ENV', 'production');
 set('DEPLOYMENT_MODE', mode);
@@ -119,6 +121,7 @@ set('BACKUP_DIR', path.join(dataDir, 'backups'));
 // The server also serves the built web app and (for its own host name) the online shop. The installer passes the
 // stable path of the current version (--app-dir /opt/afeypos/app), so switching versions needs no config change.
 const appDir = path.resolve(opt('app-dir', root));
+set('AFEY_UPDATE_DATA_DIR', path.resolve(opt('update-data-dir', path.join(path.dirname(appDir), 'updates'))));
 set('WEB_DIST_DIR', path.join(appDir, 'web', 'dist'));
 set('ATTENDANCE_DIST_DIR', path.join(appDir, 'attendance', 'dist'));
 set('SHOP_DIST_DIR', path.join(appDir, 'shop', 'dist'));

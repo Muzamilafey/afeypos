@@ -1,0 +1,133 @@
+name: Approved Afey POS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release (for example v0.2.0)
+        required: true
+        type: string
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options:
+          - stable
+          - beta
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Configure required reviewers on this environment in the GitHub repository settings.
+    environment: release-approval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+          cache: npm
+          cache-dependency-path: AfeyPOS/package-lock.json
+      - name: Verify approved production tag
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$CHANNEL" == stable || "$CHANNEL" == beta ]]
+          PRODUCTION_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.default_branch')"
+          [[ -n "$PRODUCTION_BRANCH" ]]
+          git fetch origin "$PRODUCTION_BRANCH" --no-tags
+          COMMIT="$(git rev-parse "${TAG}^{commit}")"
+          git merge-base --is-ancestor "$COMMIT" "origin/$PRODUCTION_BRANCH"
+          VERSION="$(node -p "require('./AfeyPOS/package.json').version")"
+          [[ "v$VERSION" == "$TAG" ]]
+          if [[ "$CHANNEL" == stable && "$VERSION" == *-* ]]; then echo 'Stable releases cannot use prerelease versions'; exit 1; fi
+          if [[ "$CHANNEL" == beta && "$VERSION" != *-* ]]; then echo 'Beta releases must use a prerelease version'; exit 1; fi
+          if git diff --name-only "${TAG}^" "$TAG" | grep -Eiq '(^|/)(migration|migrations)(/|$)'; then echo 'This release contains migration files but has no approved migration runner'; exit 1; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then echo 'A release already exists for this immutable tag; create a new version tag'; exit 1; fi
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Install, test and build tagged source
+        working-directory: AfeyPOS
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - name: Create package and checksum manifest
+        id: package
+        env:
+          TAG: ${{ steps.verify.outputs.tag }}
+          VERSION: ${{ steps.verify.outputs.version }}
+          COMMIT: ${{ steps.verify.outputs.commit }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/package
+          git archive --format=tar "$TAG" AfeyPOS | tar -xf - --strip-components=1 -C out/package
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const root = 'out/package';
+          fs.writeFileSync(`${root}/.release.json`, JSON.stringify({ appVersion: process.env.VERSION, tag: process.env.TAG, commitSha: process.env.COMMIT, channel: process.env.CHANNEL }, null, 2) + '\n');
+          NODE
+          cd out/package
+          zip -q -r "../afeypos-${TAG}.zip" . -x '*/node_modules/*' '*/.git/*'
+          cd ../..
+          SIZE="$(stat -c '%s' "out/afeypos-${TAG}.zip")"
+          SHA="$(sha256sum "out/afeypos-${TAG}.zip" | cut -d ' ' -f1)"
+          PREVIOUS="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [[ -n "$PREVIOUS" ]]; then FILES="$(git diff --name-only "$PREVIOUS..$TAG")"; else FILES="$(git show --pretty='' --name-only "$TAG")"; fi
+          COMPONENTS="$(printf '%s\n' "$FILES" | awk -F/ 'NF>1 {print $2}' | sort -u | paste -sd, -)"
+          DEPENDENCIES='[]'
+          if printf '%s\n' "$FILES" | grep -q 'package-lock.json'; then DEPENDENCIES='["workspace dependencies"]'; fi
+          export PACKAGE_SIZE="$SIZE" PACKAGE_SHA="$SHA" COMPONENTS DEPENDENCIES
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const components = (process.env.COMPONENTS ?? '').split(',').filter(Boolean);
+          const manifest = {
+            schemaVersion: 1,
+            appVersion: process.env.VERSION,
+            tag: process.env.TAG,
+            commitSha: process.env.COMMIT,
+            channel: process.env.CHANNEL,
+            packageAsset: `afeypos-${process.env.TAG}.zip`,
+            packageSha256: process.env.PACKAGE_SHA,
+            packageSize: Number(process.env.PACKAGE_SIZE),
+            minimumNode: '22.9.0',
+            migrationStrategy: 'expand-contract',
+            migrations: [],
+            components,
+            dependencyChanges: JSON.parse(process.env.DEPENDENCIES),
+          };
+          fs.writeFileSync('out/afeypos-release.json', JSON.stringify(manifest, null, 2) + '\n');
+          NODE
+          sha256sum "out/afeypos-${TAG}.zip" out/afeypos-release.json > out/SHA256SUMS
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: Afey POS ${{ inputs.tag }}
+          prerelease: ${{ inputs.channel == 'beta' }}
+          draft: false
+          generate_release_notes: true
+          files: |
+            out/afeypos-${{ inputs.tag }}.zip
+            out/afeypos-release.json
+            out/SHA256SUMS
+      - name: Verify GitHub made the release immutable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          IMMUTABLE="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.immutable')"
+          [[ "$IMMUTABLE" == true ]] || { echo 'Enable immutable releases in repository settings before publishing production updates.'; exit 1; }

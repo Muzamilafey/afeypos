@@ -67,6 +67,7 @@ const ScalesPage = lazyNamed(() => import('./pages/settings/Scales'), 'ScalesPag
 const AssistantPage = lazyNamed(() => import('./pages/Assistant'), 'AssistantPage');
 const HardwareCentrePage = lazyNamed(() => import('./pages/settings/HardwareCentre'), 'HardwareCentrePage');
 const FiscalDevicesPage = lazyNamed(() => import('./pages/settings/FiscalDevices'), 'FiscalDevicesPage');
+const SoftwareUpdatesPage = lazyNamed(() => import('./pages/settings/SoftwareUpdates'), 'SoftwareUpdatesPage');
 const TillButtonsPage = lazyNamed(() => import('./pages/settings/TillButtons'), 'TillButtonsPage');
 const CustomerDisplayPage = lazyNamed(() => import('./pages/CustomerDisplay'), 'CustomerDisplayPage');
 const CashPaymentsPage = lazyNamed(() => import('./pages/PaymentLedgers'), 'CashPaymentsPage');
@@ -175,6 +176,7 @@ export function App() {
         <Route path="etims" element={<Gate perm="reports.financial" module="etims"><EtimsPage /></Gate>} />
         <Route path="audit" element={<Gate perm="audit.read"><AuditPage /></Gate>} />
         <Route path="settings" element={<Gate perm="settings.manage"><BusinessSettingsPage /></Gate>} />
+        <Route path="settings/software-updates" element={<Gate perm="settings.manage"><SoftwareUpdatesPage /></Gate>} />
         <Route path="settings/receipts" element={<Gate perm="settings.manage" module="pos"><ReceiptSettingsPage /></Gate>} />
         <Route path="settings/till-buttons" element={<Gate perm="settings.manage" module="pos"><TillButtonsPage /></Gate>} />
         <Route path="loyalty" element={<Gate perm="customers.read" module="loyalty"><LoyaltyPage /></Gate>} />

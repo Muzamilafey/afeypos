@@ -55,6 +55,9 @@ const schema = z.object({
   /** Sign-in attempts per address per 15 minutes. */
   AUTH_RATE_LIMIT: z.coerce.number().int().min(5).default(30),
   BACKUP_RETENTION: z.coerce.number().int().default(14),
+  /** Durable updater workspace outside the replaceable application directory (Windows local installs). */
+  AFEY_UPDATE_DATA_DIR: z.string().default(''),
+  AFEY_UPDATE_SERVICE_TOKEN: z.string().default(''),
   JOBS_ENABLED: bool(true),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   SYNC_ENABLED: bool(false),

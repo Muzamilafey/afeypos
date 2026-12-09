@@ -53,6 +53,8 @@ import { fileRoutes } from './modules/files/routes.js';
 import { terminalHookRoutes, terminalRoutes } from './modules/terminals/routes.js';
 import { locationDeleteRoutes } from './modules/settings/locationsDelete.js';
 import { ledgerRoutes } from './modules/payments/ledgers.js';
+import { softwareUpdatesRoutes } from './modules/softwareUpdates/routes.js';
+import { updateInternalRoutes, updateRuntimeMiddleware } from './modules/softwareUpdates/runtime.js';
 import './modules/notifications/service.js';
 import './jobs/scheduler.js';
 
@@ -120,6 +122,8 @@ export function createApp() {
   app.use(express.json({ limit: '6mb', verify: keepRaw }));
   app.use('/api/v1/hooks', express.urlencoded({ extended: false, limit: '1mb', verify: keepRaw }));
   app.use(cookieParser());
+  app.use(updateRuntimeMiddleware());
+  app.use(updateInternalRoutes);
   app.use('/api', rateLimit({ windowMs: 60_000, limit: e.NODE_ENV === 'test' ? 100000 : 1200, standardHeaders: 'draft-7', legacyHeaders: false }));
 
   const health = async (_req: express.Request, res: express.Response) => {
@@ -166,7 +170,7 @@ export function createApp() {
   // After sign-in: the rule depends on who is asking (owners and administrators are not restricted).
   tenant.use(branchReadOnly);
   tenant.use(hideCostsUnlessPermitted);
-  for (const r of [dashboardRoutes, communicationsRoutes, salesRoutes, documentRoutes, barcodeRoutes, scaleRoutes, assistantRoutes, catalogRoutes, inventoryRoutes, partyRoutes, purchasingRoutes, mpesaRoutes, payoutRoutes, gatewayRoutes, etimsRoutes, settingsRoutes, syncSettingsRoutes, expenseRoutes, reportRoutes, hardwareRoutes, biometricRoutes, staffCardRoutes, hrRoutes, accountingRoutes, crmRoutes, loyaltyRoutes, onlineOrderRoutes, terminalRoutes, locationDeleteRoutes, ledgerRoutes, backupRoutes, fileRoutes, documentPdfRoutes]) {
+  for (const r of [dashboardRoutes, communicationsRoutes, salesRoutes, documentRoutes, barcodeRoutes, scaleRoutes, assistantRoutes, catalogRoutes, inventoryRoutes, partyRoutes, purchasingRoutes, mpesaRoutes, payoutRoutes, gatewayRoutes, etimsRoutes, settingsRoutes, softwareUpdatesRoutes, syncSettingsRoutes, expenseRoutes, reportRoutes, hardwareRoutes, biometricRoutes, staffCardRoutes, hrRoutes, accountingRoutes, crmRoutes, loyaltyRoutes, onlineOrderRoutes, terminalRoutes, locationDeleteRoutes, ledgerRoutes, backupRoutes, fileRoutes, documentPdfRoutes]) {
     tenant.use(r);
   }
   v1.use(tenant);

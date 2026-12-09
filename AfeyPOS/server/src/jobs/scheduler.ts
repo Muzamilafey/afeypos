@@ -7,6 +7,7 @@ import { logger } from '../lib/logger.js';
 import { createBackup, pruneBackups } from '../modules/backups/service.js';
 import './tenantTasks.js';
 import '../modules/etims/health.js';
+import { enqueueAutomaticUpdateChecks } from '../modules/softwareUpdates/jobs.js';
 
 /** Enqueues recurring maintenance jobs. dedupeKeys make this safe with several server processes. */
 export async function scheduleRecurring(now = new Date()) {
@@ -26,6 +27,7 @@ export async function scheduleRecurring(now = new Date()) {
   for (const t of await Tenant.find({ status: 'active' }, { _id: 1 }).lean()) {
     await runInTenant(t._id, () => enqueue('terminals.health', {}, { dedupeKey: `terminals-health:${t._id}:${minute}` }));
   }
+  await enqueueAutomaticUpdateChecks(now);
   // Fiscal devices (KRA eTIMS / ETR): health, retry after reconnection, lost invoices queued again (every 5 minutes).
   const five = Math.floor(now.getTime() / 300_000);
   for (const t of await Tenant.find({ status: 'active' }, { _id: 1 }).lean()) {

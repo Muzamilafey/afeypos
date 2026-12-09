@@ -27,11 +27,13 @@ param(
   [string]$EncryptionKey = $env:AFEY_ENCRYPTION_KEY,
   [string]$InstallDir = (Resolve-Path "$PSScriptRoot\..\..").Path,
   [string]$DataDir = "C:\AfeyPOS\data",
+  [string]$UpdateDir = '',
   [string]$MongoDataDir = "C:\AfeyPOS\mongodb",
   [switch]$SkipFirewall
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $UpdateDir) { $UpdateDir = Join-Path (Split-Path -Parent $InstallDir) 'updates' }
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Green }
 function Fail($m) { Write-Host "ERROR: $m" -ForegroundColor Red; exit 1 }
 
@@ -132,7 +134,7 @@ $useMode = if ($Mode) { $Mode } else { Get-EnvValue 'DEPLOYMENT_MODE' }
 if ($useMode -notin @('standalone', 'hq', 'branch')) { $useMode = 'standalone' }
 $envPort = Get-EnvValue 'PORT'
 $usePort = if ($Port) { $Port } elseif ($envPort -match '^\d+$') { [int]$envPort } else { 9999 }
-$setupArgs = @('scripts\setup.mjs', '--mode', $useMode, '--port', "$usePort", '--data-dir', $DataDir, '--mongo-uri', $mongoUri)
+$setupArgs = @('scripts\setup.mjs', '--mode', $useMode, '--port', "$usePort", '--data-dir', $DataDir, '--update-data-dir', $UpdateDir, '--mongo-uri', $mongoUri)
 if ($PublicUrl) { $setupArgs += @('--public-url', $PublicUrl) }
 if ($ShopHost) { $setupArgs += @('--shop-host', $ShopHost) }
 if ($HqUrl) { $setupArgs += @('--hq-url', $HqUrl) }
@@ -147,7 +149,23 @@ if ($code -ne 0) { Fail 'Setup failed (see the messages above).' }
 # Restrict the file to Administrators and SYSTEM: it contains the encryption key.
 $envFile = Join-Path $InstallDir 'server\.env'
 icacls $envFile /inheritance:r /grant:r "Administrators:F" "SYSTEM:F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail 'Could not restrict server configuration access to Administrators and SYSTEM.' }
 Write-Host "Configuration: $envFile. BACK UP THIS FILE: without ENCRYPTION_KEY stored secrets cannot be decrypted."
+
+Step 'Preparing the independent software updater'
+New-Item -ItemType Directory -Force -Path $UpdateDir, (Join-Path $UpdateDir 'requests'), (Join-Path $UpdateDir 'progress'), (Join-Path $UpdateDir 'downloads'), (Join-Path $UpdateDir 'staging'), (Join-Path $UpdateDir 'backups'), (Join-Path $UpdateDir 'logs') | Out-Null
+icacls $UpdateDir /inheritance:r /grant:r "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail 'Could not secure the updater workspace permissions.' }
+$envText = Get-Content -LiteralPath (Join-Path $InstallDir 'server\.env')
+$secretValue = @{
+  encryptionKey = (($envText | Where-Object { $_ -match '^ENCRYPTION_KEY=' } | Select-Object -First 1) -split '=', 2)[1]
+  serviceToken = (($envText | Where-Object { $_ -match '^AFEY_UPDATE_SERVICE_TOKEN=' } | Select-Object -First 1) -split '=', 2)[1]
+} | ConvertTo-Json -Compress
+$secretFile = Join-Path $UpdateDir 'updater-secrets.json'
+Set-Content -LiteralPath $secretFile -Value $secretValue -Encoding UTF8
+icacls $secretFile /inheritance:r /grant:r "Administrators:F" "SYSTEM:F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail 'Could not secure the updater credentials.' }
+$installedFile = Join-Path $UpdateDir 'updater-installed.json'
 
 Step 'Registering the Afey POS service (starts with Windows, restarts itself, never stops)'
 # The database service restarts by itself if it ever fails.
@@ -166,6 +184,27 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New
 Register-ScheduledTask -TaskName 'AfeyPOS' -Action $action -Trigger $triggers -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
 Remove-Item (Join-Path $InstallDir 'server\.maintenance') -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName 'AfeyPOS'
+
+# The updater and its recovery engine live outside the replaceable app folder so it can recover an
+# interrupted activation even if the app directory is temporarily missing.
+$updateRunner = Join-Path $UpdateDir 'update-runner.ps1'
+Copy-Item -LiteralPath (Join-Path $InstallDir 'installer\windows\update-runner.ps1') -Destination $updateRunner -Force
+icacls $updateRunner /inheritance:r /grant:r "Administrators:F" "SYSTEM:F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail 'Could not secure the independent updater helper.' }
+$npmCmd = Join-Path (Split-Path -Parent $nodeExe) 'npm.cmd'
+$updateAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$updateRunner`" -InstallDir `"$InstallDir`" -UpdateDir `"$UpdateDir`" -NodeExe `"$nodeExe`" -NpmCmd `"$npmCmd`"" -WorkingDirectory $UpdateDir
+$updateTriggers = @(
+  (New-ScheduledTaskTrigger -AtStartup),
+  (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650))
+)
+$updateSettings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 2) -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'AfeyPOS Software Updater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+if (-not (Get-ScheduledTask -TaskName 'AfeyPOS Software Updater' -ErrorAction SilentlyContinue)) { Fail 'The independent update task could not be registered.' }
+if (-not (Test-Path -LiteralPath $installedFile)) {
+  @{ schemaVersion = 1; installedAt = (Get-Date).ToUniversalTime().ToString('o'); installDir = [IO.Path]::GetFullPath($InstallDir) } |
+    ConvertTo-Json -Compress | Set-Content -LiteralPath $installedFile -Encoding UTF8
+}
+Start-ScheduledTask -TaskName 'AfeyPOS Software Updater'
 
 Step 'Scheduling a daily backup at 22:30'
 $bAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\installer\windows\backup.ps1`""

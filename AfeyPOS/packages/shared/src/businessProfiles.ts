@@ -393,6 +393,7 @@ export const NAVIGATION: NavItem[] = [
   { key: 'gatewayPayments', label: 'Online payments', path: '/payments/online', icon: 'card', module: 'payments', permission: 'payments.reconcile', group: 'finance' },
   { key: 'audit', label: 'Audit trail', path: '/audit', icon: 'shield', permission: 'audit.read', group: 'finance' },
   { key: 'settings', label: 'Settings', path: '/settings', icon: 'settings', permission: 'settings.manage', group: 'admin' },
+  { key: 'softwareUpdates', label: 'Software updates', path: '/settings/software-updates', icon: 'download', permission: 'settings.manage', group: 'admin' },
   { key: 'receiptSettings', label: 'Receipts', path: '/settings/receipts', icon: 'receipt', module: 'pos', permission: 'settings.manage', group: 'admin' },
   { key: 'tillButtons', label: 'Till buttons', path: '/settings/till-buttons', icon: 'grid', module: 'pos', permission: 'settings.manage', group: 'admin' },
   { key: 'checkoutRules', label: 'Checkout rules', path: '/settings/checkout-rules', icon: 'lock', module: 'pos', permission: 'settings.manage', group: 'admin' },
