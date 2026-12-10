@@ -142,7 +142,7 @@ function Start-POS {
 
 function Write-ActivationJournal($request, [string]$backupRoot, [string]$previousApp, [string]$failedApp) {
   $value = [ordered]@{
-    schemaVersion = 1; runId = $request.runId; targetVersion = $request.release.version
+    schemaVersion = 1; runId = $request.runId; targetVersion = $request.release.version; targetCommit = $request.release.commit
     previousVersion = $request.previousVersion; backupRoot = $backupRoot
     previousApp = $previousApp; failedApp = $failedApp; at = (Get-Date).ToUniversalTime().ToString('o')
   }
@@ -162,6 +162,16 @@ function Get-InstalledVersion([string]$root) {
   $file = Join-Path $root 'package.json'
   if (-not (Test-Path -LiteralPath $file)) { return '' }
   try { return [string](Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).version } catch { return '' }
+}
+
+function Get-InstalledCommit([string]$root) {
+  $file = Join-Path $root '.release.json'
+  if (-not (Test-Path -LiteralPath $file)) { return '' }
+  try {
+    $commit = [string](Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).commitSha
+    if ($commit -match '^[a-fA-F0-9]{40}$') { return $commit.ToLowerInvariant() }
+  } catch { }
+  return ''
 }
 
 function Move-RequestToCompleted([string]$runId) {
@@ -216,7 +226,9 @@ function Recover-InterruptedActivation {
     Write-Log 'Recovering an interrupted Afey POS activation.'
 
     $installed = Get-InstalledVersion $InstallDir
-    if ($installed -eq $journal.targetVersion) {
+    $installedCommit = Get-InstalledCommit $InstallDir
+    $targetActivated = if ($journal.targetCommit -match '^[a-fA-F0-9]{40}$') { $installedCommit -eq ([string]$journal.targetCommit).ToLowerInvariant() } else { $installed -eq $journal.targetVersion }
+    if ($targetActivated) {
       Start-POS
       if (Wait-Health 180) {
         Remove-Item -LiteralPath (Join-Path $InstallDir 'server\.update-serving') -Force -ErrorAction SilentlyContinue
@@ -246,7 +258,8 @@ function Recover-InterruptedActivation {
       return $true
     }
 
-    if ($installed -eq $journal.previousVersion) {
+    $previousStillInstalled = $installed -eq $journal.previousVersion -and (-not $journal.targetCommit -or $installedCommit -ne ([string]$journal.targetCommit).ToLowerInvariant())
+    if ($previousStillInstalled) {
       Start-POS
       if (Wait-Health 180) {
         try { $null = Control-Server 'resume' } catch { }
@@ -267,14 +280,20 @@ function Assert-ReleaseRequest($value) {
   if ($value.schemaVersion -ne 1 -or $value.runId -notmatch '^[a-f0-9-]{36}$' -or -not $value.previousVersion) { throw 'The updater request format is invalid.' }
   if ([IO.Path]::GetFullPath([string]$value.appRoot).TrimEnd('\') -ine $InstallDir -or [IO.Path]::GetFullPath([string]$value.updateRoot).TrimEnd('\') -ine $UpdateDir) { throw 'The updater request targets a different installation.' }
   $r = $value.release; $m = $r.manifest
-  if ($r.version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $r.tag -ne "v$($r.version)" -or $r.commit -notmatch '^[a-fA-F0-9]{40}$') { throw 'The release identity is invalid.' }
+  if ($r.version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $r.commit -notmatch '^[a-fA-F0-9]{40}$' -or $r.channel -notin @('commit', 'stable', 'beta')) { throw 'The update identity is invalid.' }
+  if (($r.channel -eq 'commit' -and $r.tag -ne "commit-$($r.commit.Substring(0, 12))") -or ($r.channel -ne 'commit' -and $r.tag -ne "v$($r.version)")) { throw 'The update identity is invalid.' }
   if ($m.schemaVersion -ne 1 -or $m.appVersion -ne $r.version -or $m.tag -ne $r.tag -or $m.commitSha -ine $r.commit -or $m.channel -ne $r.channel) { throw 'The release manifest identity does not match the requested release.' }
   if ($m.migrationStrategy -ne 'expand-contract' -or @($m.migrations).Count -ne 0) { throw 'The release has unsupported database migrations. No files were changed.' }
-  if ($m.packageAsset -ne "afeypos-$($r.tag).zip" -or $m.packageSha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$m.packageSize -ne [long]$r.sizeBytes) { throw 'The package manifest is invalid.' }
   $url = [Uri]$r.packageUrl
-  $expectedUrlPath = "/Muzamilafey/afeypos/releases/download/$($r.tag)/$($m.packageAsset)"
-  if ($url.Scheme -ne 'https' -or $url.Host -ne 'github.com' -or $url.UserInfo -or $url.Query -or $url.Fragment -or $url.AbsolutePath -ine $expectedUrlPath) { throw 'The release package is not from the official Afey POS GitHub release.' }
-  if ($r.channel -notin @('stable', 'beta') -or ($r.channel -eq 'stable' -and $r.version.Contains('-')) -or ($r.channel -eq 'beta' -and -not $r.version.Contains('-'))) { throw 'The release channel is invalid.' }
+  if ($r.channel -eq 'commit') {
+    $expectedUrlPath = "/Muzamilafey/afeypos/zip/$($r.commit)"
+    if ($m.packageAsset -ne "afeypos-commit-$($r.commit).zip" -or $m.packageSha256 -ne '' -or [long]$m.packageSize -ne 0 -or [long]$r.sizeBytes -ne 0 -or $url.Scheme -ne 'https' -or $url.Host -ne 'codeload.github.com' -or $url.UserInfo -or $url.Query -or $url.Fragment -or $url.AbsolutePath -ine $expectedUrlPath) { throw 'The source archive is not pinned to the approved Afey POS commit.' }
+  } else {
+    if ($m.packageSha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$m.packageSize -lt 1 -or [long]$m.packageSize -gt 2000000000 -or [long]$m.packageSize -ne [long]$r.sizeBytes) { throw 'The package checksum or size is invalid.' }
+    $expectedUrlPath = "/Muzamilafey/afeypos/releases/download/$($r.tag)/afeypos-$($r.tag).zip"
+    if ($m.packageAsset -ne "afeypos-$($r.tag).zip" -or $url.Scheme -ne 'https' -or $url.Host -ne 'github.com' -or $url.UserInfo -or $url.Query -or $url.Fragment -or $url.AbsolutePath -ine $expectedUrlPath) { throw 'The release package is not from the official Afey POS GitHub release.' }
+    if (($r.channel -eq 'stable' -and $r.version.Contains('-')) -or ($r.channel -eq 'beta' -and -not $r.version.Contains('-'))) { throw 'The release channel does not match its version.' }
+  }
 }
 
 function Verify-Request([string]$file) {
@@ -298,23 +317,29 @@ function Download-Release($release, [string]$zipPath) {
     $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
     if (-not $response.IsSuccessStatusCode) { throw "GitHub package download failed (HTTP $([int]$response.StatusCode))." }
     $final = $response.RequestMessage.RequestUri
-    if ($final.Scheme -ne 'https' -or $final.Host -notin @('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')) { throw 'GitHub redirected the package to an unapproved host.' }
+    $allowedHosts = if ($release.channel -eq 'commit') { @('codeload.github.com') } else { @('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com') }
+    if ($final.Scheme -ne 'https' -or $final.Host -notin $allowedHosts) { throw 'GitHub redirected the package to an unapproved host.' }
+    if ($release.channel -eq 'commit' -and ($final.AbsolutePath -ine "/Muzamilafey/afeypos/zip/$($release.commit)" -or $final.Query -or $final.Fragment)) { throw 'GitHub redirected the source archive away from the pinned commit.' }
     $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
     $output = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
       $buffer = New-Object byte[] (128 * 1024); [long]$received = 0; $lastUpdate = Get-Date
       $total = if ($response.Content.Headers.ContentLength) { [long]$response.Content.Headers.ContentLength } else { [long]$release.manifest.packageSize }
+      if ($release.channel -eq 'commit' -and $total -gt 2000000000) { throw 'The GitHub source archive exceeds the updater size limit.' }
       while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
         $output.Write($buffer, 0, $read); $received += $read
-        if ($received -gt [long]$release.manifest.packageSize) { throw 'The GitHub package exceeded the approved release size.' }
+        $maxBytes = if ($release.channel -eq 'commit') { 2000000000L } else { [long]$release.manifest.packageSize }
+        if ($received -gt $maxBytes) { throw 'The GitHub package exceeded the allowed source size.' }
         if (((Get-Date) - $lastUpdate).TotalMilliseconds -ge 400) {
-          $pct = [int][Math]::Floor(100 * $received / [Math]::Max(1, $total))
-          Write-State 'running' 'download' 'Downloading approved Afey POS release' $pct $received $total
+          $pct = if ($total -gt 0) { [int][Math]::Floor(100 * $received / $total) } else { $null }
+          $message = if ($release.channel -eq 'commit') { 'Downloading pinned Afey POS source commit' } else { 'Downloading approved Afey POS release' }
+          Write-State 'running' 'download' $message $pct $received $total
           $lastUpdate = Get-Date
         }
       }
       $output.Flush()
-      if ($received -ne [long]$release.manifest.packageSize) { throw 'The downloaded package size does not match the release manifest.' }
+      if ($received -lt 1 -or ($release.channel -ne 'commit' -and $received -ne [long]$release.manifest.packageSize)) { throw 'The downloaded package size does not match the signed request.' }
+      if ($total -le 0) { $total = $received }
       Write-State 'running' 'download' 'Download complete' 100 $received $total
     } finally { $output.Dispose(); $stream.Dispose(); $response.Dispose(); $request.Dispose() }
   } finally { $client.Dispose(); $handler.Dispose() }
@@ -440,17 +465,33 @@ function Run-Update($request, [string]$requestFile) {
     Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $backupRoot, $stageRoot, $dbBackupDir | Out-Null
-    Write-State 'running' 'download' 'Connecting to the official Afey POS release' $null
+    Write-State 'running' 'download' 'Getting the pinned Afey POS source commit' $null
     Download-Release $request.release $zipPath
-    Write-State 'running' 'verify' 'Verifying release SHA-256 and archive structure' $null
+    Write-State 'running' 'verify' 'Verifying source SHA-256 and archive structure' $null
     $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $request.release.manifest.packageSha256.ToLowerInvariant()) { throw 'The package checksum does not match the approved release manifest.' }
-    $stageApp = Join-Path $stageRoot 'app'
-    Expand-VerifiedArchive $zipPath $stageApp
-    $embedded = Get-Content -LiteralPath (Join-Path $stageApp '.release.json') -Raw | ConvertFrom-Json
-    if ($embedded.appVersion -ne $request.release.version -or $embedded.tag -ne $request.release.tag -or $embedded.commitSha -ine $request.release.commit -or $embedded.channel -ne $request.release.channel) { throw 'The archive contents do not match the approved release identity.' }
+    if ($request.release.channel -ne 'commit' -and $actualHash -ne $request.release.manifest.packageSha256.ToLowerInvariant()) { throw 'The package checksum does not match the approved release manifest.' }
+    if ($request.release.channel -eq 'commit') { Write-Log "Downloaded pinned commit archive SHA-256: $actualHash" }
+    if ($request.release.channel -eq 'commit') {
+      $archiveRoot = Join-Path $stageRoot 'source-archive'
+      Expand-VerifiedArchive $zipPath $archiveRoot
+      $repositoryFolders = @(Get-ChildItem -LiteralPath $archiveRoot -Directory)
+      if ($repositoryFolders.Count -ne 1 -or $repositoryFolders[0].Name -ine "afeypos-$($request.release.commit)") { throw 'The source archive does not match the requested Afey POS commit.' }
+      $stageApp = Join-Path $repositoryFolders[0].FullName 'AfeyPOS'
+      if (-not (Test-Path -LiteralPath (Join-Path $stageApp 'package.json'))) { throw 'The pinned source commit does not contain the AfeyPOS application.' }
+    } else {
+      $stageApp = Join-Path $stageRoot 'app'
+      Expand-VerifiedArchive $zipPath $stageApp
+    }
     $stagedPackage = Get-Content -LiteralPath (Join-Path $stageApp 'package.json') -Raw | ConvertFrom-Json
     if ($stagedPackage.version -ne $request.release.version) { throw 'The package version does not match the approved release.' }
+    if ($request.release.channel -eq 'commit') {
+      if ($stagedPackage.name -ne 'afeypos') { throw 'The source commit package is not Afey POS.' }
+      $releaseInfo = @{ appVersion = $request.release.version; tag = $request.release.tag; commitSha = $request.release.commit; channel = 'commit' } | ConvertTo-Json -Compress
+      [IO.File]::WriteAllText((Join-Path $stageApp '.release.json'), $releaseInfo, [Text.UTF8Encoding]::new($false))
+    } else {
+      $embedded = Get-Content -LiteralPath (Join-Path $stageApp '.release.json') -Raw | ConvertFrom-Json
+      if ($embedded.appVersion -ne $request.release.version -or $embedded.tag -ne $request.release.tag -or $embedded.commitSha -ine $request.release.commit -or $embedded.channel -ne $request.release.channel) { throw 'The archive contents do not match the approved release identity.' }
+    }
     Write-State 'running' 'dependencies' 'Installing locked dependencies in the staging directory' $null
     Run-Npm $stageApp @('ci', '--no-audit', '--no-fund', '--loglevel=error')
     Run-Npm $stageApp @('run', 'build')

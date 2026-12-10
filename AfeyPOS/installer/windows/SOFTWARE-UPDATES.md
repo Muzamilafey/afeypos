@@ -1,6 +1,14 @@
 # Afey POS Windows software updates
 
-## Release and repository setup
+## Updates from every default-branch commit
+
+The default update source is **Latest commit**. Every commit pushed to the repository's default branch is discoverable on the next update check; GitHub Actions and a release tag are not required. The updater pins the commit SHA, downloads the GitHub source archive over HTTPS, checks the signed request and archive structure, then runs `npm ci` and the production build in a staging folder. It swaps the app only after the build succeeds, the database backup is verified, tills are idle, and the restarted server passes its health check. Automatic installation remains off by default. Stable and beta immutable releases remain available as alternate update sources.
+
+The commit feed offers the newest default-branch commit. A newer push replaces the feed's current candidate; the updater does not show a selectable list of historical commits. Commits that change files in a `migration` or `migrations` directory are blocked because this installer has no reviewed database migration runner. Keep the default branch production-ready: commit updates run the build and health checks during installation, but do not run the repository's test suite before becoming available.
+
+The first install that enables commit updates must include the updated server and independent Windows updater helper. Rerun the current Administrator installer once to refresh both; after that, commit updates can use the built-in updater.
+
+## Optional stable and beta releases
 
 1. Protect `main` and version tags with the repository's review rules.
 2. Create the `release-approval` GitHub Actions environment and require release reviewers.

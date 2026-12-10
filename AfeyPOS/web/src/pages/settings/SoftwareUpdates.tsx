@@ -8,19 +8,19 @@ import { DataTable } from '../../components/DataTable';
 import { Icon } from '../../components/icons';
 
 type UpdateRun = {
-  id: string; previousVersion: string; newVersion: string; tag: string; commit: string; channel: 'stable' | 'beta';
+  id: string; previousVersion: string; newVersion: string; tag: string; commit: string; channel: 'commit' | 'stable' | 'beta';
   initiatorName?: string | null;
   status: string; stage: string; percent: number | null; downloadedBytes: number | null; totalBytes: number | null;
   message: string; startedAt?: string | null; completedAt?: string | null; backupLocation?: string | null;
   migrationStatus: string; rollbackStatus: string; error?: string | null; logTail?: string[];
 };
 type Release = {
-  version: string; tag: string; commit: string; channel: 'stable' | 'beta'; publishedAt: string; notes: string; sizeBytes: number;
+  version: string; tag: string; commit: string; channel: 'commit' | 'stable' | 'beta'; publishedAt: string; notes: string; sizeBytes: number;
   manifest: { components: string[]; dependencyChanges: string[]; migrations: string[] };
 };
 type Status = {
   installed: { version: string; commit: string | null; tag: string | null; installedAt: string | null };
-  latest: Release | null; updateAvailable: boolean; channel: 'stable' | 'beta'; automatic: boolean; maintenanceStart: string;
+  latest: Release | null; updateAvailable: boolean; channel: 'commit' | 'stable' | 'beta'; automatic: boolean; maintenanceStart: string;
   scheduledAt: string | null; remindUntil: string | null; lastCheckedAt: string | null; lastSuccessfulAt: string | null;
   serverTimeZone: string;
   updaterInstalled: boolean; installationMode: string; activeRun: UpdateRun | null;
@@ -62,7 +62,7 @@ export function SoftwareUpdatesPage() {
   queryRef.current = q;
   const refresh = useCallback(() => queryRef.current.refetch(), []);
 
-  const check = useCallback(async (channel?: 'stable' | 'beta') => {
+  const check = useCallback(async (channel?: 'commit' | 'stable' | 'beta') => {
     setError(null);
     try {
       await api('/settings/software-updates/check', { body: channel ? { channel } : {} });
@@ -98,7 +98,7 @@ export function SoftwareUpdatesPage() {
     if (!data?.latest) return;
     setError(null);
     try {
-      await api('/settings/software-updates/start', { body: { confirmed: true, version: data.latest.version } });
+      await api('/settings/software-updates/start', { body: { confirmed: true, version: data.latest.version, commit: data.latest.commit } });
       setConfirmOpen(false);
       await refresh();
       toast.success('Afey POS update queued');
@@ -127,7 +127,7 @@ export function SoftwareUpdatesPage() {
 
   return (
     <div className="max-w-5xl">
-      <PageHeader title="Software updates" subtitle="Check and install approved Afey POS releases on this computer" actions={<Button variant="secondary" loading={q.isFetching} onClick={() => void check(data.channel)}><Icon name="refresh" className="h-4 w-4" />Check for updates</Button>} />
+      <PageHeader title="Software updates" subtitle="Check and install Afey POS commits or published releases on this computer" actions={<Button variant="secondary" loading={q.isFetching} onClick={() => void check(data.channel)}><Icon name="refresh" className="h-4 w-4" />Check for updates</Button>} />
       <ErrorBox error={error} />
 
       {!data.updaterInstalled && <div role="status" className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
@@ -139,8 +139,8 @@ export function SoftwareUpdatesPage() {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex min-w-0 gap-3"><span className="rounded-full bg-brand-50 p-2 text-brand-700 dark:bg-brand-950/50 dark:text-brand-200"><Icon name="download" className="h-5 w-5" /></span><div>
               <h2 className="font-bold">New Afey POS update available</h2>
-              <p className="mt-1 text-sm text-ink-600 dark:text-ink-300">{data.installed.version} → {data.latest.version} · released {dateTime(data.latest.publishedAt)} · {bytes(data.latest.sizeBytes)}</p>
-              <p className="mt-1 text-xs text-ink-500">{data.latest.channel === 'stable' ? 'Stable release' : 'Beta release'} · commit {data.latest.commit.slice(0, 12)}</p>
+              <p className="mt-1 text-sm text-ink-600 dark:text-ink-300">{data.installed.version} → {data.latest.version} · {data.latest.channel === 'commit' ? 'commit dated' : 'released'} {dateTime(data.latest.publishedAt)}{data.latest.sizeBytes ? ` · ${bytes(data.latest.sizeBytes)}` : ' · built from source on this computer'}</p>
+              <p className="mt-1 text-xs text-ink-500">{data.latest.channel === 'commit' ? 'Latest commit on the repository default branch' : data.latest.channel === 'stable' ? 'Stable release' : 'Beta release'} · commit {data.latest.commit.slice(0, 12)}</p>
             </div></div>
             <div className="flex flex-wrap gap-2"><Button disabled={!isAdmin || !data.updaterInstalled} onClick={() => setConfirmOpen(true)}>Update now</Button><Button variant="secondary" disabled={!isAdmin || !data.updaterInstalled} onClick={() => setConfirmOpen(true)}>Schedule</Button><Button variant="ghost" disabled={!isAdmin} onClick={() => void remind()}>Remind me later</Button></div>
           </div>
@@ -151,14 +151,14 @@ export function SoftwareUpdatesPage() {
 
       <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card><p className="text-xs uppercase tracking-wide text-ink-500">Installed version</p><p className="mt-1 text-xl font-bold">{data.installed.version}</p><p className="mt-1 break-all text-xs text-ink-500">Commit {data.installed.commit ?? 'Unknown (older installation)'}</p></Card>
-        <Card><p className="text-xs uppercase tracking-wide text-ink-500">Latest approved</p><p className="mt-1 text-xl font-bold">{data.latest?.version ?? 'No newer release'}</p><p className="mt-1 break-all text-xs text-ink-500">Commit {data.latest?.commit ?? '—'}</p></Card>
-        <Card><p className="text-xs uppercase tracking-wide text-ink-500">Update status</p><div className="mt-2">{run ? <StatusBadge status={run.status} /> : <Badge tone={data.updateAvailable ? 'blue' : 'green'}>{data.updateAvailable ? 'Update available' : 'Up to date'}</Badge>}</div><p className="mt-2 text-xs text-ink-500">Channel: {data.channel}</p></Card>
+        <Card><p className="text-xs uppercase tracking-wide text-ink-500">Latest available</p><p className="mt-1 text-xl font-bold">{data.latest?.version ?? (data.channel === 'commit' ? 'No newer commit' : 'No newer release')}</p><p className="mt-1 break-all text-xs text-ink-500">Commit {data.latest?.commit ?? '—'}</p></Card>
+        <Card><p className="text-xs uppercase tracking-wide text-ink-500">Update status</p><div className="mt-2">{run ? <StatusBadge status={run.status} /> : <Badge tone={data.updateAvailable ? 'blue' : 'green'}>{data.updateAvailable ? 'Update available' : 'Up to date'}</Badge>}</div><p className="mt-2 text-xs text-ink-500">Source: {data.channel === 'commit' ? 'Latest commit' : `${data.channel} release`}</p></Card>
         <Card><p className="text-xs uppercase tracking-wide text-ink-500">Installation</p><p className="mt-1 text-sm font-semibold">{data.installationMode}</p><p className="mt-1 text-xs text-ink-500">Installed {data.installed.installedAt ? dateTime(data.installed.installedAt) : 'date unavailable'}</p></Card>
       </div>
 
       <Card title="Update controls" className="mb-3">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Update channel" hint="Stable is recommended for shop servers."><Select value={data.channel} disabled={!isAdmin} onChange={(e) => void savePreferences({ channel: e.target.value })} options={[{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }]} /></Field>
+          <Field label="Update source" hint="Latest commit tracks the repository default branch; each pushed commit can be installed without a release workflow."><Select value={data.channel} disabled={!isAdmin} onChange={(e) => void savePreferences({ channel: e.target.value })} options={[{ value: 'commit', label: 'Latest commit' }, { value: 'stable', label: 'Stable release' }, { value: 'beta', label: 'Beta release' }]} /></Field>
           <div className="rounded-md bg-ink-50 p-3 text-sm dark:bg-ink-950/40"><div className="font-semibold">Last checked</div><div className="mt-1">{data.lastCheckedAt ? dateTime(data.lastCheckedAt) : 'Not checked yet'}</div><div className="mt-2 text-xs text-ink-500">This page checks on opening and periodically while visible.</div></div>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3 border-t border-ink-100 pt-3 dark:border-ink-800">
               <div><Checkbox label={`Install ${data.channel} updates automatically during the maintenance window`} checked={data.automatic} disabled={!isAdmin || !data.updaterInstalled} onChange={(v) => void savePreferences({ automatic: v })} /><p className="mt-1 text-xs text-ink-500">Updates are postponed while any till shift or sale request is active.</p></div>

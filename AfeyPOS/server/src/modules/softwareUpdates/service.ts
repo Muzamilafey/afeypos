@@ -8,10 +8,11 @@ import { env } from '../../config/env.js';
 
 const OWNER = 'Muzamilafey';
 const REPOSITORY = 'afeypos';
+const REPO_API = `https://api.github.com/repos/${OWNER}/${REPOSITORY}`;
 const RELEASES_API = `https://api.github.com/repos/${OWNER}/${REPOSITORY}/releases?per_page=30`;
 const API_HEADERS = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'AfeyPOS-Software-Update-Manager' };
 
-export type UpdateChannel = 'stable' | 'beta';
+export type UpdateChannel = 'commit' | 'stable' | 'beta';
 export interface ReleaseManifest {
   schemaVersion: 1;
   appVersion: string;
@@ -59,11 +60,13 @@ export function installedBuild() {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let release: any = null;
   try { release = JSON.parse(fs.readFileSync(path.join(root, '.release.json'), 'utf8')); } catch { /* older installation */ }
-  const releaseMatchesPackage = release?.appVersion === pkg.version && release?.tag === `v${pkg.version}` && validSha(release?.commitSha);
+  const releaseMatchesPackage = release?.appVersion === pkg.version && validSha(release?.commitSha) && (
+    release.channel === 'commit' ? release.tag === `commit-${String(release.commitSha).slice(0, 12)}` : release.tag === `v${pkg.version}`
+  );
   const envPath = path.join(root, 'server', '.env');
   let installedAt: string | null = null;
   try { installedAt = fs.statSync(envPath).birthtime.toISOString(); } catch { /* unknown */ }
-  return { root, version: String(releaseMatchesPackage ? release.appVersion : pkg.version ?? 'unknown'), commit: releaseMatchesPackage ? release.commitSha : null, tag: releaseMatchesPackage ? release.tag : null, installedAt };
+  return { root, version: String(releaseMatchesPackage ? release.appVersion : pkg.version ?? 'unknown'), commit: releaseMatchesPackage ? release.commitSha : null, tag: releaseMatchesPackage ? release.tag : null, channel: releaseMatchesPackage ? release.channel ?? 'stable' : null, installedAt };
 }
 
 const validSha = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{40}$/i.test(v);
@@ -133,6 +136,7 @@ export function safeGitHubAssetUrl(value: unknown, tag: string, name: string): v
 }
 
 export async function latestApprovedRelease(channel: UpdateChannel): Promise<ApprovedRelease | null> {
+  if (channel === 'commit') return latestMainCommit();
   const releases = await githubJson(RELEASES_API);
   if (!Array.isArray(releases)) throw new Error('GitHub returned an invalid releases list');
   for (const release of releases) {
@@ -172,6 +176,53 @@ export async function latestApprovedRelease(channel: UpdateChannel): Promise<App
   return null;
 }
 
+async function latestMainCommit(): Promise<ApprovedRelease | null> {
+  const current = installedBuild();
+  const repository = await githubJson(REPO_API);
+  if (typeof repository?.default_branch !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(repository.default_branch)) throw new Error('GitHub did not return a valid Afey POS default branch');
+  const head = await githubJson(`${REPO_API}/commits/${encodeURIComponent(repository.default_branch)}`);
+  if (!validSha(head?.sha) || !(head?.commit?.committer?.date ?? head?.commit?.author?.date)) throw new Error('GitHub did not return a valid Afey POS commit');
+  const commit = String(head.sha).toLowerCase();
+  if (current.commit?.toLowerCase() === commit) return null;
+
+  let filenames: string[] = [];
+  if (current.commit) {
+    const comparison = await githubJson(`${REPO_API}/compare/${current.commit}...${commit}`);
+    if (comparison?.status !== 'ahead' || !Array.isArray(comparison.files) || comparison.files.length >= 300) return null;
+    filenames = comparison.files.map((file: any) => String(file?.filename ?? '')).filter(Boolean);
+    if (filenames.some((name) => /(^|\/)(migration|migrations)(\/|$)/i.test(name))) return null;
+  } else {
+    const treeSha = head?.commit?.tree?.sha;
+    if (!validSha(treeSha)) throw new Error('GitHub did not return the Afey POS source tree for migration checks');
+    const tree = await githubJson(`${REPO_API}/git/trees/${treeSha}?recursive=1`);
+    if (tree?.truncated || !Array.isArray(tree?.tree) || tree.tree.some((entry: any) => /(^|\/)(migration|migrations)(\/|$)/i.test(String(entry?.path ?? '')))) return null;
+  }
+
+  const packageData = await githubJson(`${REPO_API}/contents/AfeyPOS/package.json?ref=${commit}`);
+  if (packageData?.encoding !== 'base64' || typeof packageData.content !== 'string') throw new Error('GitHub did not return the package version for this commit');
+  let version: string;
+  try { version = String(JSON.parse(Buffer.from(packageData.content.replace(/\s/g, ''), 'base64').toString('utf8')).version); }
+  catch { throw new Error('The latest commit has an invalid Afey POS package version'); }
+  if (!validVersion(version) || !validVersion(current.version) || compareVersion(version, current.version) < 0) return null;
+  const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+  if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 9)) return null;
+
+  const tag = `commit-${commit.slice(0, 12)}`;
+  const packageAsset = `afeypos-commit-${commit}.zip`;
+  const components = [...new Set(filenames.map((name) => name.split('/')[1]).filter(Boolean))].slice(0, 100);
+  const dependencyChanges = filenames.some((name) => /(^|\/)package-lock\.json$/i.test(name)) ? ['workspace dependencies'] : [];
+  const manifest: ReleaseManifest = {
+    schemaVersion: 1, appVersion: version, tag, commitSha: commit, channel: 'commit', packageAsset,
+    packageSha256: '', packageSize: 0, minimumNode: '22.9.0', migrationStrategy: 'expand-contract',
+    migrations: [], components, dependencyChanges,
+  };
+  return {
+    version, tag, commit, channel: 'commit', publishedAt: String(head.commit.committer?.date ?? head.commit.author.date),
+    notes: safeNotes(head.commit.message), sizeBytes: 0, manifest,
+    packageUrl: `https://codeload.github.com/${OWNER}/${REPOSITORY}/zip/${commit}`,
+  };
+}
+
 export function windowsUpdaterReady() {
   const dir = updateDataDir();
   return process.platform === 'win32' &&
@@ -180,15 +231,15 @@ export function windowsUpdaterReady() {
 }
 
 export async function updateStatus() {
-  const prefs = await SoftwareUpdatePreferences.findOne({}).lean();
+  const prefs = await preferences();
   const current = installedBuild();
   const active = await SoftwareUpdateRun.findOne({ status: { $in: ['scheduled', 'queued', 'running'] } }).sort({ createdAt: -1 }).lean();
   const release = prefs?.latest as ApprovedRelease | null | undefined;
   return {
     installed: current,
     latest: release ?? null,
-    updateAvailable: Boolean(release && compareVersion(release.version, current.version) > 0),
-    channel: prefs?.channel ?? 'stable', automatic: prefs?.automatic ?? false,
+    updateAvailable: Boolean(release && (release.channel === 'commit' ? release.commit.toLowerCase() !== current.commit?.toLowerCase() : compareVersion(release.version, current.version) > 0)),
+    channel: prefs?.channel ?? 'commit', automatic: prefs?.automatic ?? false,
     maintenanceStart: prefs?.maintenanceStart ?? '03:00', scheduledAt: prefs?.scheduledAt ?? null,
     serverTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     remindUntil: prefs?.remindUntil ?? null, lastCheckedAt: prefs?.lastCheckedAt ?? null,
@@ -213,7 +264,7 @@ export function publicRun(run: any) {
 
 export async function checkForUpdate(channel: UpdateChannel) {
   const release = await latestApprovedRelease(channel);
-  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $set: { channel, latest: release, lastCheckedAt: new Date() }, $setOnInsert: { scope: 'software-updates', automatic: false, maintenanceStart: '03:00' } }, { upsert: true, new: true });
+  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $set: { channel, latest: release, lastCheckedAt: new Date(), commitUpdatesDefaulted: true }, $setOnInsert: { scope: 'software-updates', automatic: false, maintenanceStart: '03:00' } }, { upsert: true, new: true });
   return release;
 }
 
@@ -242,9 +293,9 @@ function appendSignedProgress(runId: string, value: any) {
 export async function initiateUpdate(release: ApprovedRelease, user?: { id?: unknown; name?: string }, scheduled = false) {
   if (!windowsUpdaterReady()) throw new Error('The Windows updater is not installed on this computer. Run the current Afey POS Windows installer as Administrator to enable safe updates.');
   const current = installedBuild();
-  if (!validVersion(current.version) || compareVersion(release.version, current.version) <= 0) throw new Error('The selected release is not newer than the installed Afey POS version.');
+  if (!validVersion(current.version) || !validVersion(release.version) || compareVersion(release.version, current.version) < 0 || (release.channel === 'commit' ? release.commit.toLowerCase() === current.commit?.toLowerCase() : compareVersion(release.version, current.version) <= 0)) throw new Error('The selected update is not newer than the installed Afey POS commit.');
   const runId = crypto.randomUUID();
-  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $setOnInsert: { scope: 'software-updates', channel: 'stable', automatic: false, maintenanceStart: '03:00' } }, { upsert: true });
+  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $setOnInsert: { scope: 'software-updates', channel: 'commit', commitUpdatesDefaulted: true, automatic: false, maintenanceStart: '03:00' } }, { upsert: true });
   const lock = await SoftwareUpdatePreferences.findOneAndUpdate(
     { $or: [{ activeRunId: { $exists: false } }, { activeRunId: null }] },
     { $set: { activeRunId: runId } }, { new: true },
@@ -254,10 +305,11 @@ export async function initiateUpdate(release: ApprovedRelease, user?: { id?: unk
     await SoftwareUpdatePreferences.updateOne({ activeRunId: runId }, { $unset: { activeRunId: 1 } });
     throw new Error('Another Afey POS update is already queued or running.');
   }
+  const preparedRelease = release;
   let run: SoftwareUpdateRunDoc;
   try { run = await SoftwareUpdateRun.create({
-    runId, previousVersion: current.version, newVersion: release.version, tag: release.tag,
-    commit: release.commit, channel: release.channel, initiatedBy: user?.id,
+    runId, previousVersion: current.version, newVersion: preparedRelease.version, tag: preparedRelease.tag,
+    commit: preparedRelease.commit, channel: preparedRelease.channel, initiatedBy: user?.id,
     initiatorName: user?.name ?? (scheduled ? 'Automatic update' : 'Administrator'),
     status: scheduled ? 'scheduled' : 'queued', stage: 'preparing', percent: null,
     message: scheduled ? 'Update scheduled and waiting for the maintenance window' : 'Preparing the update service',
@@ -269,9 +321,9 @@ export async function initiateUpdate(release: ApprovedRelease, user?: { id?: unk
   const payload = {
     schemaVersion: 1, runId, previousVersion: current.version, appRoot: current.root, updateRoot: updateDataDir(),
     release: {
-      version: release.version, tag: release.tag, commit: release.commit, channel: release.channel,
-      publishedAt: release.publishedAt, packageUrl: release.packageUrl, sizeBytes: release.sizeBytes,
-      manifest: release.manifest,
+      version: preparedRelease.version, tag: preparedRelease.tag, commit: preparedRelease.commit, channel: preparedRelease.channel,
+      publishedAt: preparedRelease.publishedAt, packageUrl: preparedRelease.packageUrl, sizeBytes: preparedRelease.sizeBytes,
+      manifest: preparedRelease.manifest,
     },
     automatic: scheduled,
   };
@@ -372,7 +424,16 @@ export async function canSafelyStart() {
 }
 
 export async function preferences() {
-  return (await SoftwareUpdatePreferences.findOne({}).lean()) ?? { channel: 'stable', automatic: false, maintenanceStart: '03:00', scheduledAt: null, remindUntil: null, lastCheckedAt: null, lastSuccessfulAt: null, latest: null };
+  let prefs: any = await SoftwareUpdatePreferences.findOne({}).lean();
+  if (!prefs) return { channel: 'commit', automatic: false, maintenanceStart: '03:00', scheduledAt: null, remindUntil: null, lastCheckedAt: null, lastSuccessfulAt: null, latest: null };
+  if (prefs.commitUpdatesDefaulted !== true) {
+    await SoftwareUpdatePreferences.updateOne({ _id: prefs._id }, {
+      $set: { channel: 'commit', commitUpdatesDefaulted: true, automatic: false },
+      $unset: { latest: 1, lastCheckedAt: 1, scheduledAt: 1 },
+    });
+    prefs = await SoftwareUpdatePreferences.findById(prefs._id).lean();
+  }
+  return prefs;
 }
 
 export async function savePreferences(patch: { channel?: UpdateChannel; automatic?: boolean; maintenanceStart?: string; scheduledAt?: Date | null; remindUntil?: Date | null }) {

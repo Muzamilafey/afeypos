@@ -14,7 +14,7 @@ import {
 const router = Router();
 const VIEW = requirePermission('settings.manage');
 const ADMIN = [VIEW, requireRole('tenant_owner', 'business_admin')];
-const channels = ['stable', 'beta'] as const;
+const channels = ['commit', 'stable', 'beta'] as const;
 
 router.get('/settings/software-updates', VIEW, async (_req, res) => {
   const [status, history] = await Promise.all([updateStatus(), updateHistory(30)]);
@@ -42,7 +42,7 @@ router.post('/settings/software-updates/check', VIEW, async (req, res) => {
     res.json({ data: await updateStatus() });
   } catch (err: any) {
     await audit(req, { action: 'software_update.check_failed', entity: 'SoftwareUpdate', details: { channel, reason: String(err?.message ?? 'GitHub unavailable').slice(0, 200) } });
-    throw new AppError(502, 'UPDATE_CHECK_FAILED', `Could not check official Afey POS releases: ${String(err?.message ?? 'GitHub is unavailable').slice(0, 240)}`);
+    throw new AppError(502, 'UPDATE_CHECK_FAILED', `Could not check Afey POS on GitHub: ${String(err?.message ?? 'GitHub is unavailable').slice(0, 240)}`);
   }
 });
 
@@ -55,7 +55,7 @@ router.patch('/settings/software-updates/preferences', ...ADMIN, async (req, res
     const status = await updateStatus();
     if (!status.updaterInstalled) throw unprocessable('Automatic updates are available only after the Windows updater is installed by the Administrator installer.', 'UPDATER_NOT_INSTALLED');
   }
-  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $set: body }, { upsert: true, new: true });
+  await SoftwareUpdatePreferences.findOneAndUpdate({}, { $set: { ...body, commitUpdatesDefaulted: true } }, { upsert: true, new: true });
   await audit(req, { action: 'software_update.preferences_changed', entity: 'SoftwareUpdatePreferences', details: body });
   res.json({ data: await updateStatus() });
 });
@@ -74,7 +74,7 @@ router.post('/settings/software-updates/schedule', ...ADMIN, async (req, res) =>
   const prefs = await preferences();
   if (!windowsUpdaterReady()) throw unprocessable('Install the Windows updater by rerunning the Administrator installer before scheduling updates.', 'UPDATER_NOT_INSTALLED');
   const release = await checkForUpdate(prefs.channel as UpdateChannel);
-  if (!release) throw conflict(`There is no newer approved ${prefs.channel} release to schedule.`, 'NO_UPDATE_AVAILABLE');
+  if (!release) throw conflict(`There is no newer ${prefs.channel} update to schedule.`, 'NO_UPDATE_AVAILABLE');
   await SoftwareUpdatePreferences.findOneAndUpdate({}, { $set: { scheduledAt: at, remindUntil: null } }, { upsert: true, new: true });
   await enqueue('softwareUpdate.scheduled', { tag: release.tag, releaseVersion: release.version }, {
     runAt: at, dedupeKey: `software-update:${req.tenant!._id}:${release.tag}:${at.toISOString()}`,
@@ -90,12 +90,12 @@ router.delete('/settings/software-updates/schedule', ...ADMIN, async (req, res) 
 });
 
 router.post('/settings/software-updates/start', ...ADMIN, async (req, res) => {
-  const body = parse(z.object({ confirmed: z.literal(true), version: z.string().max(40).optional() }).strict(), req.body);
+  const body = parse(z.object({ confirmed: z.literal(true), version: z.string().max(40).optional(), commit: z.string().regex(/^[a-f0-9]{40}$/i).optional() }).strict(), req.body);
   const prefs = await preferences();
   let release;
   try { release = await checkForUpdate(prefs.channel as UpdateChannel); }
-  catch (err: any) { throw new AppError(502, 'UPDATE_CHECK_FAILED', `Could not verify the current official release: ${String(err?.message ?? err).slice(0, 240)}`); }
-  if (!release || (body.version && release.version !== body.version)) throw conflict('That update is no longer the latest approved release. Check for updates again.', 'UPDATE_RELEASE_CHANGED');
+  catch (err: any) { throw new AppError(502, 'UPDATE_CHECK_FAILED', `Could not verify the current Afey POS commit: ${String(err?.message ?? err).slice(0, 240)}`); }
+  if (!release || (body.version && release.version !== body.version) || (body.commit && release.commit.toLowerCase() !== body.commit.toLowerCase())) throw conflict('That update is no longer the latest available commit. Check for updates again.', 'UPDATE_RELEASE_CHANGED');
   const safety = await canSafelyStart();
   if (!safety.safe) throw conflict(`Afey POS will wait until all tills are idle before updating (${safety.openShifts} open shift${safety.openShifts === 1 ? '' : 's'}, ${safety.activeSales} sale request${safety.activeSales === 1 ? '' : 's'} in progress). Close tills after serving customers, then try again or schedule the update.`, 'CHECKOUT_ACTIVE', safety);
   try {

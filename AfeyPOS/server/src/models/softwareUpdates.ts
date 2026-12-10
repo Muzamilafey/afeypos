@@ -1,14 +1,15 @@
 import { Schema } from 'mongoose';
 import { ObjectId, tenantModel } from './common.js';
 
-export const UPDATE_CHANNELS = ['stable', 'beta'] as const;
+export const UPDATE_CHANNELS = ['commit', 'stable', 'beta'] as const;
 export const UPDATE_STAGES = [
   'preparing', 'compatibility', 'backup', 'download', 'verify', 'dependencies', 'migrations', 'activate', 'restart', 'health', 'completed', 'rollback',
 ] as const;
 
 const updatePreferencesSchema = new Schema({
   scope: { type: String, default: 'software-updates', immutable: true },
-  channel: { type: String, enum: UPDATE_CHANNELS, default: 'stable' },
+  channel: { type: String, enum: UPDATE_CHANNELS, default: 'commit' },
+  commitUpdatesDefaulted: { type: Boolean, default: false },
   automatic: { type: Boolean, default: false },
   maintenanceStart: { type: String, default: '03:00' },
   scheduledAt: Date,
