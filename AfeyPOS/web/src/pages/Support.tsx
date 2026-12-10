@@ -25,7 +25,7 @@ export function SupportPage() {
           <dt className="text-ink-500">Server</dt><dd>{me!.deploymentMode === 'hq' ? 'Head office' : me!.deploymentMode === 'branch' ? 'Branch server' : 'Single shop'}</dd>
           <dt className="text-ink-500">Signed in as</dt><dd>{me!.user.email}</dd>
         </dl>
-        <p className="mt-3 text-sm text-ink-500">The full guides are in the <code>docs</code> folder of your installation (README, MPESA, ETIMS, HR, ACCOUNTING, ONLINE-SHOP, TROUBLESHOOTING).</p>
+        <p className="mt-3 text-sm text-ink-500">The full guides are in the <code>docs</code> folder of your installation (README, MPESA, ETIMS & TIMS, HR, ACCOUNTING, ONLINE-SHOP, TROUBLESHOOTING).</p>
       </Card>
     </div>
   );
