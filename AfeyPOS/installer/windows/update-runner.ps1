@@ -347,6 +347,7 @@ function Download-Release($release, [string]$zipPath) {
 
 function Expand-VerifiedArchive([string]$zipPath, [string]$destination) {
   Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
   New-Item -ItemType Directory -Force -Path $destination | Out-Null
   $rootPrefix = [IO.Path]::GetFullPath($destination).TrimEnd('\') + '\'
   $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
