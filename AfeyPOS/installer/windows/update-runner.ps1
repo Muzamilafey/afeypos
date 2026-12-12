@@ -305,28 +305,65 @@ function Verify-Request([string]$file) {
   return $value
 }
 
-function Download-Release($release, [string]$zipPath) {
+function Get-ExceptionSummary([Exception]$exception) {
+  $parts = New-Object 'System.Collections.Generic.List[string]'
+  while ($exception) {
+    $message = [string]$exception.Message
+    if ($message) { $parts.Add(($exception.GetType().Name + ': ' + $message)) }
+    $exception = $exception.InnerException
+  }
+  if ($parts.Count -eq 0) { return 'The download failed without an exception message.' }
+  return ($parts -join ' --> ')
+}
+
+function Test-TransientDownloadError([Exception]$exception) {
+  while ($exception) {
+    if ($exception -is [Net.Http.HttpRequestException] -or
+        $exception -is [Net.Sockets.SocketException] -or
+        $exception -is [OperationCanceledException] -or
+        $exception -is [TimeoutException] -or
+        $exception.GetType().FullName -eq 'System.Net.Http.HttpIOException') { return $true }
+    $exception = $exception.InnerException
+  }
+  return $false
+}
+
+function Download-ReleaseAttempt($release, [string]$zipPath) {
   Add-Type -AssemblyName System.Net.Http
   $handler = [Net.Http.HttpClientHandler]::new()
   $client = [Net.Http.HttpClient]::new($handler)
   $client.Timeout = [TimeSpan]::FromMinutes(30)
+  $request = $null; $response = $null; $stream = $null; $output = $null
   try {
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, [Uri]$release.packageUrl)
     $request.Headers.Add('User-Agent', 'AfeyPOS-Software-Update-Manager')
     $request.Headers.Add('Accept', 'application/octet-stream')
     $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-    if (-not $response.IsSuccessStatusCode) { throw "GitHub package download failed (HTTP $([int]$response.StatusCode))." }
+    if (-not $response.IsSuccessStatusCode) {
+      $status = [int]$response.StatusCode
+      if ($status -eq 408 -or $status -eq 429 -or $status -ge 500) { throw [Net.Http.HttpRequestException]::new("GitHub returned retryable HTTP $status.") }
+      throw "GitHub package download failed (HTTP $status)."
+    }
     $final = $response.RequestMessage.RequestUri
     $allowedHosts = if ($release.channel -eq 'commit') { @('codeload.github.com') } else { @('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com') }
     if ($final.Scheme -ne 'https' -or $final.Host -notin $allowedHosts) { throw 'GitHub redirected the package to an unapproved host.' }
     if ($release.channel -eq 'commit' -and ($final.AbsolutePath -ine "/Muzamilafey/afeypos/zip/$($release.commit)" -or $final.Query -or $final.Fragment)) { throw 'GitHub redirected the source archive away from the pinned commit.' }
-    $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+    try { $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult() }
+    catch { throw [Net.Http.HttpRequestException]::new(('Could not open the GitHub package response stream: ' + (Get-ExceptionSummary $_.Exception)), $_.Exception) }
     $output = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
       $buffer = New-Object byte[] (128 * 1024); [long]$received = 0; $lastUpdate = Get-Date
       $total = if ($response.Content.Headers.ContentLength) { [long]$response.Content.Headers.ContentLength } else { [long]$release.manifest.packageSize }
       if ($release.channel -eq 'commit' -and $total -gt 2000000000) { throw 'The GitHub source archive exceeds the updater size limit.' }
-      while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+      while ($true) {
+        # ResponseHeadersRead leaves the body stream outside HttpClient.Timeout. Bound each read
+        # separately so a stalled connection is retried instead of hanging the updater indefinitely.
+        $readTimeout = [Threading.CancellationTokenSource]::new()
+        $readTimeout.CancelAfter([TimeSpan]::FromSeconds(120))
+        try { $read = $stream.ReadAsync($buffer, 0, $buffer.Length, $readTimeout.Token).GetAwaiter().GetResult() }
+        catch { throw [Net.Http.HttpRequestException]::new(('GitHub package response stream read failed: ' + (Get-ExceptionSummary $_.Exception)), $_.Exception) }
+        finally { $readTimeout.Dispose() }
+        if ($read -le 0) { break }
         $output.Write($buffer, 0, $read); $received += $read
         $maxBytes = if ($release.channel -eq 'commit') { 2000000000L } else { [long]$release.manifest.packageSize }
         if ($received -gt $maxBytes) { throw 'The GitHub package exceeded the allowed source size.' }
@@ -338,11 +375,40 @@ function Download-Release($release, [string]$zipPath) {
         }
       }
       $output.Flush()
-      if ($received -lt 1 -or ($release.channel -ne 'commit' -and $received -ne [long]$release.manifest.packageSize)) { throw 'The downloaded package size does not match the signed request.' }
+      if ($received -lt 1) { throw 'The downloaded package was empty.' }
+      if ($total -gt 0 -and $received -ne $total) {
+        throw [Net.Http.HttpRequestException]::new("GitHub ended the package stream early: received $received of $total bytes.")
+      }
+      if ($release.channel -ne 'commit' -and $received -ne [long]$release.manifest.packageSize) { throw 'The downloaded package size does not match the signed request.' }
       if ($total -le 0) { $total = $received }
       Write-State 'running' 'download' 'Download complete' 100 $received $total
-    } finally { $output.Dispose(); $stream.Dispose(); $response.Dispose(); $request.Dispose() }
-  } finally { $client.Dispose(); $handler.Dispose() }
+    } finally { $output.Dispose() }
+  } finally {
+    if ($stream) { $stream.Dispose() }
+    if ($response) { $response.Dispose() }
+    if ($request) { $request.Dispose() }
+    $client.Dispose(); $handler.Dispose()
+  }
+}
+
+function Download-Release($release, [string]$zipPath) {
+  $maxAttempts = 3
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    try {
+      Download-ReleaseAttempt $release $zipPath
+      return
+    } catch {
+      $summary = Get-ExceptionSummary $_.Exception
+      $retry = Test-TransientDownloadError $_.Exception
+      Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+      Write-Log "Package download attempt $attempt of $maxAttempts failed: $summary"
+      if (-not $retry -or $attempt -ge $maxAttempts) {
+        throw "GitHub package download failed after $attempt attempt(s): $summary"
+      }
+      Start-Sleep -Seconds ([int][Math]::Pow(2, $attempt))
+    }
+  }
 }
 
 function Expand-VerifiedArchive([string]$zipPath, [string]$destination) {
