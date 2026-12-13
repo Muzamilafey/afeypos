@@ -47,13 +47,12 @@ export function SoftwareUpdatesPage() {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleValue, setScheduleValue] = useState('');
   const [clock, setClock] = useState(Date.now());
-  const checkedOnOpen = useRef(false);
   const isAdmin = Boolean(me?.user.roles.some((r) => r === 'tenant_owner' || r === 'business_admin'));
   const q = useQuery({
     queryKey: ['software-updates'],
     queryFn: () => api<{ data: Status; history: UpdateRun[] }>('/settings/software-updates'),
-    refetchInterval: (query) => query.state.data?.data.activeRun ? 2000 : 30_000,
-    refetchOnWindowFocus: true,
+    refetchInterval: (query) => query.state.data?.data.activeRun ? 2000 : false,
+    refetchOnWindowFocus: false,
   });
   const data = q.data?.data;
   const run = data?.activeRun;
@@ -62,34 +61,15 @@ export function SoftwareUpdatesPage() {
   queryRef.current = q;
   const refresh = useCallback(() => queryRef.current.refetch(), []);
 
-  const check = useCallback(async (channel?: 'commit' | 'stable' | 'beta') => {
-    setError(null);
-    try {
-      await api('/settings/software-updates/check', { body: channel ? { channel } : {} });
-      await refresh();
-    } catch (e) { setError(e); }
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!data || checkedOnOpen.current) return;
-    checkedOnOpen.current = true;
-    const last = data.lastCheckedAt ? new Date(data.lastCheckedAt).getTime() : 0;
-    if (Date.now() - last > 60 * 60_000) void check(data.channel);
-  }, [data, check]);
-
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 1000);
-    const periodic = setInterval(() => {
-      if (document.visibilityState === 'visible' && !data?.activeRun && (!data?.lastCheckedAt || Date.now() - new Date(data.lastCheckedAt).getTime() > 6 * 60 * 60_000)) void check(data?.channel);
-    }, 60_000);
-    return () => { clearInterval(timer); clearInterval(periodic); };
-  }, [data?.activeRun, data?.channel, data?.lastCheckedAt, check]);
+    return () => clearInterval(timer);
+  }, []);
 
   const savePreferences = async (patch: Record<string, unknown>) => {
     setError(null);
     try {
       await api('/settings/software-updates/preferences', { method: 'PATCH', body: patch });
-      if (patch.channel) await api('/settings/software-updates/check', { body: { channel: patch.channel } });
       await refresh(); toast.success('Update settings saved');
     }
     catch (e) { setError(e); }
@@ -127,7 +107,7 @@ export function SoftwareUpdatesPage() {
 
   return (
     <div className="max-w-5xl">
-      <PageHeader title="Software updates" subtitle="Check and install Afey POS commits or published releases on this computer" actions={<Button variant="secondary" loading={q.isFetching} onClick={() => void check(data.channel)}><Icon name="refresh" className="h-4 w-4" />Check for updates</Button>} />
+      <PageHeader title="Software updates" subtitle="View and install approved Afey POS updates on this computer" actions={<Button variant="secondary" loading={q.isFetching} onClick={() => void refresh()}><Icon name="refresh" className="h-4 w-4" />Refresh status</Button>} />
       <ErrorBox error={error} />
 
       {!data.updaterInstalled && <div role="status" className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
@@ -159,7 +139,7 @@ export function SoftwareUpdatesPage() {
       <Card title="Update controls" className="mb-3">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Update source" hint="Latest commit tracks the repository default branch; each pushed commit can be installed without a release workflow."><Select value={data.channel} disabled={!isAdmin} onChange={(e) => void savePreferences({ channel: e.target.value })} options={[{ value: 'commit', label: 'Latest commit' }, { value: 'stable', label: 'Stable release' }, { value: 'beta', label: 'Beta release' }]} /></Field>
-          <div className="rounded-md bg-ink-50 p-3 text-sm dark:bg-ink-950/40"><div className="font-semibold">Last checked</div><div className="mt-1">{data.lastCheckedAt ? dateTime(data.lastCheckedAt) : 'Not checked yet'}</div><div className="mt-2 text-xs text-ink-500">This page checks on opening and periodically while visible.</div></div>
+          <div className="rounded-md bg-ink-50 p-3 text-sm dark:bg-ink-950/40"><div className="font-semibold">Last checked</div><div className="mt-1">{data.lastCheckedAt ? dateTime(data.lastCheckedAt) : 'Not checked yet'}</div><div className="mt-2 text-xs text-ink-500">GitHub is checked once daily at 9:00 AM Africa/Nairobi. Refresh status only reloads the saved result.</div></div>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3 border-t border-ink-100 pt-3 dark:border-ink-800">
               <div><Checkbox label={`Install ${data.channel} updates automatically during the maintenance window`} checked={data.automatic} disabled={!isAdmin || !data.updaterInstalled} onChange={(v) => void savePreferences({ automatic: v })} /><p className="mt-1 text-xs text-ink-500">Updates are postponed while any till shift or sale request is active.</p></div>
           <Field label={`Maintenance time (server local time${data.serverTimeZone ? ` · ${data.serverTimeZone}` : ''})`}><Input type="time" className="w-36" value={data.maintenanceStart} disabled={!isAdmin} onChange={(e) => void savePreferences({ maintenanceStart: e.target.value })} /></Field>

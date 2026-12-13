@@ -268,6 +268,16 @@ export async function checkForUpdate(channel: UpdateChannel) {
   return release;
 }
 
+/** Use the last daily-approved result for user actions; only the daily job contacts GitHub. */
+export async function cachedUpdate(channel: UpdateChannel) {
+  const prefs = await preferences();
+  if (prefs.channel !== channel || !prefs.lastCheckedAt) return null;
+  const release = prefs.latest as ApprovedRelease | null | undefined;
+  if (!release || release.channel !== channel || !validVersion(release.version) || !validSha(release.commit) ||
+      !release.manifest || release.manifest.channel !== channel || release.manifest.commitSha?.toLowerCase() !== release.commit.toLowerCase()) return null;
+  return release;
+}
+
 function hmac(payload: Buffer) {
   return crypto.createHmac('sha256', Buffer.from(env().ENCRYPTION_KEY, 'base64')).update(payload).digest('hex');
 }
