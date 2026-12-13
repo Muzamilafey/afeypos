@@ -64,5 +64,7 @@ export default defineConfig({
   server: { port: 5173, host: true, proxy },
   // `vite preview` serves the built app (fast, like production) with the same forwarding.
   preview: { port: Number(process.env.WEB_PORT ?? 5173), host: true, strictPort: true, proxy },
-  build: { outDir: 'dist', sourcemap: true, chunkSizeWarningLimit: 900 },
+  // Production source maps add substantial memory and disk pressure during the staged Windows update build.
+  // Opt in only when diagnosing a production bundle locally.
+  build: { outDir: 'dist', sourcemap: process.env.VITE_SOURCEMAP === '1', chunkSizeWarningLimit: 900 },
 });

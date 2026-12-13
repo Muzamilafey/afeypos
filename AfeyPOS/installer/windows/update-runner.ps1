@@ -449,11 +449,43 @@ function Expand-VerifiedArchive([string]$zipPath, [string]$destination) {
 function Run-Npm([string]$working, [string[]]$arguments) {
   if (-not (Test-Path -LiteralPath $script:NpmCmd)) { throw 'The installed Node.js npm command was not found.' }
   Write-Log ("Running fixed build step: npm " + ($arguments -join ' '))
-  Push-Location $working
+  $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $processInfo.FileName = $env:ComSpec
+  $processInfo.Arguments = '/d /s /c ""' + $script:NpmCmd + '" ' + ($arguments -join ' ') + '"'
+  $processInfo.WorkingDirectory = $working
+  $processInfo.UseShellExecute = $false
+  $processInfo.CreateNoWindow = $true
+  $processInfo.RedirectStandardOutput = $true
+  $processInfo.RedirectStandardError = $true
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $processInfo
   try {
-    & $script:NpmCmd @arguments 2>&1 | ForEach-Object { Write-Log ([string]$_) }
-    if ($LASTEXITCODE -ne 0) { throw "The staged application build step failed (exit $LASTEXITCODE)." }
-  } finally { Pop-Location }
+    if (-not $process.Start()) { throw 'Windows did not start the npm process.' }
+    $stdoutTask = $process.StandardOutput.ReadLineAsync()
+    $stderrTask = $process.StandardError.ReadLineAsync()
+    $stdoutDone = $false; $stderrDone = $false
+    while (-not $process.HasExited -or -not $stdoutDone -or -not $stderrDone) {
+      if (-not $stdoutDone -and $stdoutTask.IsCompleted) {
+        $line = $stdoutTask.GetAwaiter().GetResult()
+        if ($null -eq $line) { $stdoutDone = $true }
+        else { Write-Log $line; $stdoutTask = $process.StandardOutput.ReadLineAsync() }
+      }
+      if (-not $stderrDone -and $stderrTask.IsCompleted) {
+        $line = $stderrTask.GetAwaiter().GetResult()
+        if ($null -eq $line) { $stderrDone = $true }
+        else { Write-Log "npm stderr: $line"; $stderrTask = $process.StandardError.ReadLineAsync() }
+      }
+      if (-not $stdoutDone -or -not $stderrDone) { Start-Sleep -Milliseconds 25 }
+    }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "The staged application build step failed (exit $($process.ExitCode))." }
+  } catch {
+    $failure = $_
+    $detail = Get-ExceptionSummary $failure.Exception
+    Write-Log "The npm process failed: $detail"
+    if ($failure.ScriptStackTrace) { Write-Log "PowerShell stack: $($failure.ScriptStackTrace)" }
+    throw "The staged npm command failed: $detail"
+  } finally { $process.Dispose() }
 }
 
 function Run-DatabaseBackup([string]$backupDir) {
@@ -642,8 +674,13 @@ function Run-Update($request, [string]$requestFile) {
     Move-RequestToCompleted $request.runId
     Remove-ActivationJournal
   } catch {
-    $message = [string]$_.Exception.Message
-    Write-Log "Update failed: $message"
+    $failure = $_
+    $message = [string]$failure.Exception.Message
+    if ([string]::IsNullOrWhiteSpace($message)) { $message = [string]$failure.Exception.ToString() }
+    if ([string]::IsNullOrWhiteSpace($message)) { $message = [string]$failure }
+    $exceptionType = $failure.Exception.GetType().FullName
+    Write-Log "Update failed ($exceptionType): $message"
+    if ($failure.ScriptStackTrace) { Write-Log "PowerShell stack: $($failure.ScriptStackTrace)" }
     if ($activationStarted -and (Test-Path -LiteralPath $previousApp)) {
       try {
         Write-State 'running' 'rollback' 'Restoring the previous Afey POS version' $null 0 0 $backupRoot $migrationState 'not_started' $message
