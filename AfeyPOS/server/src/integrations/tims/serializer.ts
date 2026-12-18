@@ -5,7 +5,7 @@ import { IntegrationError } from '../http.js';
 import type { EtrInvoice } from '../etims/etr.js';
 
 const TAX_RATE: Record<string, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
-const PAYMENT: Record<string, string> = { cash: 'cash', credit: 'credit', bank: 'bank', card: 'card', mpesa: 'mobile_money', gateway: 'mobile_money', loyalty: 'other', voucher: 'other', other: 'other' };
+const PAYMENT: Record<string, string> = { cash: 'cash', credit: 'credit', bank: 'bank', card: 'card', cheque: 'cheque', mpesa: 'mobile_money', gateway: 'mobile_money', loyalty: 'other', voucher: 'other', other: 'other', credit_note: 'credit' };
 const money = (cents: number) => Math.round(cents) / 100;
 
 function taxCode(product: any, rateBp: number) {
@@ -83,6 +83,9 @@ export async function serializeTimsSale(sale: any, sequence: number): Promise<Et
   if (!items.length) throw new IntegrationError('There are no TIMS-eligible lines on this sale.', undefined, undefined, false);
   const h = await parties(sale.cashierId, sale.customerId);
   const payment = [...(sale.payments ?? [])].sort((a: any, b: any) => Number(b.amountCents) - Number(a.amountCents))[0];
+  const payments = (sale.payments ?? []).filter((p: any) => Number(p.amountCents) > 0).map((p: any) => ({
+    type: PAYMENT[p.method] ?? 'other', amount: money(Number(p.amountCents)),
+  }));
   const byTax = taxRows(items);
   const taxable = items.reduce((sum, item) => sum + item.total - item.taxAmount, 0);
   const tax = items.reduce((sum, item) => sum + item.taxAmount, 0);
@@ -90,13 +93,17 @@ export async function serializeTimsSale(sale: any, sequence: number): Promise<Et
   return {
     type: 'sale', invoiceNumber: String(sale.number), sequence,
     dateTime: new Date(sale.completedAt ?? sale.createdAt ?? Date.now()).toISOString(),
-    seller: h.seller, buyer: h.buyer, cashier: h.cashier, payment: PAYMENT[payment?.method] ?? 'other', items,
+    seller: h.seller, buyer: h.buyer, cashier: h.cashier, payment: PAYMENT[payment?.method] ?? 'other', payments, items,
     totals: { taxable: money(Math.round(taxable * 100)), tax: money(Math.round(tax * 100)), total: money(Math.round(total * 100)), byTax },
   };
 }
 
 export async function serializeTimsCreditNote(ret: any, sequence: number, original?: any): Promise<EtrInvoice> {
   const source = original ?? await Sale.findById(ret.saleId).lean();
+  const originalCuInvoiceNo = String(source?.tims?.cuInvoiceNo ?? '').trim();
+  if (source?.tims?.status !== 'signed' || !/^[A-Z0-9-]{4,80}$/i.test(originalCuInvoiceNo)) {
+    throw new IntegrationError('The original TIMS sale must have a confirmed CU invoice number before its credit note can be sent.', undefined, undefined, false);
+  }
   const sourceLines = new Map((source?.lines ?? []).map((line: any) => [String(line._id), line]));
   const normalized = (ret.lines ?? []).map((line: any) => {
     const originalLine: any = sourceLines.get(String(line.lineId)) ?? {};
@@ -110,10 +117,10 @@ export async function serializeTimsCreditNote(ret: any, sequence: number, origin
   const tax = items.reduce((sum, item) => sum + item.taxAmount, 0);
   const total = items.reduce((sum, item) => sum + item.total, 0);
   return {
-    type: 'credit_note', invoiceNumber: String(ret.number), relevantInvoiceNumber: String(source?.tims?.cuInvoiceNo ?? source?.number ?? ''),
+    type: 'credit_note', invoiceNumber: String(ret.number), relevantInvoiceNumber: originalCuInvoiceNo,
     originalReceipt: String(source?.number ?? ''), sequence,
     dateTime: new Date(ret.createdAt ?? Date.now()).toISOString(), seller: h.seller, buyer: h.buyer, cashier: h.cashier,
-    payment: PAYMENT[ret.refundMethod] ?? 'cash', items,
+    payment: PAYMENT[ret.refundMethod] ?? 'cash', payments: [{ type: PAYMENT[ret.refundMethod] ?? 'cash', amount: money(Math.round(total * 100)) }], items,
     totals: { taxable: money(Math.round(taxable * 100)), tax: money(Math.round(tax * 100)), total: money(Math.round(total * 100)), byTax },
   };
 }

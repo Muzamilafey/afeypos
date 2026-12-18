@@ -57,6 +57,8 @@ export interface EtrInvoice {
   buyer: { pin?: string | null; name?: string | null; phone?: string | null };
   cashier: string;
   payment: string;
+  /** Actual tender split for control units that accept one Payment command per tender. */
+  payments?: { type: string; amount: number }[];
   items: { name: string; code: string; barcode?: string | null; hsCode?: string; quantity: number; unit: string; unitPrice: number; discount: number; total: number; taxCode: string; taxRate: number; taxAmount: number }[];
   totals: { taxable: number; tax: number; total: number; byTax: { code: string; rate: number; taxable: number; tax: number }[] };
 }

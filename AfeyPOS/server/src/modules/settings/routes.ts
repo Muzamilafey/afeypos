@@ -32,6 +32,8 @@ import { receiptContext, renderReceiptHtml, renderReceiptText, sampleSale } from
 import { PaymentIntent, Sale, SaleReturn } from '../../models/index.js';
 import { checkUserAccessChange, roleRoutes } from './roles.js';
 import { FISCAL_OPEN } from '../../integrations/fiscal/adapter.js';
+import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
+import { logFiscal } from '../etims/fiscal.js';
 
 const showKeys = ['logo', 'tagline', 'address', 'phone', 'email', 'taxPin', 'cashier', 'till', 'branch', 'customer', 'sku', 'unitPrice', 'itemCount', 'taxSummary', 'savings', 'loyalty', 'barcode', 'qr', 'poweredBy'] as const;
 const receiptSchema = z.object({
@@ -387,7 +389,7 @@ function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, 
     if (!['serial', 'tcp'].includes(link)) throw badRequest('ETR Connect: choose USB/serial or TCP/IP for the G03 device');
     if (!String(secrets.operatorPass ?? '').trim()) throw badRequest('ETR Connect: enter the Tremol operator password from the device setup');
     if (link === 'serial') {
-      if (!/^COM\d{1,3}$/i.test(String(st.comPort ?? '').trim())) throw badRequest('ETR Connect: enter the G03 COM port shown in Windows Device Manager');
+      if (!/^(?:COM\d{1,3}|\/dev\/tty(?:USB|ACM)\d+)$/i.test(String(st.comPort ?? '').trim())) throw badRequest('ETR Connect: enter the G03 serial port (for example COM3 or /dev/ttyUSB0)');
       if (![4800, 9600, 19200, 38400, 57600, 115200, 230400].includes(Number(st.baudRate ?? 115200))) throw badRequest('ETR Connect: choose a supported serial baud rate');
     } else {
       const ip = String(st.deviceIp ?? '').trim();
@@ -402,6 +404,13 @@ function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, 
   }
   if (['tremol', 'tremol_g03'].includes(how)) for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
   if (how === 'folder' && (!st.inbox || !st.outbox)) throw badRequest('ETR device: enter the inbox and outbox folders of its program');
+}
+
+function assertTimsG03Settings(settings: Record<string, unknown>, secrets: Record<string, unknown>) {
+  if (!['G03_TYPE_B', 'G03_TYPE_C'].includes(String(settings.deviceType ?? ''))) throw badRequest('Tremol TIMS: choose G03 Type B (retail POS) or G03 Type C (ERP/back-office).');
+  if (typeof settings.kraApproved !== 'boolean') throw badRequest('Tremol TIMS: set the KRA approval flag explicitly to true or false.');
+  if (!String(settings.cuSerial ?? '').trim()) throw badRequest('Tremol TIMS: enter the CU serial number shown on the G03.');
+  assertEtrSettings(settings, secrets);
 }
 
 /** Checks a payment gateway config has every required field (secrets may already be stored). */
@@ -500,9 +509,10 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
     const tin = String(body.settings.tin ?? '').trim().toUpperCase();
     if (!/^(?:A|P)\d{9}[A-Z]$/.test(tin)) throw badRequest('TIMS: enter the 11-character KRA PIN registered to the control unit.');
     if (!String(body.settings.cuSerial ?? '').trim()) throw badRequest('TIMS: enter the control-unit serial number.');
-    assertEtrSettings(body.settings, body.secrets ?? {});
-    if (['tremol', 'tremol_g03'].includes(String(body.settings.connection))) {
-      throw badRequest('This Tremol SDK does not document the KRA TIMS response fields needed to confirm fiscalization. Use a manufacturer-supported KRA adapter after its technical documentation is supplied.');
+    if (body.settings.connection === 'tremol_g03') assertTimsG03Settings(body.settings, body.secrets ?? {});
+    else {
+      assertEtrSettings(body.settings, body.secrets ?? {});
+      if (String(body.settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag, CU serial, and encrypted operator password.');
     }
     if (body.settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
     if (body.settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');
@@ -545,10 +555,17 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
     const tin = String(settings.tin ?? '').trim().toUpperCase();
     if (!/^(?:A|P)\d{9}[A-Z]$/.test(tin)) throw badRequest('TIMS: enter the 11-character KRA PIN registered to the control unit.');
     if (!String(settings.cuSerial ?? '').trim()) throw badRequest('TIMS: enter the control-unit serial number.');
-    assertEtrSettings(settings, { ...openSecrets(cfg), ...(secrets ?? {}) });
-    if (['tremol', 'tremol_g03'].includes(String(settings.connection))) throw badRequest('This Tremol SDK does not document the KRA TIMS response fields needed to confirm fiscalization.');
+    const mergedSecrets = { ...openSecrets(cfg), ...(secrets ?? {}) };
+    if (settings.connection === 'tremol_g03') {
+      if (cfg.kind !== 'tims') throw badRequest('Configure the Kenya G03 as a TIMS integration; a generic eTIMS ETR cannot use this signing adapter.');
+      assertTimsG03Settings(settings, mergedSecrets);
+    } else {
+      assertEtrSettings(settings, mergedSecrets);
+      if (String(settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag, CU serial, and encrypted operator password.');
+    }
     if (settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
     if (settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');
+    if (cfg.kind === 'tims' && cfg.settings?.kraApproved === true && settings.kraApproved === false) await assertNoOpenTimsDocuments(cfg._id);
     await assertUniqueTimsControlUnit({ id: cfg._id, enabled: rest.enabled ?? cfg.enabled, environment, settings });
     const identityChanged = rest.environment !== undefined && rest.environment !== cfg.environment || nextSettings && ['tin', 'cuSerial', 'manufacturer', 'model', 'connection', 'url', 'inbox', 'outbox'].some((key) => String(nextSettings[key] ?? '') !== String(cfg.settings?.[key] ?? ''));
     if (identityChanged && (await Sale.exists({ 'tims.configId': cfg._id }) || await SaleReturn.exists({ 'tims.configId': cfg._id }))) {
@@ -624,10 +641,36 @@ router.post('/settings/integrations/:id/test', requirePermission('integrations.m
   const cfg = await IntegrationConfig.findById(idParam(req.params.id));
   if (!cfg) throw notFound('Integration');
   if (cfg.kind === 'tims') {
-    const message = 'No KRA-approved TIMS manufacturer adapter is installed. No device or fiscal request was contacted.';
-    cfg.lastTest = { at: new Date(), ok: false, message } as any;
+    const adapter = new EtrProgramTimsAdapter(cfg);
+    if (!adapter.getCapabilities().submitInvoice) {
+      const message = 'Tremol G03 handshake skipped: the integration is disabled, not fully configured, or its KRA approval flag is false. No device request was sent.';
+      cfg.lastTest = { at: new Date(), ok: false, message } as any;
+      await cfg.save();
+      await logFiscal({ cfg, system: 'tims', operation: 'test', outcome: 'blocked_not_approved', ok: false, error: message, userId: req.auth!.userId });
+      res.json({ data: { ok: false, message, contacted: false } });
+      return;
+    }
+    let health: Awaited<ReturnType<typeof adapter.initialize>> | undefined;
+    let ok = false;
+    let message = '';
+    try {
+      health = await adapter.initialize();
+      cfg.settings = {
+        ...(cfg.settings ?? {}),
+        ...(health.cuSerialNumber ? { cuSerial: health.cuSerialNumber } : {}),
+        ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}),
+        lastHandshakeAt: new Date().toISOString(),
+      };
+      cfg.markModified('settings');
+      ok = true;
+      message = `Tremol G03 handshake completed${health.model ? ` (${health.model})` : ''}${health.cuSerialNumber ? ` · CU ${health.cuSerialNumber}` : ''}${health.clockWarning ? '; clock drift exceeds five minutes or could not be read' : ''}`;
+    } catch (err: any) {
+      message = String(err?.message ?? err).slice(0, 300);
+    }
+    cfg.lastTest = { at: new Date(), ok, message } as any;
     await cfg.save();
-    res.json({ data: { ok: false, message } });
+    await logFiscal({ cfg, system: 'tims', operation: 'test', outcome: ok ? 'handshake_ok' : 'handshake_failed', ok, error: ok ? undefined : message, response: health, userId: req.auth!.userId });
+    res.json({ data: { ok, message, contacted: true, ...(health ? { health } : {}) } });
     return;
   }
   let ok = false;

@@ -7,7 +7,7 @@
  */
 import { IntegrationError } from '../http.js';
 import { classifyTransportError, FiscalDisconnectedError, FiscalUncertainError, FiscalUnsupportedError } from '../fiscal/adapter.js';
-import { readEtrSignature, type EtrConfig, type EtrSignature } from './etr.js';
+import { readEtrSignature, type EtrConfig, type EtrInvoice, type EtrSignature } from './etr.js';
 import type { EtimsGateway, EtimsItem, EtimsSale } from './client.js';
 
 type TaxCode = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -33,12 +33,107 @@ export interface TremolConfig {
   fieldSerial?: string;
   fieldQr?: string;
   fieldDate?: string;
+  deviceType?: 'G03_TYPE_B' | 'G03_TYPE_C';
+  /** The server callback is used to durably record recovery before a new invoice is opened. */
+  onRecovery?: (event: { step: string; response?: unknown }) => Promise<void>;
+  paymentMapping?: Partial<Record<string, number>>;
 }
 
 export interface TremolAnswer {
   code: number;
   attrs: Record<string, string>;
   raw: string;
+}
+
+export type TremolG03ErrorCode =
+  | 'ERR_OPEN_RECEIPT'
+  | 'ERR_Z_REPORT_REQUIRED'
+  | 'ERR_INVALID_BUYER_PIN'
+  | 'ERR_ORIGINAL_INV_NOT_FOUND'
+  | 'ERR_PAPER_OUT'
+  | 'ERR_FISCAL_MEMORY_FULL'
+  | 'ERR_OFFLINE_BUFFER_FULL'
+  | 'ERR_DEVICE_ERROR';
+
+export interface TremolG03ErrorInfo {
+  code: TremolG03ErrorCode;
+  domainCode: 'RECOVERABLE_OPEN_RECEIPT' | 'BLOCKED_Z_REPORT_REQUIRED' | 'REJECTED_INVALID_PIN' | 'REJECTED_INVALID_ORIGINAL_INVOICE' | 'DEVICE_PAPER_OUT' | 'DEVICE_MEMORY_FULL' | 'DEVICE_ERROR';
+  rawCode: string;
+  userMessage: string;
+  retryable: boolean;
+}
+
+/** Convert the Kenya G03 symbolic or byte error into the POS domain message and retry policy. */
+export function mapTremolG03Error(rawCode: unknown, detail = ''): TremolG03ErrorInfo {
+  const raw = String(rawCode ?? '').trim();
+  const token = `${raw} ${detail}`.toUpperCase();
+  const compact = raw.toUpperCase().replace(/\s/g, '');
+  const numeric = typeof rawCode === 'number'
+    ? rawCode
+    : /^0X[\da-f]+$/i.test(compact)
+      ? Number.parseInt(compact.slice(2), 16)
+      : /^[\da-f]{2}$/i.test(compact) && /[a-f]/i.test(compact)
+        ? Number.parseInt(compact, 16)
+        : /^\d+$/.test(compact) ? Number(compact) : Number.NaN;
+
+  if (/ERR_OPEN_RECEIPT|OPEN_RECEIPT/.test(token) || numeric === 3) return {
+    code: 'ERR_OPEN_RECEIPT', domainCode: 'RECOVERABLE_OPEN_RECEIPT', rawCode: raw, userMessage: 'The Tremol G03 has an unfinished receipt. Afey POS will cancel it and retry once.', retryable: true,
+  };
+  if (/ERR_Z_REPORT_REQUIRED|Z_REPORT_REQUIRED/.test(token) || numeric === 10) return {
+    code: 'ERR_Z_REPORT_REQUIRED', domainCode: 'BLOCKED_Z_REPORT_REQUIRED', rawCode: raw, userMessage: 'A manager must run the daily Z report on the Tremol G03 before more invoices can be signed.', retryable: false,
+  };
+  if (/ERR_INVALID_BUYER_PIN|INVALID_BUYER_PIN/.test(token) || numeric === 18 || compact === '12') return {
+    code: 'ERR_INVALID_BUYER_PIN', domainCode: 'REJECTED_INVALID_PIN', rawCode: raw, userMessage: 'The buyer KRA PIN was rejected. Check the PIN and correct the customer details before retrying.', retryable: false,
+  };
+  if (/ERR_ORIGINAL_INV_NOT_FOUND|ORIGINAL_INV_NOT_FOUND/.test(token) || numeric === 21 || compact === '15') return {
+    code: 'ERR_ORIGINAL_INV_NOT_FOUND', domainCode: 'REJECTED_INVALID_ORIGINAL_INVOICE', rawCode: raw, userMessage: 'The original CU invoice was not found. Check the invoice number before issuing this credit note.', retryable: false,
+  };
+  if (/ERR_PAPER_OUT|PAPER_OUT/.test(token) || numeric === 4) return {
+    code: 'ERR_PAPER_OUT', domainCode: 'DEVICE_PAPER_OUT', rawCode: raw, userMessage: 'The Tremol G03 is out of paper. Load paper, then retry the invoice.', retryable: true,
+  };
+  if (/ERR_FISCAL_MEMORY_FULL|FISCAL_MEMORY_FULL/.test(token)) return {
+    code: 'ERR_FISCAL_MEMORY_FULL', domainCode: 'DEVICE_MEMORY_FULL', rawCode: raw, userMessage: 'The Tremol G03 fiscal memory is full. Complete the required KRA sync or contact device support.', retryable: false,
+  };
+  if (/ERR_OFFLINE_BUFFER_FULL|OFFLINE_BUFFER_FULL/.test(token) || numeric === 15 || compact === '0F') return {
+    code: 'ERR_OFFLINE_BUFFER_FULL', domainCode: 'DEVICE_MEMORY_FULL', rawCode: raw, userMessage: 'The Tremol G03 offline buffer is full. Complete the required KRA sync or contact device support.', retryable: false,
+  };
+  return {
+    code: 'ERR_DEVICE_ERROR', domainCode: 'DEVICE_ERROR', rawCode: raw,
+    userMessage: detail ? `The Tremol G03 rejected this operation: ${detail.slice(0, 240)}` : `The Tremol G03 rejected this operation (error ${raw || 'unknown'}).`,
+    retryable: false,
+  };
+}
+
+export class TremolG03CommandError extends IntegrationError {
+  readonly fiscalCode: TremolG03ErrorCode;
+  constructor(info: TremolG03ErrorInfo, body?: unknown) {
+    super(info.userMessage, info.retryable ? 503 : 422, { code: info.domainCode, deviceCode: info.code, rawCode: info.rawCode, retryable: info.retryable, body }, info.retryable);
+    this.fiscalCode = info.code;
+  }
+}
+
+export interface TremolG03Health {
+  cuSerialNumber: string;
+  fiscalMemoryNumber?: string;
+  model?: string;
+  firmwareVersion?: string;
+  deviceDateTime?: string;
+  clockDriftSeconds?: number;
+  clockWarning: boolean;
+  statusFlags: { isOnline: boolean | null; paperOk: boolean | null; zReportRequired: boolean | null; openReceipt: boolean | null };
+}
+
+export type TremolG03Lookup = { found: true; signature: EtrSignature } | { found: false };
+
+const G03_PAYMENT: Record<string, number> = { cash: 0, card: 1, cheque: 2, credit: 3, mobile_money: 4, mpesa: 4 };
+
+function zfpNumericCode(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const text = String(value ?? '').trim();
+  if (/^0x[\da-f]+$/i.test(text)) return Number.parseInt(text.slice(2), 16);
+  if (/^[\da-f]{2}$/i.test(text) && /[a-f]/i.test(text)) return Number.parseInt(text, 16);
+  const n = Number(text);
+  return Number.isFinite(n) ? n : -1;
 }
 
 function decodeXml(value: string) {
@@ -62,9 +157,11 @@ export function parseZfp(xml: string): TremolAnswer {
       };
       collect(parsed);
       const success = attrs.Success ?? attrs.success;
-      const codeStr = attrs.Code ?? attrs.code ?? attrs.ErrorCode ?? attrs.errorCode ?? attrs.Error ?? attrs.error ?? (success != null && /^(false|no)$/i.test(success) ? '-1' : '0');
-      const code = Number(codeStr);
-      return { code: Number.isFinite(code) ? code : -1, attrs, raw };
+      const status = attrs.Status ?? attrs.status;
+      const codeStr = attrs.Code ?? attrs.code ?? attrs.ErrorCode ?? attrs.errorCode ?? attrs.Error ?? attrs.error ??
+        (success != null && /^(false|no)$/i.test(success) || status != null && /^(error|failed|fail)$/i.test(status) ? '-1' : '0');
+      const code = zfpNumericCode(codeStr);
+      return { code: code === 0 && status != null && !/^(ok|success|0|true)$/i.test(status) ? -1 : code, attrs, raw };
     } catch { /* Continue with the XML parser for non-JSON replies. */ }
   }
   const root = raw.match(/<Res\b([^>]*)\/?\s*>/i)?.[1] ?? raw.match(/<CommandResult\b([^>]*)\/?\s*>/i)?.[1] ?? '';
@@ -75,8 +172,7 @@ export function parseZfp(xml: string): TremolAnswer {
     if (childAttrs.name && childAttrs.value !== undefined) attrs[childAttrs.name] = childAttrs.value;
   }
   const codeStr = attrs.Code ?? attrs.code ?? '0';
-  const code = Number(codeStr);
-  return { code: Number.isFinite(code) ? code : -1, attrs, raw };
+  return { code: zfpNumericCode(codeStr), attrs, raw };
 }
 
 /** ZFP Lab Server must be local to the till computer or the shop network. */
@@ -186,9 +282,19 @@ export class TremolZfpClient {
     }
     const result = parseZfp(text);
     if (result.code !== 0) {
-      const rawWhy = this.redactSensitive(attr(result.attrs, 'Technical') ?? attr(result.attrs, 'Message') ?? `device error ${result.code}`);
+      const rawCode = attr(result.attrs, 'errorCode') ?? attr(result.attrs, 'Code') ?? String(result.code);
+      const rawWhy = this.redactSensitive(attr(result.attrs, 'Technical') ?? attr(result.attrs, 'Message') ?? attr(result.attrs, 'error') ?? `device error ${rawCode}`);
       const why = readOnly ? 'device error ' + result.code : this.cfg.devicePassword ? rawWhy.replaceAll(this.cfg.devicePassword, '[redacted]').replaceAll(encodeURIComponent(this.cfg.devicePassword), '[redacted]') : rawWhy;
       const details = readOnly ? { code: result.code } : this.redactSensitive(result.raw).slice(0, 500);
+      const mapped = mapTremolG03Error(rawCode, rawWhy);
+      if (mapped.code !== 'ERR_DEVICE_ERROR') {
+        if (mapped.code === 'ERR_PAPER_OUT') {
+          const error = new FiscalDisconnectedError(mapped.userMessage, { code: mapped.domainCode, deviceCode: mapped.code, rawCode: mapped.rawCode, response: details });
+          (error as any).fiscalCode = mapped.code;
+          throw error;
+        }
+        throw new TremolG03CommandError(mapped, { command: name, response: details });
+      }
       throw new IntegrationError(`Tremol device refused ${name}: ${why}`, 422, details, false);
     }
     return result;
@@ -219,6 +325,218 @@ export class TremolZfpClient {
       fiscalMemory: attr(serial.attrs, 'FMNumber'),
       status: status.attrs,
     };
+  }
+
+  /** Kenya G03 handshake. The ordering follows the supplied G03 profile; it is read-only apart from ZFP settings. */
+  async initializeG03(): Promise<TremolG03Health> {
+    return withTremolSequenceLock(this.sequenceKey(), async () => {
+      await this.ensureDeviceSettings();
+      await this.command('finddevice');
+      const serialAnswer = await this.command('ReadSerialNumbers');
+      const versionAnswer = await this.command('ReadVersion');
+      const dateAnswer = await this.command('ReadDateTime');
+      const statusAnswer = await this.command('ReadStatus');
+      const cuSerialNumber = attr(serialAnswer.attrs, 'cuSerialNumber') ?? attr(serialAnswer.attrs, 'SerialNumber') ?? this.cfg.cuSerial ?? '';
+      const deviceDateTime = attr(dateAnswer.attrs, 'deviceDateTime') ?? attr(dateAnswer.attrs, 'dateTime') ?? attr(dateAnswer.attrs, 'DateTime');
+      const parsedDeviceDate = deviceDateTime ? Date.parse(deviceDateTime) : Number.NaN;
+      const clockDriftSeconds = Number.isFinite(parsedDeviceDate) ? Math.round((parsedDeviceDate - Date.now()) / 1000) : undefined;
+      return {
+        cuSerialNumber,
+        fiscalMemoryNumber: attr(serialAnswer.attrs, 'fiscalMemoryNumber') ?? attr(serialAnswer.attrs, 'FMNumber'),
+        model: attr(versionAnswer.attrs, 'model') ?? attr(versionAnswer.attrs, 'Model'),
+        firmwareVersion: attr(versionAnswer.attrs, 'firmwareVersion') ?? attr(versionAnswer.attrs, 'firmware') ?? attr(versionAnswer.attrs, 'Version'),
+        deviceDateTime,
+        clockDriftSeconds,
+        clockWarning: clockDriftSeconds === undefined || Math.abs(clockDriftSeconds) > 300,
+        statusFlags: this.g03StatusFlags(statusAnswer.attrs),
+      };
+    });
+  }
+
+  private g03StatusFlags(attrs: Record<string, string>): TremolG03Health['statusFlags'] {
+    const bool = (...keys: string[]): boolean | null => {
+      const value = keys.map((key) => attr(attrs, key)).find((v) => v !== undefined);
+      if (value === undefined) return null;
+      if (/^(true|1|yes|ok|online)$/i.test(value.trim())) return true;
+      if (/^(false|0|no|error|offline)$/i.test(value.trim())) return false;
+      return null;
+    };
+    return {
+      isOnline: bool('isOnline'),
+      paperOk: bool('paperOk'),
+      zReportRequired: bool('zReportRequired'),
+      openReceipt: bool('openReceipt'),
+    };
+  }
+
+  private async g03Status() {
+    await this.ensureDeviceSettings();
+    const answer = await this.command('ReadStatus');
+    const flags = this.g03StatusFlags(answer.attrs);
+    if (flags.isOnline === null || flags.paperOk === null || flags.zReportRequired === null || flags.openReceipt === null) {
+      throw new IntegrationError('Tremol G03 ReadStatus did not include all required online, paper, Z-report, and open-receipt flags. No invoice was opened.', 502, { flags }, false);
+    }
+    if (!flags.isOnline) throw new FiscalDisconnectedError('The Tremol G03 is offline.', { code: 'DEVICE_OFFLINE' });
+    if (!flags.paperOk) {
+      const error = new FiscalDisconnectedError('The Tremol G03 is out of paper. Load paper, then retry.', { code: 'DEVICE_PAPER_OUT', deviceCode: 'ERR_PAPER_OUT', retryable: true });
+      (error as any).fiscalCode = 'ERR_PAPER_OUT';
+      throw error;
+    }
+    if (flags.zReportRequired) throw new TremolG03CommandError(mapTremolG03Error('ERR_Z_REPORT_REQUIRED'));
+    return flags;
+  }
+
+  private async recordRecovery(step: string, response?: unknown) {
+    if (this.cfg.onRecovery) await this.cfg.onRecovery({ step, response });
+  }
+
+  private async recoverOpenReceipt(step: string) {
+    const cancelled = await this.command('CancelReceipt');
+    await this.recordRecovery(step, { cancel: cancelled.attrs });
+    const after = await this.g03Status();
+    if (after.openReceipt) throw new IntegrationError('Tremol G03 still reports an open receipt after CancelReceipt. No new invoice was opened.', 409, { code: 'ERR_OPEN_RECEIPT' }, false);
+  }
+
+  private validateG03Invoice(invoice: EtrInvoice) {
+    if (invoice.type !== 'sale' && invoice.type !== 'credit_note') throw new FiscalUnsupportedError('TIMS invoice type', 'Tremol G03');
+    if (invoice.type === 'credit_note' && !/^[A-Z0-9-]{4,80}$/i.test(String(invoice.relevantInvoiceNumber ?? '').trim())) {
+      throw new IntegrationError('A valid original CU invoice number is required for a Tremol G03 credit note.', 422, { code: 'REJECTED_INVALID_ORIGINAL_INVOICE', deviceCode: 'ERR_ORIGINAL_INV_NOT_FOUND' }, false);
+    }
+    const buyerPin = String(invoice.buyer?.pin ?? '').trim().toUpperCase();
+    if (buyerPin && !/^[AP]\d{9}[A-Z]$/.test(buyerPin)) {
+      throw new TremolG03CommandError(mapTremolG03Error('ERR_INVALID_BUYER_PIN'));
+    }
+    if (!invoice.items?.length) throw new IntegrationError('Tremol G03 cannot sign an empty invoice.', 422, undefined, false);
+    return buyerPin;
+  }
+
+  private async openG03Invoice(invoice: EtrInvoice, buyerPin: string) {
+    const params = {
+      operator: this.cfg.operatorNum || '1',
+      password: this.cfg.operatorPass || '',
+      docType: invoice.type === 'credit_note' ? '02' : '01',
+      traderSystemInvoiceNo: invoice.invoiceNumber,
+      buyerPin,
+      buyerName: String(invoice.buyer?.name ?? '').replace(/[^\x20-\x7E]/g, '').slice(0, 80),
+      buyerPhone: String(invoice.buyer?.phone ?? '').replace(/[^\x20-\x7E]/g, '').slice(0, 24),
+      originalCuInvoiceNo: invoice.type === 'credit_note' ? String(invoice.relevantInvoiceNumber) : '',
+    };
+    try {
+      return await this.command('OpenInvoice', params);
+    } catch (err: any) {
+      if (!(err instanceof TremolG03CommandError) || err.fiscalCode !== 'ERR_OPEN_RECEIPT') throw err;
+      await this.recoverOpenReceipt('open_conflict_cancel_retry');
+      return this.command('OpenInvoice', params);
+    }
+  }
+
+  private g03Signature(attrs: Record<string, string>, traderSystemInvoiceNo: string): EtrSignature {
+    const cuInvoiceNo = attr(attrs, 'cuInvoiceNumber') ?? attr(attrs, 'cuInvoiceNo');
+    const qrUrl = attr(attrs, 'qrCode') ?? attr(attrs, 'qrUrl') ?? attr(attrs, 'qrCodeUrl');
+    if (!cuInvoiceNo || !qrUrl) {
+      throw new FiscalUncertainError(`Tremol G03 may have signed ${traderSystemInvoiceNo}, but its reply did not include both the CU invoice number and QR code. Check the device before retrying.`, attrs);
+    }
+    const cuSerial = attr(attrs, 'cuSerialNumber') ?? attr(attrs, 'cuSerial') ?? this.cfg.cuSerial ?? '';
+    const receiptNumber = Number(attr(attrs, 'internalReceiptNumber') ?? attr(attrs, 'fiscalReceiptNumber') ?? 0) || 0;
+    return {
+      cuInvoiceNo,
+      cuSerial,
+      qrUrl,
+      curRcptNo: receiptNumber,
+      totRcptNo: receiptNumber,
+      intrlData: attr(attrs, 'fiscalSignature') ?? '',
+      rcptSign: attr(attrs, 'fiscalSignature') ?? '',
+      sdcDateTime: attr(attrs, 'signedTimestamp') ?? '',
+      sdcId: cuSerial,
+    };
+  }
+
+  /** Signs a Kenya G03 invoice while the TIMS service holds the cross-process device lease. */
+  async signG03Invoice(invoice: EtrInvoice): Promise<EtrSignature> {
+    return withTremolSequenceLock(this.sequenceKey(), () => this.signG03InvoiceExclusive(invoice));
+  }
+
+  private async signG03InvoiceExclusive(invoice: EtrInvoice): Promise<EtrSignature> {
+    if (this.cfg.requireOperatorPassword && !this.cfg.operatorPass) throw new IntegrationError('Set the Tremol G03 operator password before signing invoices.', 422, undefined, false);
+    const buyerPin = this.validateG03Invoice(invoice);
+    const flags = await this.g03Status();
+    if (flags.openReceipt) await this.recoverOpenReceipt('preflight_cancel_stale_receipt');
+    await this.openG03Invoice(invoice, buyerPin);
+    try {
+      for (const line of invoice.items) {
+        const name = String(line.name ?? '').normalize('NFKD').replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim().slice(0, 36);
+        const price = Math.round(Number(line.unitPrice) * 100) / 100;
+        const quantity = Number(Number(line.quantity).toFixed(3));
+        const discountAmount = Math.round(Number(line.discount ?? 0) * 100) / 100;
+        if (!name || !Number.isFinite(price) || price < 0 || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(discountAmount) || discountAmount < 0) {
+          throw new IntegrationError(`Tremol G03 received an invalid line item (${line.name || 'unnamed item'}).`, 422, undefined, false);
+        }
+        const vatClass = String(line.taxCode ?? '').toUpperCase();
+        if (!'ABCDE'.includes(vatClass) || vatClass.length !== 1) throw new IntegrationError(`Tremol G03 tax class ${vatClass || '(blank)'} is invalid.`, 422, undefined, false);
+        const gross = Math.round(price * quantity * 100) / 100;
+        const discountPercent = gross > 0 ? Number((discountAmount / gross * 100).toFixed(3)) : 0;
+        await this.command('SellPLUwithSpecifiedVAT', {
+          name,
+          ...(line.hsCode ? { hsCode: String(line.hsCode).replace(/[^\x20-\x7E]/g, '').slice(0, 20) } : {}),
+          vatClass,
+          price: price.toFixed(2),
+          quantity: quantity.toFixed(3),
+          discountPercent: discountPercent.toFixed(2),
+          discountAmount: discountAmount.toFixed(2),
+        });
+      }
+
+      const payments = invoice.payments?.length ? invoice.payments : [{ type: invoice.payment, amount: invoice.totals.total }];
+      for (const payment of payments) {
+        const kind = String(payment.type ?? '').toLowerCase();
+        const configured = this.cfg.paymentMapping?.[kind];
+        const paymentType = configured ?? G03_PAYMENT[kind];
+        const amount = Math.round(Number(payment.amount) * 100) / 100;
+        if (paymentType === undefined || !Number.isInteger(paymentType) || paymentType < 0 || paymentType > 4) {
+          throw new IntegrationError(`Payment method "${kind || 'unknown'}" is not mapped for the Tremol G03.`, 422, undefined, false);
+        }
+        if (!Number.isFinite(amount) || amount <= 0) throw new IntegrationError('Tremol G03 payment amount must be greater than zero.', 422, undefined, false);
+        await this.command('Payment', { paymentType, amount: amount.toFixed(2) });
+      }
+    } catch (err) {
+      try { await this.command('CancelReceipt'); }
+      catch (cancelError) { throw new FiscalUncertainError('Tremol G03 did not confirm cancellation after an invoice line or payment error. Check the device before retrying.', cancelError); }
+      throw err;
+    }
+
+    // A lost reply or an incomplete signature is UNCERTAIN. The TIMS queue looks up this trader invoice number before a resend.
+    const closed = await this.command('CloseReceipt');
+    return this.g03Signature(closed.attrs, invoice.invoiceNumber);
+  }
+
+  /** Lookup is read-only. A last-receipt mismatch is not proof of absence, so it stays UNCERTAIN. */
+  async lookupG03Transaction(traderSystemInvoiceNo: string): Promise<TremolG03Lookup> {
+    return withTremolSequenceLock(this.sequenceKey(), async () => {
+      let firstError: unknown;
+      try {
+        const answer = await this.command('ReadInvoiceByTraderNo', { traderSystemInvoiceNo });
+        const found = attr(answer.attrs, 'found');
+        if (/^(false|0|no)$/i.test(String(found ?? ''))) return { found: false };
+        if (/^(true|1|yes)$/i.test(String(found ?? ''))) return { found: true, signature: this.g03Signature(answer.attrs, traderSystemInvoiceNo) };
+        const responseInvoice = attr(answer.attrs, 'traderSystemInvoiceNo') ?? attr(answer.attrs, 'posInvoiceNumber');
+        if (responseInvoice === traderSystemInvoiceNo) return { found: true, signature: this.g03Signature(answer.attrs, traderSystemInvoiceNo) };
+      } catch (err) {
+        firstError = err;
+      }
+
+      try {
+        const last = await this.command('ReadLastReceiptInfo');
+        const traderNo = attr(last.attrs, 'traderSystemInvoiceNo') ?? attr(last.attrs, 'posInvoiceNumber');
+        if (traderNo === traderSystemInvoiceNo) return { found: true, signature: this.g03Signature(last.attrs, traderSystemInvoiceNo) };
+      } catch (err) {
+        throw new FiscalUncertainError(`Tremol G03 could not confirm whether ${traderSystemInvoiceNo} was signed. Do not resend until the device journal is checked.`, { lookup: firstError, lastReceipt: err });
+      }
+      throw new FiscalUncertainError(`Tremol G03 did not return an explicit not-found result for ${traderSystemInvoiceNo}. Do not resend until the device journal is checked.`, { lookup: firstError });
+    });
+  }
+
+  async runG03Report(type: 'X' | 'Z') {
+    return withTremolSequenceLock(this.sequenceKey(), () => this.command(type === 'X' ? 'PrintXReport' : 'PrintZReport'));
   }
 
   private vatClass(code: string): VatClass {

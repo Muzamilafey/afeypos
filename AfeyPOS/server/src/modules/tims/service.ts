@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { Counter, IntegrationConfig, Job, Product, Sale, SaleReturn } from '../../models/index.js';
 import { enqueue, registerJob } from '../../jobs/queue.js';
 import { IntegrationError } from '../../integrations/http.js';
-import { FISCAL_OPEN, statusForError, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
+import { FISCAL_OPEN, FiscalUncertainError, statusForError, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
 import { configsForTill } from '../integrations/configs.js';
 import { logFiscal, recordHealth, withDeviceLock } from '../etims/fiscal.js';
 import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
@@ -33,12 +33,6 @@ async function nextInvoiceNo(configId: Types.ObjectId) {
   return c!.seq;
 }
 
-function hasTimsAdapterDocumentation(_cfg: Cfg) {
-  // A settings checkbox or simulator cannot prove that a KRA-approved vendor protocol exists.
-  // This build deliberately has no production TIMS transport until that SDK/API is implemented.
-  return false;
-}
-
 export async function queueSaleForTims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null } = {}) {
   if (!caps.modules.includes('etims')) return;
   const sale = await Sale.findById(saleId, { lines: 1 }).lean();
@@ -64,19 +58,19 @@ export async function queueReturnForTims(returnId: Types.ObjectId, sale: { _id: 
   await enqueue('tims.submit', { kind: 'return', id: String(returnId) }, { maxAttempts: 60, dedupeKey: `tims:return:${returnId}` });
 }
 
-function signedSet(sig: any, cfg: Cfg) {
+function signedSet(sig: any, cfg: Cfg, via: 'device' | 'status_query' = 'device') {
   return {
     'tims.status': 'signed', 'tims.cuInvoiceNo': sig.cuInvoiceNo, 'tims.cuSerial': sig.cuSerial || cfg.settings?.cuSerial,
     'tims.rcptSign': sig.rcptSign, 'tims.qrUrl': sig.qrUrl ?? '', 'tims.fiscalDateTime': sig.sdcDateTime,
     'tims.rcptNo': sig.curRcptNo, 'tims.intrlData': sig.intrlData,
-    'tims.signedAt': new Date(), 'tims.via': 'device', 'tims.simulated': cfg.settings?.connection === 'simulator',
+    'tims.signedAt': new Date(), 'tims.via': via, 'tims.simulated': cfg.settings?.connection === 'simulator',
     'tims.statusChangedAt': new Date(),
   };
 }
 
 function requireCuSignature(sig: any) {
-  if (!sig?.cuInvoiceNo || !sig?.cuSerial) {
-    throw new IntegrationError('The control unit did not return both its CU invoice number and serial number. The receipt was not marked fiscalized.', 502, sig, false);
+  if (!sig?.cuInvoiceNo || !sig?.cuSerial || !sig?.qrUrl) {
+    throw new FiscalUncertainError('The control unit may have signed this invoice but did not return its CU invoice number, serial number, and QR code. Check the device before retrying.', sig);
   }
   return sig;
 }
@@ -111,13 +105,19 @@ registerJob('tims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: s
         return;
       }
     }
-    if (!hasTimsAdapterDocumentation(cfg)) {
-      const message = 'Awaiting the manufacturer TIMS control-unit API/SDK and KRA approval evidence. No request was sent.';
+    const adapter = new EtrProgramTimsAdapter(cfg);
+    if (!adapter.getCapabilities().submitInvoice) {
+      const message = 'TIMS signing is disabled because the Tremol G03 configuration is not enabled and KRA-approved. No device request was sent.';
       await settle({ 'tims.status': 'failed', 'tims.error': message }, false);
       await logFiscal({ cfg, system: 'tims', operation: kind === 'sale' ? 'invoice' : 'credit_note', doc: ref, outcome: 'failed', ok: false, error: message });
       return;
     }
-    const adapter = new EtrProgramTimsAdapter(cfg);
+    adapter.setRecoveryHandler(async ({ step, response }) => {
+      await logFiscal({
+        cfg, system: 'tims', operation: 'reconcile', doc: ref, outcome: 'open_receipt_recovered', ok: true,
+        request: { step }, response, note: `Tremol G03 recovery before opening invoice: ${step}`,
+      });
+    });
     const payload = kind === 'sale'
       ? await serializeTimsSale(doc, invoiceNo)
       : await serializeTimsCreditNote(doc, invoiceNo, await Sale.findById(doc.saleId).lean());
@@ -130,10 +130,11 @@ registerJob('tims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: s
         if (caps.transactionStatus) {
           const status = await adapter.getTransactionStatus(payload);
           if (status.found) {
-            await settle(signedSet(requireCuSignature(status.signature), cfg));
+            await settle(signedSet(requireCuSignature(status.signature), cfg, 'status_query'));
             await logFiscal({ cfg, system: 'tims', operation: 'status_query', doc: ref, outcome: 'signed', ok: true, response: status.signature });
             return;
           }
+          await logFiscal({ cfg, system: 'tims', operation: 'status_query', doc: ref, outcome: 'not_found', ok: true, request: { traderSystemInvoiceNo: payload.invoiceNumber }, response: { found: false } });
         } else if (!caps.safeResend) {
           const message = 'The TIMS control unit cannot look up this invoice. Check its journal and reconcile it before any resend.';
           await settle({ 'tims.status': 'requires_reconciliation', 'tims.error': message }, false);
@@ -193,4 +194,27 @@ export async function retryTimsDocument(kind: 'sale' | 'return', id: Types.Objec
   if (doc.tims.status === 'requires_reconciliation' || doc.tims.status === 'awaiting_confirmation') throw new IntegrationError('This TIMS invoice may already have been recorded. Reconcile its control-unit status before retrying.', 409, undefined, false);
   await model.updateOne({ _id: id }, { $set: { 'tims.status': 'pending', 'tims.statusChangedAt': new Date() }, $unset: { 'tims.error': 1 } });
   await enqueue('tims.submit', { kind, id: String(id) }, { maxAttempts: 60, dedupeKey: `tims:${kind}:${id}:manual:${Date.now()}` });
+}
+
+/** Reports share the same durable device lease as invoice and credit-note commands. */
+export async function runTimsReport(configId: Types.ObjectId, type: 'X' | 'Z', userId?: Types.ObjectId) {
+  const cfg = await IntegrationConfig.findOne({ _id: configId, kind: 'tims' });
+  if (!cfg) throw new IntegrationError('TIMS control-unit configuration not found.', 404, undefined, false);
+  const adapter = new EtrProgramTimsAdapter(cfg);
+  if (!adapter.getCapabilities().submitInvoice) {
+    throw new IntegrationError('TIMS reports are disabled because this Tremol G03 configuration is not enabled and KRA-approved. No device request was sent.', 403, { code: 'TIMS_G03_NOT_APPROVED' }, false);
+  }
+  const doc = { kind: 'sale' as const, id: cfg._id, number: cfg.name, branchId: cfg.branchIds?.[0], attempt: 1 };
+  return withDeviceLock(cfg._id, LEASE_MS, async () => {
+    const started = Date.now();
+    try {
+      const response = await adapter.runReport(type);
+      await logFiscal({ cfg, system: 'tims', operation: 'report', doc, outcome: `${type}_completed`, ok: true, response: response.attrs, durationMs: Date.now() - started, userId, note: `${type} report` });
+      return response.attrs;
+    } catch (err: any) {
+      const message = String(err?.message ?? err).slice(0, 300);
+      await logFiscal({ cfg, system: 'tims', operation: 'report', doc, outcome: `${type}_failed`, ok: false, error: message, response: err?.body, durationMs: Date.now() - started, userId, note: `${type} report` });
+      throw err;
+    }
+  });
 }

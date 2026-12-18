@@ -54,7 +54,7 @@ export async function withDeviceLock<T>(configId: Types.ObjectId, leaseMs: numbe
 export interface FiscalLogInput {
   cfg: Cfg;
   system?: 'tims' | 'etims';
-  operation: 'invoice' | 'credit_note' | 'status_query' | 'reconcile' | 'test' | 'health';
+  operation: 'invoice' | 'credit_note' | 'status_query' | 'reconcile' | 'report' | 'test' | 'health';
   doc?: { kind: 'sale' | 'return'; id: unknown; number?: string; invcNo?: number | null; branchId?: unknown; attempt?: number };
   outcome?: string;
   ok: boolean;

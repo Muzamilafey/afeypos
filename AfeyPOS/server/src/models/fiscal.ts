@@ -16,7 +16,7 @@ const fiscalTransactionSchema = new Schema(
     origin: String,
     /** Fiscal system owning this operation; TIMS and eTIMS share the audit store, never the invoice state. */
     system: { type: String, enum: ['tims', 'etims'] },
-    operation: { type: String, enum: ['invoice', 'credit_note', 'status_query', 'reconcile', 'test', 'health'], required: true },
+    operation: { type: String, enum: ['invoice', 'credit_note', 'status_query', 'reconcile', 'report', 'test', 'health'], required: true },
     docKind: { type: String, enum: ['sale', 'return'] },
     docId: ObjectId,
     docNumber: String,

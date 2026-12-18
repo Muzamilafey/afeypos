@@ -5,13 +5,27 @@ import { z } from 'zod';
 import { IntegrationConfig, Sale, SaleReturn, Till } from '../../models/index.js';
 import { requirePermission, assertBranchAccess } from '../../http/auth.js';
 import { idParam, objectId, parse } from '../../http/validate.js';
-import { notFound, unprocessable } from '../../lib/errors.js';
+import { forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
 import { enqueue } from '../../jobs/queue.js';
 import { etimsDevicesForTill } from '../etims/service.js';
-import { timsDevicesForTill, retryTimsDocument } from './service.js';
+import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
+import { timsDevicesForTill, retryTimsDocument, runTimsReport } from './service.js';
 
 const router = Router();
+
+router.post('/tims/reports/:type', requirePermission('integrations.manage'), async (req, res) => {
+  const type = z.enum(['X', 'Z']).parse(String(req.params.type).toUpperCase());
+  const body = parse(z.object({ configId: objectId }), req.body);
+  const cfg = await IntegrationConfig.findOne({ _id: body.configId, kind: 'tims' }).lean();
+  if (!cfg) throw notFound('TIMS control-unit configuration');
+  if (req.auth!.branchIds.length && cfg.branchIds?.length && !cfg.branchIds.some((id: any) => req.auth!.branchIds.some((allowed) => String(allowed) === String(id)))) {
+    throw forbidden('You do not have access to this TIMS control unit.');
+  }
+  const result = await runTimsReport(new Types.ObjectId(body.configId), type, req.auth!.userId);
+  await audit(req, { action: `tims.report_${type.toLowerCase()}`, entity: 'IntegrationConfig', entityId: cfg._id, details: { name: cfg.name, type } });
+  res.json({ data: { type, result } });
+});
 
 router.get('/fiscal/signing-devices', requirePermission('sales.create'), async (req, res) => {
   const q = parse(z.object({ tillId: objectId.optional() }), req.query);
@@ -30,7 +44,7 @@ router.get('/fiscal/signing-devices', requirePermission('sales.create'), async (
     ...tims.map((c) => ({
       id: String(c._id), name: c.name, system: 'tims' as const, mode: c.settings?.connection === 'simulator' ? 'simulator' : 'control unit',
       environment: c.environment, serial: c.settings?.cuSerial ?? '', isDefault: Boolean(c.isDefault),
-      initialised: false,
+      initialised: Boolean(c.settings?.connection === 'tremol_g03' && c.settings?.kraApproved === true && c.settings?.lastHandshakeAt),
     })),
   ].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   res.json({ data: rows });
@@ -45,7 +59,12 @@ router.get('/tims/status', requirePermission('reports.financial'), async (req, r
   ]);
   const counts: Record<string, number> = {};
   for (const row of [...sales, ...returns]) counts[row._id] = (counts[row._id] ?? 0) + row.count;
-  res.json({ data: { counts, devices: devices.map((d) => ({ id: d._id, name: d.name, manufacturer: d.settings?.manufacturer, model: d.settings?.model, serial: d.settings?.cuSerial, environment: d.environment, documentation: 'awaiting_vendor_documentation' })) } });
+  res.json({ data: { counts, devices: devices.map((d) => ({
+    id: d._id, name: d.name, manufacturer: d.settings?.manufacturer ?? (d.settings?.connection === 'tremol_g03' ? 'Tremol' : undefined),
+    model: d.settings?.model ?? d.settings?.deviceType, serial: d.settings?.cuSerial, environment: d.environment,
+    documentation: new EtrProgramTimsAdapter(d as any).getCapabilities().documentation,
+    kraApproved: d.settings?.kraApproved === true,
+  })) } });
 });
 
 router.get('/tims/transactions', requirePermission('reports.financial'), async (req, res) => {

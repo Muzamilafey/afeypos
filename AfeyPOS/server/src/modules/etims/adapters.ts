@@ -119,8 +119,8 @@ class ConfiguredAdapter implements FiscalAdapter {
   validateConfiguration() {
     const s = this.cfg.settings ?? {};
     const problems: string[] = [];
-    if (this.cfg.kind === 'tims') return ['No KRA-approved TIMS manufacturer adapter is installed; fiscal requests are disabled.'];
-    if (this.cfg.provider === 'etr') return ['Legacy ETR configuration is routed to TIMS; no approved manufacturer adapter is installed.'];
+    if (this.cfg.kind === 'tims') return ['TIMS devices use the dedicated control-unit adapter; this eTIMS adapter does not send fiscal requests for them.'];
+    if (this.cfg.provider === 'etr') return ['Legacy ETR configuration is routed to TIMS; check its status in the TIMS control-unit settings.'];
     if (this.kind !== 'mock' && !/^(?:A|P)\d{9}[A-Z]$/.test(String(s.tin ?? '').trim().toUpperCase())) problems.push('Enter an 11-character KRA PIN: A for an individual or P for a business, followed by 9 digits and a final letter.');
     if (this.kind !== 'mock' && this.kind !== 'digitax' && !/^\d{2}$/.test(String(s.bhfId ?? ''))) problems.push('KRA branch id must be two digits ("00" for head office)');
     if (this.kind === 'digitax' && !openSecrets(this.cfg).apiKey) problems.push('DigiTax X-API-Key is missing');
@@ -159,7 +159,7 @@ class ConfiguredAdapter implements FiscalAdapter {
   async getStatus(): Promise<DeviceStatus> {
     const s = this.cfg.settings ?? {};
     if (!this.cfg.enabled) return { state: 'unknown', message: 'Turned off' };
-    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'No approved TIMS vendor adapter is installed; no connection was attempted.' };
+    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'TIMS is handled by its dedicated control-unit adapter; no eTIMS connection was attempted.' };
     switch (this.kind) {
       case 'mock':
       case 'etr_simulator':
@@ -196,7 +196,7 @@ class ConfiguredAdapter implements FiscalAdapter {
 
   /** Asked for by a person: also checks that KRA's address answers at all (a plain web request, no fiscal call). */
   async testConnection(): Promise<DeviceStatus> {
-    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'No approved TIMS vendor adapter is installed; no connection was attempted.' };
+    if (this.cfg.kind === 'tims' || this.cfg.provider === 'etr') return { state: 'unknown', message: 'TIMS is handled by its dedicated control-unit adapter; no eTIMS connection was attempted.' };
     if (this.kind === 'etr_tremol') {
       try { return { state: 'online', message: await (this.gw as TremolGateway).testConnection() }; }
       catch (err: any) { return { state: 'offline', message: String(err?.message ?? err) }; }
