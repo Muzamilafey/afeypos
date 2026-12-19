@@ -288,12 +288,13 @@ const labelItems = z.array(z.object({
 function barcodeCommand(language: 'zpl' | 'tspl', raw: string, size: 'standard' | 'half' | 'compact' = 'standard'): string {
   const info = detectBarcode(raw);
   const ean13 = info.format === 'EAN-13' && info.checkDigitValid ? info.code : info.format === 'UPC-A' && info.checkDigitValid ? `0${info.code}` : info.format === 'UPC-E' && info.gtin13 ? info.gtin13 : null;
-  const height = size === 'half' ? 40 : size === 'compact' ? 55 : 60;
+  const height = size === 'half' ? 40 : size === 'compact' ? 60 : 80;
   if (language === 'zpl') {
     const y = size === 'half' ? 58 : size === 'compact' ? 56 : ean13 ? 105 : 110;
     const x = size === 'compact' ? 5 : ean13 ? 30 : 20;
-    // ^BE = EAN-13 (give 13 digits, the printer validates the check); ^BC = Code 128. ^BY2 = ~0.25 mm module.
-    return ean13 ? `^FO${x},${y}^BY2^BEN,${height},Y,N^FD${ean13}^FS` : `^FO${x},${y}^BY2^BCN,${height},Y,N,N^FD${raw}^FS`;
+    // ^BE = EAN-13 (give 13 digits, the printer validates the check); ^BC = Code 128.
+    // Use wider modules for fixed-width EAN-13; keep Code 128 narrow enough for variable-length stock codes.
+    return ean13 ? `^FO${x},${y}^BY3^BEN,${height},Y,N^FD${ean13}^FS` : `^FO${x},${y}^BY2^BCN,${height},Y,N,N^FD${raw}^FS`;
   }
   // TSPL: "EAN13" takes the 12-digit body (it computes the check); "128" is Code 128.
   const y = size === 'half' ? 58 : size === 'compact' ? 56 : ean13 ? 95 : 100;

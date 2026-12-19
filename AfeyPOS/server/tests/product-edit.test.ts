@@ -20,4 +20,25 @@ describe('editing an imported product', () => {
     expect(r.status).toBe(200);
     expect(r.body.data).toMatchObject({ name: 'Nyanya (tomatoes)', barcodes: [{ code: '67' }] });
   });
+
+  it('updates selected buying, selling, and optional wholesale prices independently', async () => {
+    const created = await t.client.post('/products', {
+      name: 'Price edit test', sku: 'PRICE-EDIT-1', type: 'stock', baseUnit: 'pc', costCents: 5000,
+      prices: { retail: 7000, wholesale: 6000 },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.data._id;
+
+    const retail = await t.client.patch(`/products/${id}/prices`, { prices: { retail: 8000 } });
+    expect(retail.status).toBe(200);
+    expect(retail.body.data).toMatchObject({ costCents: 5000, prices: { retail: 8000, wholesale: 6000 } });
+
+    const cost = await t.client.patch(`/products/${id}/prices`, { costCents: 5500 });
+    expect(cost.status).toBe(200);
+    expect(cost.body.data).toMatchObject({ costCents: 5500, prices: { retail: 8000, wholesale: 6000 } });
+
+    const wholesale = await t.client.patch(`/products/${id}/prices`, { prices: { wholesale: null } });
+    expect(wholesale.status).toBe(200);
+    expect(wholesale.body.data).toMatchObject({ costCents: 5500, prices: { retail: 8000 } });
+  });
 });

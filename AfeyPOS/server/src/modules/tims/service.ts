@@ -62,7 +62,8 @@ function signedSet(sig: any, cfg: Cfg, via: 'device' | 'status_query' = 'device'
   return {
     'tims.status': 'signed', 'tims.cuInvoiceNo': sig.cuInvoiceNo, 'tims.cuSerial': sig.cuSerial || cfg.settings?.cuSerial,
     'tims.rcptSign': sig.rcptSign, 'tims.qrUrl': sig.qrUrl ?? '', 'tims.fiscalDateTime': sig.sdcDateTime,
-    'tims.rcptNo': sig.curRcptNo, 'tims.intrlData': sig.intrlData,
+    ...(Number.isSafeInteger(sig.curRcptNo) && sig.curRcptNo > 0 ? { 'tims.rcptNo': sig.curRcptNo } : {}),
+    'tims.intrlData': sig.intrlData,
     'tims.signedAt': new Date(), 'tims.via': via, 'tims.simulated': cfg.settings?.connection === 'simulator',
     'tims.statusChangedAt': new Date(),
   };

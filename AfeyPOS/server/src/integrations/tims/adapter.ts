@@ -6,7 +6,11 @@
 import type { EtrInvoice, EtrSignature } from '../etims/etr.js';
 
 export type TimsInvoice = EtrInvoice;
-export type TimsSignature = EtrSignature;
+/** TIMS devices may return fiscal identity without the eTIMS-only receipt counters. */
+export type TimsSignature = Omit<EtrSignature, 'curRcptNo' | 'totRcptNo'> & {
+  curRcptNo?: number;
+  totRcptNo?: number;
+};
 export type TimsStatus = { found: true; signature: TimsSignature } | { found: false };
 
 export interface TimsCapabilities {

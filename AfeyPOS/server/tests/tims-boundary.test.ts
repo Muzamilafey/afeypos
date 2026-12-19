@@ -240,6 +240,7 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     await runTimsJobs();
     const persisted = (await tenant.client.get(`/sales/${sale._id}`)).body.data.tims;
     expect(persisted).toMatchObject({ status: 'signed', cuSerial: g03State.serial, qrUrl: expect.stringContaining('itax.kra.go.ke'), cuInvoiceNo: expect.any(String) });
+    expect(persisted).not.toHaveProperty('rcptNo');
     expect(g03State.calls.find((call) => call.name === 'OpenReceipt')?.params).toMatchObject({ OptionReceiptFormat: '1' });
     expect(g03State.calls.find((call) => call.name === 'SellPLUfromExtDB')?.params).toMatchObject({ NamePLU: 'Amoxicillin 500mg', OptionVATClass: 'A', Price: '250.00', MeasureUnit: 'pc', HSCode: '3004.10.00', HSName: 'Medicine', VATGrRate: '16.00', Quantity: '2.000', DiscAddP: '0.00' });
     expect(g03State.calls.map((call) => call.name)).toContain('ReadVATrates');

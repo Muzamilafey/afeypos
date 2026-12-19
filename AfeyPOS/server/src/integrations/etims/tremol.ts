@@ -9,6 +9,7 @@ import { IntegrationError } from '../http.js';
 import { classifyTransportError, FiscalDisconnectedError, FiscalUncertainError, FiscalUnsupportedError } from '../fiscal/adapter.js';
 import { readEtrSignature, type EtrConfig, type EtrInvoice, type EtrSignature } from './etr.js';
 import type { EtimsGateway, EtimsItem, EtimsSale } from './client.js';
+import type { TimsSignature } from '../tims/adapter.js';
 
 type TaxCode = 'A' | 'B' | 'C' | 'D' | 'E';
 type VatClass = '1' | '2' | '3' | '4' | '5';
@@ -131,7 +132,7 @@ export interface TremolG03Health {
   statusFlags: { isOnline: boolean | null; paperOk: boolean | null; zReportRequired: boolean | null; openReceipt: boolean | null };
 }
 
-export type TremolG03Lookup = { found: true; signature: EtrSignature } | { found: false };
+export type TremolG03Lookup = { found: true; signature: TimsSignature } | { found: false };
 
 function zfpNumericCode(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -469,7 +470,7 @@ export class TremolZfpClient {
     }
   }
 
-  private g03Signature(attrs: Record<string, string>, traderSystemInvoiceNo: string, signedAt = ''): EtrSignature {
+  private g03Signature(attrs: Record<string, string>, traderSystemInvoiceNo: string, signedAt = ''): TimsSignature {
     const cuInvoiceNo = attr(attrs, 'InvoiceNum')?.trim();
     const qrUrl = attr(attrs, 'QRcode')?.trim();
     if (!cuInvoiceNo || !qrUrl) {
@@ -480,8 +481,6 @@ export class TremolZfpClient {
       cuInvoiceNo,
       cuSerial,
       qrUrl,
-      curRcptNo: 0,
-      totRcptNo: 0,
       intrlData: '',
       rcptSign: '',
       sdcDateTime: signedAt,
@@ -490,11 +489,11 @@ export class TremolZfpClient {
   }
 
   /** Signs a Kenya G03 invoice while the TIMS service holds the cross-process device lease. */
-  async signG03Invoice(invoice: EtrInvoice): Promise<EtrSignature> {
+  async signG03Invoice(invoice: EtrInvoice): Promise<TimsSignature> {
     return withTremolSequenceLock(this.sequenceKey(), () => this.signG03InvoiceExclusive(invoice));
   }
 
-  private async signG03InvoiceExclusive(invoice: EtrInvoice): Promise<EtrSignature> {
+  private async signG03InvoiceExclusive(invoice: EtrInvoice): Promise<TimsSignature> {
     const { buyerPin, traderInvNum } = this.validateG03Invoice(invoice);
     const flags = await this.g03Status();
     if (flags.openReceipt) await this.recoverOpenReceipt('preflight_cancel_stale_receipt');

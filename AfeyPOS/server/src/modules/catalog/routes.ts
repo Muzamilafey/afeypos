@@ -7,7 +7,7 @@ import { Brand, Category, CustomerPrice, IntegrationConfig, Product, Promotion, 
 import { escapeRegex, idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
 import { withTransaction } from '../../db/connection.js';
-import { AppError, badRequest, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, forbidden, notFound } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
 import { applyMovement } from '../inventory/stock.js';
 import { requestRemoteStock } from '../inventory/remote.js';
@@ -341,6 +341,38 @@ router.get('/products/:id', requirePermission('products.read'), async (req, res)
   const variants = await Product.find({ parentId: p._id }, { name: 1, sku: 1, variantAttributes: 1 }).lean();
   const pendingStock = await RemoteStockRequest.find({ productId: p._id, status: { $in: ['pending', 'failed'] } }, { warehouseId: 1, qty: 1, status: 1, error: 1, createdAt: 1 }).lean();
   res.json({ data: { ...p, levels, variants, pendingStock } });
+});
+
+/** Updates selected product prices without requiring the rest of the product form. */
+router.patch('/products/:id/prices', requirePermission('products.read'), async (req, res) => {
+  const id = idParam(req.params.id);
+  const body = parse(z.object({
+    costCents: positiveCents.optional(),
+    prices: z.object({ retail: positiveCents.nullish().optional(), wholesale: positiveCents.nullish().optional() }).partial().optional(),
+  }).refine((b) => b.costCents !== undefined || Object.keys(b.prices ?? {}).length > 0, 'Change at least one price'), req.body);
+  if (body.costCents !== undefined && !req.auth!.permissions.has('products.cost')) throw forbidden('Missing permission: products.cost');
+  if (body.prices && Object.keys(body.prices).length && !req.auth!.permissions.has('prices.manage')) throw forbidden('Missing permission: prices.manage');
+  const before = await Product.findById(id).lean();
+  if (!before) throw notFound('Product');
+  const set: Record<string, number> = {};
+  const unset: Record<string, 1> = {};
+  if (body.costCents !== undefined) set.costCents = body.costCents;
+  for (const key of ['retail', 'wholesale'] as const) {
+    const value = body.prices?.[key];
+    if (value === undefined) continue;
+    if (value === null) unset[`prices.${key}`] = 1;
+    else set[`prices.${key}`] = value;
+  }
+  const update: Record<string, unknown> = {};
+  if (Object.keys(set).length) update.$set = set;
+  if (Object.keys(unset).length) update.$unset = unset;
+  const product = await Product.findOneAndUpdate({ _id: id }, update, { new: true, runValidators: true }).lean();
+  if (!product) throw notFound('Product');
+  await audit(req, { action: 'product.prices_updated', entity: 'Product', entityId: id, details: {
+    costBefore: before.costCents, costAfter: product.costCents,
+    pricesBefore: before.prices, pricesAfter: product.prices,
+  } });
+  res.json({ data: product });
 });
 
 router.post('/products/:id/quote', requirePermission('products.read'), async (req, res) => {

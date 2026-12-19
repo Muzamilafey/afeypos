@@ -157,7 +157,7 @@ export function timsLines(sale: ReceiptSale, width: number): string[] {
   return [
     '', '-'.repeat(width), pad('CU INFO', 'SIGNED', width), '-'.repeat(width),
     pad('Invoice No.:', t.cuInvoiceNo ?? '', width),
-    ...(t.rcptNo != null ? [pad('Receipt No.:', String(t.rcptNo), width)] : []),
+    ...(t.rcptNo != null && t.rcptNo > 0 ? [pad('Receipt No.:', String(t.rcptNo), width)] : []),
     pad('Control Unit:', t.cuSerial ?? '', width),
     ...(t.fiscalDateTime ? [pad('Date:', etimsTime(t.fiscalDateTime), width)] : []),
     ...(t.intrlData ? ['Internal Data:', ...wrapText(t.intrlData, Math.max(1, width - 2)).map((line) => `  ${line}`)] : []),
@@ -488,7 +488,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     <div class="fiscal-head"><strong>CU INFO</strong><span>Signed receipt</span></div>
     <div class="fiscal-rows">
       ${timsRow('Invoice number', sale.tims?.cuInvoiceNo)}
-      ${sale.tims?.rcptNo != null ? timsRow('Receipt number', sale.tims.rcptNo) : ''}
+      ${sale.tims?.rcptNo != null && sale.tims.rcptNo > 0 ? timsRow('Receipt number', sale.tims.rcptNo) : ''}
       ${timsRow('Control unit', sale.tims?.cuSerial)}
       ${timsRow('Date and time', etimsTime(sale.tims?.fiscalDateTime))}
     </div>

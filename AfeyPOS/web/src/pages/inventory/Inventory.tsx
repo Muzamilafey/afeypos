@@ -7,7 +7,7 @@ import { useList, useLocations } from '../../lib/hooks';
 import { dateTime, money, qty } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
 import { ProductPicker } from '../../components/ProductPicker';
-import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Stat, StatusBadge, useConfirm, useToast } from '../../components/ui';
+import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, MoneyInput, PageHeader, Select, Stat, StatusBadge, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { labelBarcodeSvg } from '@afeypos/shared';
 import { PrintingVisual } from '../../components/PayVisuals';
@@ -223,16 +223,25 @@ export function StocktakesPage() {
 function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
+  const { can } = useAuth();
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ['stocktake', id], queryFn: () => api<{ data: any }>(`/inventory/stocktakes/${id}`).then((r) => r.data) });
   const [counts, setCounts] = useState<Record<string, string>>({});
+  const [priceUpdates, setPriceUpdates] = useState<Record<string, number | null>>({});
   const [filter, setFilter] = useState('');
   if (!q.data) return <Modal open onClose={onClose} title="Stocktake"><Loading /></Modal>;
   const st = q.data;
   const save = async () => {
     const entries = Object.entries(counts).filter(([, v]) => v !== '').map(([productId, v]) => ({ productId, countedQty: Number(v) }));
+    await Promise.all(Object.entries(priceUpdates).map(([productId, retail]) => api(`/products/${productId}/prices`, { method: 'PATCH', body: { prices: { retail } } })));
+    if (Object.keys(priceUpdates).length) {
+      await qc.invalidateQueries({ queryKey: ['products'] });
+      await qc.invalidateQueries({ queryKey: ['catalog-stats'] });
+    }
     if (entries.length) await api(`/inventory/stocktakes/${id}/counts`, { method: 'PATCH', body: { counts: entries } });
     await q.refetch();
     setCounts({});
+    setPriceUpdates({});
   };
   return (
     <Modal open onClose={onClose} title={`Stocktake ${st.number}`} size="xl" footer={st.status === 'counting' ? <><Button variant="secondary" onClick={() => save().then(() => toast.success('Counts saved')).catch(toast.error)}>Save counts</Button><Button onClick={async () => {
@@ -240,13 +249,18 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
       try { await save(); const r = await api<{ data: any }>(`/inventory/stocktakes/${id}/post`, { body: {} }); toast.success(`Posted ${r.data.variances.length} variances`); onClose(); } catch (e) { toast.error(e); }
     }}>Post variances</Button></> : undefined}>
       <Input className="mb-2 max-w-xs" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      <table className="min-w-full text-sm"><thead><tr><th className="th">Product</th><th className="th num">Expected</th><th className="th num">Counted</th><th className="th num">Variance</th></tr></thead>
+      <table className="min-w-full text-sm"><thead><tr><th className="th">Product</th><th className="th num">Retail price</th><th className="th num">Expected</th><th className="th num">Counted</th><th className="th num">Variance</th></tr></thead>
         <tbody>{st.lines.filter((l: any) => !filter || l.productId?.name?.toLowerCase().includes(filter.toLowerCase()) || l.productId?.sku === filter).map((l: any) => {
           // Each line is keyed by its own product, so a count goes to that product only.
           const pid = String(l.productId?._id ?? l.productId);
           const counted = counts[pid] ?? (l.countedQty ?? '');
           const v = counted === '' ? null : Number(counted) - l.expectedQty;
-          return <tr key={pid}><td className="td">{l.productId?.name ? <>{l.productId.name} <span className="text-ink-500">{l.productId.sku}</span></> : <span className="text-ink-500">Product no longer exists</span>}</td><td className="td num">{qty(l.expectedQty)}</td>
+          const currentRetail = Object.prototype.hasOwnProperty.call(priceUpdates, pid) ? priceUpdates[pid] : l.productId?.prices?.retail ?? null;
+          return <tr key={pid}><td className="td">{l.productId?.name ? <>{l.productId.name} <span className="text-ink-500">{l.productId.sku}</span></> : <span className="text-ink-500">Product no longer exists</span>}</td>
+            <td className="td num">{st.status === 'counting' && can('prices.manage') && l.productId?._id
+              ? <MoneyInput className="ml-auto w-28 text-right" value={currentRetail} aria-label={`Retail price ${l.productId.name}`} onChange={(value) => setPriceUpdates((current) => ({ ...current, [pid]: value }))} />
+              : money(l.productId?.prices?.retail)}</td>
+            <td className="td num">{qty(l.expectedQty)}</td>
             <td className="td num">{st.status === 'counting' ? <Input className="ml-auto w-24 text-right" inputMode="decimal" aria-label={`Counted ${l.productId?.name ?? ''}`.trim()} value={counted} onChange={(e) => setCounts({ ...counts, [pid]: e.target.value })} /> : qty(l.countedQty)}</td>
             <td className={`td num ${v && v < 0 ? 'text-red-600' : v ? 'text-amber-600' : ''}`}>{v === null ? '' : qty(v)}</td></tr>;
         })}</tbody></table>
@@ -255,15 +269,15 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const unitLine = (r: LabelRow) => (r.factor === 1 ? '' : `${r.unitName} · ${r.factor} ${r.p.baseUnit}`);
+const unitLine = (r: LabelRow) => `Unit: ${r.factor === 1 ? (r.unitName || r.unitCode || r.p.baseUnit) : `${r.unitName} · ${r.factor} ${r.p.baseUnit}`}`;
 
 type LabelSize = 'standard' | 'half' | 'compact';
 type LabelOutput = 'sticker' | 'shelf';
 type LabelDesign = 'supermarket' | 'medicine' | 'clean';
 type LabelColor = 'red' | 'blue' | 'green' | 'black';
-type LabelFields = { name: boolean; price: boolean; wasPrice: boolean; barcode: boolean; sku: boolean; caseQty: boolean; batchExpiry: boolean };
+type LabelFields = { name: boolean; price: boolean; wasPrice: boolean; barcode: boolean; sku: boolean; unit: boolean; caseQty: boolean; batchExpiry: boolean };
 type SavedLabelTemplate = { _id?: string; name: string; category: 'sticky' | 'promo' | 'wholesale'; widthMm: number; heightMm: number; mediaType: 'thermal_roll' | 'thermal_gap' | 'cardstock' | 'sheet'; design: LabelDesign; color: string; fields: LabelFields; headline: string };
-const DEFAULT_LABEL_FIELDS: LabelFields = { name: true, price: true, wasPrice: false, barcode: true, sku: true, caseQty: false, batchExpiry: false };
+const DEFAULT_LABEL_FIELDS: LabelFields = { name: true, price: true, wasPrice: false, barcode: true, sku: true, unit: true, caseQty: false, batchExpiry: false };
 
 /** Adhesive barcode labels or a styled price tag printed on ordinary 58/80 mm receipt paper. */
 function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSize; output?: LabelOutput; design?: LabelDesign; color?: LabelColor; paperWidth?: 58 | 80; offerPercent?: number; offerName?: string; widthMm?: number; heightMm?: number; fields?: LabelFields; headline?: string } = {}) {
@@ -278,17 +292,17 @@ function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSiz
     const body = rows.flatMap((r) => printRows(r).map(() => {
       const offer = Number(opts.offerPercent) > 0;
       const sale = offer ? Math.round(r.priceCents * (1 - Number(opts.offerPercent) / 100)) : r.priceCents;
-      const barcode = /^[\x20-\x7e]+$/.test(r.code!) ? labelBarcodeSvg(r.code!, { heightMm: 8, maxWidthMm: width - 8 }) : '';
+      const barcode = /^[\x20-\x7e]+$/.test(r.code!) ? labelBarcodeSvg(r.code!, { heightMm: 9, maxWidthMm: width - 8 }) : '';
       const info = [r.p.sku, r.p.attributes?.department, unitLine(r)].filter(Boolean).join(' · ');
-      return `<article class="tag ${design}"><header><b>${escHtml(offer ? opts.offerName || 'SPECIAL OFFER' : 'PRICE TAG')}</b><span>${offer ? 'OFFER' : 'AFĖY POS'}</span></header><main><div class="name">${escHtml(r.p.name)}</div><div class="info">${escHtml(info)}</div><div class="pricebox">${offer ? `<del>${money(r.priceCents)}</del>` : ''}<strong>${money(sale)}</strong>${r.unitCode ? `<small>per ${escHtml(r.unitCode)}</small>` : ''}</div></main><section class="barcode">${barcode}<div>${escHtml(r.code!)}</div></section></article>`;
+      return `<article class="tag ${design}">${offer ? `<header><b>${escHtml(opts.offerName || 'SPECIAL OFFER')}</b><span>OFFER</span></header>` : ''}<main><div class="name">${escHtml(r.p.name)}</div><div class="info">${escHtml(info)}</div><div class="pricebox">${offer ? `<del>${money(r.priceCents)}</del>` : ''}<strong>${money(sale)}</strong>${r.unitCode ? `<small>per ${escHtml(r.unitCode)}</small>` : ''}</div></main><section class="barcode">${barcode}<div>${escHtml(r.code!)}</div></section></article>`;
     })).join('');
-    const tagStyle = `.tag{width:${width}mm;height:40mm;box-sizing:border-box;border:1mm solid ${accent};border-radius:2mm;padding:1mm 2mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;color:#111;background:#fff;font-family:Arial,sans-serif}.tag header{background:${accent};color:#fff;margin:-1mm -2mm 1mm;padding:1mm 2mm;display:flex;justify-content:space-between;align-items:center;font-size:11px}.tag main{display:grid;grid-template-columns:1fr auto;gap:1mm;align-items:center}.tag .name{font-size:12px;font-weight:700;line-height:1.1;max-height:8mm;overflow:hidden}.tag .info{font-size:7px;color:#444;grid-column:1}.tag .pricebox{grid-column:2;grid-row:1/3;background:#fff3a5;border-left:1mm solid ${accent};padding:1mm 2mm;text-align:center;display:flex;flex-direction:column;min-width:20mm}.tag .pricebox strong{font-size:17px;line-height:1.1}.tag .pricebox del{font-size:8px;color:#555}.tag .pricebox small{font-size:6px}.tag .barcode{height:11mm;text-align:center;font:6px monospace;line-height:1}.tag .barcode svg{height:8mm;max-height:8mm;margin:0 auto}.tag .barcode div{white-space:nowrap}.tag.medicine{border-color:${opts.color === 'red' ? '#16824b' : accent}}.tag.medicine header{background:${opts.color === 'red' ? '#16824b' : accent}}.tag.clean{border-width:.4mm;border-radius:0}.tag.clean header{background:#fff;color:${accent};border-bottom:.5mm solid ${accent}}`;
+    const tagStyle = `.tag{width:${width}mm;height:40mm;box-sizing:border-box;border:.7mm solid ${accent};border-radius:1mm;padding:1mm 1.5mm;display:flex;flex-direction:column;justify-content:flex-start;gap:.8mm;overflow:hidden;color:#111;background:#fff;font-family:Arial,sans-serif}.tag header{background:${accent};color:#fff;margin:-1mm -1.5mm 0;padding:.8mm 1.5mm;display:flex;justify-content:space-between;align-items:center;font-size:9px}.tag main{display:grid;grid-template-columns:1fr auto;gap:.7mm;align-items:center}.tag .name{font-size:12px;font-weight:700;line-height:1.05;max-height:8mm;overflow:hidden}.tag .info{font-size:7px;color:#333;grid-column:1}.tag .pricebox{grid-column:2;grid-row:1/3;background:#fff3a5;border-left:.7mm solid ${accent};padding:.7mm 1.2mm;text-align:center;display:flex;flex-direction:column;min-width:20mm}.tag .pricebox strong{font-size:17px;line-height:1.05}.tag .pricebox del{font-size:8px;color:#555}.tag .pricebox small{font-size:6px}.tag .barcode{height:12mm;text-align:center;font:6px monospace;line-height:1}.tag .barcode svg{height:10mm;max-height:10mm;margin:0 auto}.tag .barcode div{white-space:nowrap}.tag.medicine{border-color:${opts.color === 'red' ? '#16824b' : accent}}.tag.medicine header{background:${opts.color === 'red' ? '#16824b' : accent}}.tag.clean{border-width:.4mm;border-radius:0}.tag.clean header{background:#fff;color:${accent};border-bottom:.5mm solid ${accent}}`;
     const style = `@page{size:${width}mm 40mm;margin:0}*{box-sizing:border-box}body{margin:0;font:10px Arial,sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.tag{${opts.preview ? 'box-shadow:0 1px 3px #0003;border-radius:4px' : 'page-break-after:always'}}${tagStyle}`;
     return `<!doctype html><html><head><meta charset="utf-8"><title>Shelf price tags</title><style>${style}</style></head><body>${body}</body></html>`;
   }
   const width = size === 'compact' ? 30 : 50;
   const height = size === 'half' ? 15 : size === 'compact' ? 20 : 30;
-  const barHeight = size === 'half' ? 5 : 9;
+  const barHeight = size === 'half' ? 5 : size === 'compact' ? 9 : 10;
   const barcodeWidth = size === 'compact' ? 28.7 : 46;
   const body = rows.flatMap((r) => printRows(r).map(() => {
     const offer = Number(opts.offerPercent) > 0;
@@ -302,8 +316,8 @@ function labelsHtml(rows: LabelRow[], opts: { preview?: boolean; size?: LabelSiz
     ? '.l{display:flex;flex-direction:column;justify-content:center;gap:.15mm;padding:.5mm}.n{font-size:6px;line-height:1.05}.u{font-size:5px;line-height:1;font-weight:600;text-transform:uppercase}.p{font-size:9px;line-height:1.05;font-weight:700}svg{height:5mm;margin:0 auto;flex:none}.c{font-size:5px;line-height:1}'
     : size === 'compact'
       ? '.l{display:flex;flex-direction:column;justify-content:center;gap:.25mm;padding:.6mm}.n{font-size:7px;line-height:1.05}.u{font-size:5px;line-height:1;font-weight:600;text-transform:uppercase}.p{font-size:9px;line-height:1.05;font-weight:700}svg{height:9mm;margin:0 auto;flex:none}.c{font-size:5px;line-height:1}'
-      : '.l{padding:2mm}.n{font-size:10px}.u{font-size:8px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700}svg{height:9mm;margin:0.5mm auto 0}.c{font-size:8px}';
-  const style = `@page{size:${width}mm ${height}mm;margin:0}body{margin:0;font:10px sans-serif;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:${width}mm;height:${height}mm;box-sizing:border-box;border:.5mm solid ${accent};${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'};text-align:center;overflow:hidden}${compactStyle}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}svg{display:block;max-width:none}.c{white-space:nowrap}.barcode-error{color:#b91c1c;font-size:7px}.l.medicine{border-color:${accent};border-width:1mm}.l.clean{border-radius:0}.l.supermarket{border-radius:1.5mm;background:linear-gradient(180deg,${accent} 0 1mm,#fff 1mm)}`;
+      : '.l{padding:1mm}.n{font-size:10px;line-height:1.05}.u{font-size:7px;font-weight:600;text-transform:uppercase}.p{font-size:14px;font-weight:700;line-height:1.05}svg{height:10mm;margin:0 auto;flex:none}.c{font-size:7px;line-height:1}';
+  const style = `@page{size:${width}mm ${height}mm;margin:0}body{margin:0;font:10px sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;${opts.preview ? 'background:#e9ebee;display:flex;flex-wrap:wrap;gap:8px;padding:8px' : ''}}.l{width:${width}mm;height:${height}mm;box-sizing:border-box;border:.4mm solid ${accent};${opts.preview ? 'background:#fff;border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always;break-after:page'};text-align:center;overflow:hidden}${compactStyle}.n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}svg{display:block;max-width:none}.c{white-space:nowrap}.barcode-error{color:#b91c1c;font-size:7px}.l.medicine{border-color:${accent};border-width:.7mm}.l.clean{border-radius:0}.l.supermarket{border-radius:1mm;background:linear-gradient(180deg,${accent} 0 .6mm,#fff .6mm)}`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Labels</title><style>${style}</style></head><body>${body}</body></html>`;
 }
 
@@ -313,13 +327,16 @@ function templateLabelsHtml(rows: LabelRow[], template: SavedLabelTemplate, prev
   const color = colors[template.color] ?? colors.blue!;
   const items = rows.flatMap((r) => Array.from({ length: preview ? 1 : r.copies }, () => {
     const salePrice = offerPercent > 0 ? Math.round(r.priceCents * (1 - offerPercent / 100)) : r.priceCents;
-    const barcode = fields.barcode && r.code && /^[\x20-\x7e]+$/.test(r.code) ? labelBarcodeSvg(r.code, { heightMm: Math.min(9, template.heightMm / 4), maxWidthMm: template.widthMm - 8 }) : '';
+    const barcode = fields.barcode && r.code && /^[\x20-\x7e]+$/.test(r.code) ? labelBarcodeSvg(r.code, { heightMm: Math.min(10, template.heightMm / 3), maxWidthMm: template.widthMm - 8 }) : '';
     const batch = fields.batchExpiry ? [r.batchNo, r.expiry ? `EXP ${r.expiry}` : ''].filter(Boolean).join(' · ') : '';
-    const info = [fields.sku ? r.p.sku : '', fields.caseQty ? unitLine(r) : '', batch].filter(Boolean).join(' · ');
+    const packInfo = r.factor > 1 ? `${r.factor} ${r.p.baseUnit} per ${r.unitName}` : '';
+    const info = [fields.sku ? r.p.sku : '', fields.caseQty ? packInfo : '', batch].filter(Boolean).join(' · ');
+    const unit = fields.unit ? unitLine(r) : '';
     const price = fields.price ? `${offerPercent > 0 && fields.wasPrice ? `<del>${money(r.priceCents)}</del>` : ''}<b class="price">${money(salePrice)}</b>` : '';
-    return `<article class="tag"><header>${escHtml(template.category === 'promo' ? template.headline : 'AFEY POS')}</header><main>${fields.name ? `<strong class="name">${escHtml(r.p.name)}</strong>` : ''}${info ? `<small>${escHtml(info)}</small>` : ''}${price}${barcode ? `<div class="barcode">${barcode}<small>${escHtml(r.code!)}</small></div>` : ''}</main></article>`;
+    const heading = template.category === 'promo' ? template.headline : template.category === 'wholesale' ? 'WHOLESALE' : '';
+    return `<article class="tag">${heading ? `<header>${escHtml(heading)}</header>` : ''}<main>${fields.name ? `<strong class="name">${escHtml(r.p.name)}</strong>` : ''}${unit ? `<small class="unit">${escHtml(unit)}</small>` : ''}${info ? `<small class="info">${escHtml(info)}</small>` : ''}${price ? `<div class="priceRow">${price}</div>` : ''}${barcode ? `<div class="barcode">${barcode}<small>${escHtml(r.code!)}</small></div>` : ''}</main></article>`;
   })).join('');
-  const style = `@page{size:${template.widthMm}mm ${template.heightMm}mm;margin:0}*{box-sizing:border-box}body{margin:0;font:10px Arial,sans-serif;${preview ? 'background:#eef2f7;display:flex;flex-wrap:wrap;gap:10px;padding:10px' : ''}}.tag{width:${template.widthMm}mm;height:${template.heightMm}mm;overflow:hidden;border:.5mm solid ${color};background:#fff;color:#111;display:flex;flex-direction:column;${preview ? 'border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always'}}header{padding:1mm 2mm;background:${template.design === 'clean' ? '#fff' : color};color:${template.design === 'clean' ? color : '#fff'};font-weight:700;font-size:8px;border-bottom:.3mm solid ${color};white-space:nowrap;overflow:hidden}main{height:100%;padding:1.5mm;display:flex;flex-direction:column;align-items:center;justify-content:space-around;text-align:center}.name{font-size:11px;line-height:1.1;max-height:9mm;overflow:hidden}.price{font-size:17px;color:${color};line-height:1}.barcode svg{display:block;height:8mm;max-width:${template.widthMm - 8}mm}.barcode small{font:6px monospace}.tag{border-radius:${template.design === 'clean' ? '0' : '2mm'}}`;
+  const style = `@page{size:${template.widthMm}mm ${template.heightMm}mm;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}body{font:10px Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;${preview ? 'background:#eef2f7;display:flex;flex-wrap:wrap;align-content:flex-start;gap:10px;padding:10px' : ''}}.tag{width:${template.widthMm}mm;height:${template.heightMm}mm;overflow:hidden;border:.35mm solid #64748b;background:#fff;color:#111;display:flex;flex-direction:column;${preview ? 'border-radius:4px;box-shadow:0 1px 3px #0003' : 'page-break-after:always;break-after:page'}}header{flex:none;padding:1mm 1.5mm;background:${template.design === 'clean' ? '#fff' : color};color:${template.design === 'clean' ? color : '#fff'};font-weight:700;font-size:8px;line-height:1.1;border-bottom:.25mm solid ${color};white-space:nowrap;overflow:hidden}main{flex:1;min-height:0;padding:1mm 1.5mm;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:.5mm;text-align:left}.name{font-size:10px;line-height:1.05;max-height:2.1em;overflow:hidden}.unit{font-size:7px;font-weight:600;line-height:1.05;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.info{font-size:6px;line-height:1.05;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.priceRow{display:flex;align-items:baseline;justify-content:space-between;gap:1mm;margin-top:0;line-height:1}.price{font-size:15px;color:${color};line-height:1}.priceRow del{font-size:7px;color:#555}.barcode{align-self:center;text-align:center;line-height:1}.barcode svg{display:block;height:auto;max-height:${Math.min(10, template.heightMm / 3)}mm;max-width:${template.widthMm - 8}mm;width:auto}.barcode small{display:block;margin-top:.2mm;font:6px monospace;white-space:nowrap}.tag{border-radius:${template.design === 'clean' ? '0' : '1mm'}}@media print{html,body{margin:0!important;padding:0!important}.tag{margin:0}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(template.name)}</title><style>${style}</style></head><body>${items}</body></html>`;
 }
 
@@ -365,7 +382,9 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
   const list = choices.data ?? [];
   const choice = list.find((c) => c.id === choiceId) ?? list[0];
   const direct = choice && choice.via !== 'browser';
-  const templateBrowserOnly = Boolean(template && (template.category !== 'sticky' || template.widthMm !== 50 || ![15, 30].includes(template.heightMm) || template.color !== 'red' || template.design !== 'supermarket' || Object.keys(DEFAULT_LABEL_FIELDS).some((k) => template.fields?.[k as keyof LabelFields] !== DEFAULT_LABEL_FIELDS[k as keyof LabelFields])));
+  // Raw ZPL/TSPL output has a fixed layout and cannot honor saved template fields, colors or spacing.
+  // Keep every saved-template print on the browser path so the printout matches the displayed design.
+  const templateBrowserOnly = Boolean(template);
   const total = rows.reduce((a, r) => a + r.copies, 0);
   const groups = [...new Set(list.map((c) => c.group))];
   const pct = Math.max(0, Math.min(90, Number(offerPercent) || 0));
@@ -428,7 +447,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
       setState({ state: 'failed', message: e?.message ?? 'The printer was not reached' });
     }
   };
-  const sizeLabel = size === 'half' ? '50 × 15 mm' : size === 'compact' ? '30 × 20 mm' : '50 × 30 mm';
+  const sizeLabel = template ? `${template.widthMm} × ${template.heightMm} mm` : size === 'half' ? '50 × 15 mm' : size === 'compact' ? '30 × 20 mm' : '50 × 30 mm';
   const printDescription = output === 'shelf' ? `${paperWidth} mm roll shelf tags` : `${sizeLabel} labels`;
   return (
     <Modal open onClose={onClose} title="Print labels" subtitle={`${total} ${output === 'shelf' ? 'shelf tag' : 'label'}${total === 1 ? '' : 's'} · ${printDescription}`} icon="printer" size="lg"
@@ -449,7 +468,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
           </select>
         </Field>
         {choices.isLoading && <p className="text-xs text-ink-500">Looking for printers…</p>}
-        {templateBrowserOnly && choice?.via !== 'browser' && <p className="rounded bg-amber-50 p-2 text-xs text-amber-800">This saved size or design needs the browser print window. Select it above to keep the layout accurate.</p>}
+        {templateBrowserOnly && choice?.via !== 'browser' && <p className="rounded bg-amber-50 p-2 text-xs text-amber-800">Saved templates use the browser print window so the printed label matches its preview. Select the thermal label printer there and print at 100% scale with the matching label size.</p>}
         {choice?.via === 'browser' && output === 'sticker' && <p className="text-xs text-ink-500">Opens the print window: use {sizeLabel} labels and print at 100% scale.</p>}
         {offer && <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/20">
           <Checkbox label="Mark as offer and apply to POS now" checked={offer} onChange={(v) => { if (!promotionApplied) setOffer(v); }} />
@@ -776,7 +795,7 @@ function LabelTemplateDesigner() {
     if (loaded) return;
     if (id && list.data) {
       const found = list.data.find((t) => t._id === id);
-      if (found) setDraft(found);
+      if (found) setDraft({ ...found, fields: { ...DEFAULT_LABEL_FIELDS, ...found.fields } });
       setLoaded(true);
     } else if (params.has('preset') && Number.isInteger(presetIndex) && LABEL_PRESETS[presetIndex]) {
       setDraft({ ...LABEL_PRESETS[presetIndex]!, _id: undefined });
@@ -804,7 +823,7 @@ function LabelTemplateDesigner() {
   return <div>
     <PageHeader title="Label Designer" subtitle="Build reusable product labels with live catalog fields and a print-size preview." actions={<><Button variant="secondary" onClick={testPrint}>Test print</Button><Button onClick={save} loading={busy}><Icon name="save" className="h-4 w-4" />Save template</Button></>} />
     <div className="grid gap-4 xl:grid-cols-[220px_minmax(0,1fr)_260px]">
-      <Card title="POS Data Fields"><p className="mb-3 text-xs text-ink-500">Select the product information to print.</p><div className="space-y-3">{([['name', 'Product name'], ['price', 'Selling price'], ['wasPrice', 'Promo / was price'], ['barcode', 'EAN-13 / Code-128'], ['sku', 'SKU'], ['caseQty', 'Case / pack quantity'], ['batchExpiry', 'Batch and expiry']] as [keyof LabelFields, string][]).map(([key, label]) => <div key={key} className="border-b border-ink-100 pb-2 dark:border-ink-800"><Checkbox label={label} checked={draft.fields[key]} onChange={(v) => updateField(key, v)} /></div>)}</div><div className="mt-4"><div className="label">Sample product</div><div className="rounded border p-2 text-sm"><strong>{sample.p.name}</strong><div className="text-xs text-ink-500">{sample.p.sku} · {money(sample.priceCents)}</div></div></div></Card>
+      <Card title="POS Data Fields"><p className="mb-3 text-xs text-ink-500">Select the product information to print.</p><div className="space-y-3">{([['name', 'Product name'], ['price', 'Selling price'], ['wasPrice', 'Promo / was price'], ['barcode', 'EAN-13 / Code-128'], ['sku', 'SKU'], ['unit', 'Selling unit (piece, kg, etc.)'], ['caseQty', 'Case / pack quantity'], ['batchExpiry', 'Batch and expiry']] as [keyof LabelFields, string][]).map(([key, label]) => <div key={key} className="border-b border-ink-100 pb-2 dark:border-ink-800"><Checkbox label={label} checked={draft.fields[key]} onChange={(v) => updateField(key, v)} /></div>)}</div><div className="mt-4"><div className="label">Sample product</div><div className="rounded border p-2 text-sm"><strong>{sample.p.name}</strong><div className="text-xs text-ink-500">{sample.p.sku} · Unit: Piece · {money(sample.priceCents)}</div></div></div></Card>
       <div className="min-h-[540px] rounded border border-dotted border-ink-300 bg-[#f4f7fb] p-5 dark:bg-ink-900"><div className="mx-auto mb-5 max-w-fit rounded-full border bg-white px-4 py-2 text-xs text-ink-500">{draft.widthMm} × {draft.heightMm} mm <span className="mx-2">|</span>{draft.mediaType.replace('_', ' ')} <span className="mx-2">|</span>Live preview</div><iframe title="Designed label preview" srcDoc={templateLabelsHtml([sample], draft, true)} sandbox="" className="mx-auto h-[390px] w-full max-w-[700px] rounded border border-ink-200 bg-white" /></div>
       <Card title="Label Stock & Size"><Field label="Template name"><Input maxLength={60} value={draft.name} onChange={(e) => update({ name: e.target.value })} /></Field><div className="mt-3 grid grid-cols-2 gap-2"><Field label="Width (mm)"><Input type="number" min={20} max={200} value={draft.widthMm} onChange={(e) => update({ widthMm: Math.max(20, Math.min(200, Number(e.target.value) || 20)) })} /></Field><Field label="Height (mm)"><Input type="number" min={10} max={200} value={draft.heightMm} onChange={(e) => update({ heightMm: Math.max(10, Math.min(200, Number(e.target.value) || 10)) })} /></Field></div><Field label="Label type"><Select value={draft.category} onChange={(e) => update({ category: e.target.value as SavedLabelTemplate['category'] })} options={[{ value: 'sticky', label: 'Sticky label' }, { value: 'promo', label: 'Promo tag' }, { value: 'wholesale', label: 'Wholesale case' }]} /></Field><Field label="Media type"><Select value={draft.mediaType} onChange={(e) => update({ mediaType: e.target.value as SavedLabelTemplate['mediaType'] })} options={[{ value: 'thermal_gap', label: 'Thermal label roll (gap)' }, { value: 'thermal_roll', label: 'Continuous thermal roll' }, { value: 'cardstock', label: 'Promotional cardstock' }, { value: 'sheet', label: 'A4 / sheet labels' }]} /></Field><Field label="Design"><Select value={draft.design} onChange={(e) => update({ design: e.target.value as LabelDesign })} options={[{ value: 'supermarket', label: 'Supermarket promo' }, { value: 'medicine', label: 'Fresh / pharmacy' }, { value: 'clean', label: 'Minimal clean' }]} /></Field><div className="mt-3"><div className="label">Accent colour</div><div className="flex gap-2">{(['red', 'blue', 'green', 'purple', 'yellow', 'black'] as const).map((color) => <button key={color} type="button" aria-label={`${color} accent`} onClick={() => update({ color })} className={`h-7 w-7 rounded border-2 ${draft.color === color ? 'border-ink-900' : 'border-white'}`} style={{ backgroundColor: color }} />)}</div></div>{draft.category === 'promo' && <Field className="mt-3" label="Promo headline"><Input maxLength={80} value={draft.headline} onChange={(e) => update({ headline: e.target.value })} /></Field>}</Card>
     </div>
@@ -815,7 +834,7 @@ function LabelTemplatePreview({ template, variant }: { template: SavedLabelTempl
   const barcodeStyle = { backgroundImage: 'repeating-linear-gradient(90deg, #111827 0 1px, transparent 1px 3px, #111827 3px 4px, transparent 4px 6px, #111827 6px 8px, transparent 8px 10px)' };
   const accent = template.color === 'yellow' ? '#facc15' : template.color === 'blue' ? '#2563eb' : template.color === 'green' ? '#059669' : template.color === 'black' ? '#1f2937' : '#dc2626';
   const frame = 'flex h-[138px] items-center justify-center rounded bg-slate-100 p-3 dark:bg-ink-800';
-  if (variant === 0) return <div className={frame}><div className="w-[78%] rounded-sm border border-slate-500 bg-white px-2.5 py-2 shadow-sm"><div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-900"><span className="truncate">Fresh Milk 500ml</span><span className="shrink-0">Ksh 65</span></div><div className="mt-1.5 h-6 w-14" style={barcodeStyle} /><div className="font-mono text-[8px] tracking-wide text-slate-700">616110040120</div></div></div>;
+  if (variant === 0) return <div className={frame}><div className="w-[78%] rounded-sm border border-slate-500 bg-white px-2.5 py-2 shadow-sm"><div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-900"><span className="truncate">Fresh Milk 500ml</span><span className="shrink-0">Ksh 65</span></div><div className="mt-0.5 text-[8px] text-slate-600">Unit: Bottle</div><div className="mt-1.5 h-6 w-14" style={barcodeStyle} /><div className="font-mono text-[8px] tracking-wide text-slate-700">616110040120</div></div></div>;
   if (variant === 1) return <div className={frame}><div className="w-[82%] overflow-hidden rounded-sm border-2 border-red-600 bg-white"><div className="flex h-5 items-center justify-between bg-red-600 px-2 text-[8px] font-bold text-white"><span>SAVE 20%</span><span className="rounded-sm bg-yellow-300 px-1.5 text-[7px] text-slate-900">PROMO</span></div><div className="flex items-center justify-between gap-2 px-2.5 py-2"><span className="truncate text-[11px] font-semibold text-slate-900">Sugar 2kg</span><b className="shrink-0 text-[17px] leading-none text-red-600">Ksh 295</b></div></div></div>;
   if (variant === 2) return <div className={frame}><div className="w-[82%] overflow-hidden rounded-sm border border-slate-500 bg-white"><div className="flex items-center justify-between bg-slate-800 px-2 py-1 text-[7px] font-bold text-white"><span>CASE × 24</span><span>WHL-2084</span></div><div className="flex items-center justify-between gap-2 px-2.5 pt-2"><span className="truncate text-[11px] font-semibold text-slate-900">Cooking Oil 2L</span><b className="shrink-0 text-[13px] text-slate-900">Ksh 3,720</b></div><div className="px-2.5 pb-2 text-[8px] text-slate-500">Batch #K26-09</div></div></div>;
   if (variant === 3) return <div className={frame}><div className="w-[78%] rounded-sm border border-slate-500 bg-white px-2.5 py-2"><div className="flex items-center justify-between text-[11px] font-semibold text-slate-900"><span>Red Tomatoes</span><span className="font-mono text-[8px] font-normal">1.50 kg</span></div><div className="mt-2 border-t border-slate-200 pt-1.5"><div className="flex items-center justify-between text-[9px] text-slate-600"><span>Packed Dec 9</span><b className="text-[14px] text-slate-900">Ksh 180</b></div></div></div></div>;

@@ -7,7 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
 import { date, money, qty } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, MoneyInput, PageHeader, Select, useConfirm, useToast } from '../../components/ui';
+import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, MoneyInput, PageHeader, Select, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
 
@@ -31,7 +31,9 @@ export function ProductsPage() {
   const [filter, setFilter] = useState<string | null>(null);
   const list = useList(['products'], '/products', { page, q: q || undefined, limit: 25, lowStock: filter === 'lowStock' ? 'true' : undefined });
   const stats = useQuery({ queryKey: ['catalog-stats'], queryFn: () => api<{ data: Record<string, number> }>('/catalog/stats').then((r) => r.data) });
+  const qc = useQueryClient();
   const [selected, setSelected] = useState<string[]>([]);
+  const [actionProduct, setActionProduct] = useState<any | null>(null);
   const [selectingAll, setSelectingAll] = useState(false);
   const toast = useToast();
   const toggle = (id: string, on: boolean) => setSelected((x) => (on ? [...new Set([...x, id])] : x.filter((y) => y !== id)));
@@ -89,7 +91,7 @@ export function ProductsPage() {
       {can('products.manage') && selected.length > 0 && <BulkBar ids={selected} onDone={() => { setSelected([]); list.refetch(); stats.refetch(); }} />}
       <div className="card">
         <div className="border-b border-ink-100 p-3 dark:border-ink-800"><Input className="max-w-sm" placeholder="Search name, SKU, barcode or department" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />{can('products.manage') && shown.length > 0 && <><Button size="sm" variant="ghost" className="ml-2" onClick={() => { const all = shown.every((r) => selected.includes(r._id)); shown.forEach((r) => toggle(r._id, !all)); }}>{shown.every((r) => selected.includes(r._id)) ? 'Clear page' : 'Select this page'}</Button><Button size="sm" variant="ghost" disabled={selectingAll} className="ml-1" onClick={selectAllMatching}>{selectingAll ? 'Selecting…' : 'Select all matching'}</Button></>}{filter && filter !== 'lowStock' && <span className="ml-3 text-xs text-ink-500">Filter applies to this page of results</span>}</div>
-        <DataTable rows={shown} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/products/${r._id}`)} empty="No products yet"
+        <DataTable rows={shown} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => setActionProduct(r)} empty="No products yet"
           columns={[
             ...(can('products.manage') ? [{ key: 'sel', header: '', render: (r: any) => <input type="checkbox" aria-label={`Select ${r.sku}`} checked={selected.includes(r._id)} onClick={(e) => e.stopPropagation()} onChange={(e) => toggle(r._id, e.target.checked)} /> }] : []),
             { key: 'name', header: 'Product', render: (r: any) => <div><div className="font-medium">{r.name}</div><div className="text-xs text-ink-500">{r.attributes?.author ? `${r.attributes.author} · ` : ''}{r.sku}{r.barcodes?.[0] ? ` · ${r.barcodes[0].code}` : ''}</div></div> },
@@ -100,8 +102,63 @@ export function ProductsPage() {
             { key: 'status', header: '', render: (r: any) => (!r.active ? <Badge>archived</Badge> : null) },
           ]} />
       </div>
+      {actionProduct && <ProductActionsModal key={actionProduct._id} product={actionProduct} onClose={() => setActionProduct(null)} onEdit={() => nav(`/products/${actionProduct._id}`)} onSaved={() => {
+        setActionProduct(null);
+        void qc.invalidateQueries({ queryKey: ['products'] });
+        void qc.invalidateQueries({ queryKey: ['catalog-stats'] });
+      }} />}
     </div>
   );
+}
+
+function ProductActionsModal({ product, onClose, onEdit, onSaved }: { product: any; onClose: () => void; onEdit: () => void; onSaved: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const canChangePrices = can('prices.manage');
+  const canChangeCost = can('products.cost');
+  const [editingPrices, setEditingPrices] = useState(false);
+  const [costCents, setCostCents] = useState<number | null>(product.costCents ?? 0);
+  const [retail, setRetail] = useState<number | null>(product.prices?.retail ?? null);
+  const [wholesale, setWholesale] = useState<number | null>(product.prices?.wholesale ?? null);
+  const [busy, setBusy] = useState(false);
+  const originalCost = product.costCents ?? 0;
+  const originalRetail = product.prices?.retail ?? null;
+  const originalWholesale = product.prices?.wholesale ?? null;
+  const costChanged = canChangeCost && costCents != null && costCents !== originalCost;
+  const retailChanged = canChangePrices && retail !== originalRetail;
+  const wholesaleChanged = canChangePrices && wholesale !== originalWholesale;
+  const savePrices = async () => {
+    const body: { costCents?: number; prices?: { retail?: number | null; wholesale?: number | null } } = {};
+    if (costChanged && costCents != null) body.costCents = costCents;
+    const prices: { retail?: number | null; wholesale?: number | null } = {};
+    if (retailChanged) prices.retail = retail;
+    if (wholesaleChanged) prices.wholesale = wholesale;
+    if (Object.keys(prices).length) body.prices = prices;
+    if (!Object.keys(body).length) return;
+    setBusy(true);
+    try {
+      await api(`/products/${product._id}/prices`, { method: 'PATCH', body });
+      toast.success('Product prices updated');
+      onSaved();
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  return <Modal open onClose={onClose} title={editingPrices ? `Update prices · ${product.name}` : product.name} subtitle={editingPrices ? 'Change only the prices you need. Wholesale is optional.' : `${product.sku}${product.baseUnit ? ` · sold by ${product.baseUnit}` : ''}`} size="md"
+    footer={editingPrices ? <><Button variant="secondary" onClick={() => setEditingPrices(false)}>Back</Button><Button disabled={busy || !(costChanged || retailChanged || wholesaleChanged)} loading={busy} onClick={() => void savePrices()}>Save prices</Button></> : <><Button variant="secondary" onClick={onClose}>Close</Button>{(canChangePrices || canChangeCost) && <Button variant="secondary" onClick={() => setEditingPrices(true)}>Update price</Button>}<Button onClick={onEdit}>Open product</Button></>}>
+    {!editingPrices ? <div className="space-y-3">
+      <div className="grid gap-2 sm:grid-cols-3">
+        <div className="rounded border border-ink-100 p-3"><div className="text-xs text-ink-500">Selling price</div><strong>{money(originalRetail)}</strong></div>
+        {canChangeCost && <div className="rounded border border-ink-100 p-3"><div className="text-xs text-ink-500">Buying price</div><strong>{money(originalCost)}</strong></div>}
+        {canChangePrices && <div className="rounded border border-ink-100 p-3"><div className="text-xs text-ink-500">Wholesale price</div><strong>{originalWholesale == null ? 'Not set' : money(originalWholesale)}</strong></div>}
+      </div>
+      <p className="text-xs text-ink-500">Choose an action for this product. Price changes are recorded in the audit log.</p>
+    </div> : <div className="space-y-3">
+      {canChangeCost && <Field label="Buying price (KES)" hint={`Current: ${money(originalCost)}`}><MoneyInput value={costCents} onChange={setCostCents} aria-label="Buying price" /></Field>}
+      {canChangePrices && <Field label="Selling price (KES)" hint={`Current: ${money(originalRetail)}. Leave unchanged if this price is correct.`}><MoneyInput value={retail} onChange={setRetail} aria-label="Selling price" /></Field>}
+      {canChangePrices && <Field label="Wholesale price (KES, optional)" hint={originalWholesale == null ? 'Not set. Leave blank to keep it unset.' : `Current: ${money(originalWholesale)}. Clear it to remove wholesale pricing.`}><MoneyInput value={wholesale} onChange={setWholesale} aria-label="Wholesale price" /></Field>}
+      <p className="text-xs text-ink-500">Only changed fields are saved. Updating wholesale is optional; buying and selling prices can be changed independently.</p>
+    </div>}
+  </Modal>;
 }
 
 /** Bulk actions on the selected products. Price changes show a preview before anything is saved. */
