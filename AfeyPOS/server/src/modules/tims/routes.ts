@@ -63,7 +63,7 @@ router.get('/tims/status', requirePermission('reports.financial'), async (req, r
     id: d._id, name: d.name, manufacturer: d.settings?.manufacturer ?? (d.settings?.connection === 'tremol_g03' ? 'Tremol' : undefined),
     model: d.settings?.model ?? d.settings?.deviceType, serial: d.settings?.cuSerial, environment: d.environment,
     documentation: new EtrProgramTimsAdapter(d as any).getCapabilities().documentation,
-    kraApproved: d.settings?.kraApproved === true,
+    kraApproved: d.settings?.kraApproved === true, lastHandshakeAt: d.settings?.lastHandshakeAt ?? null,
   })) } });
 });
 

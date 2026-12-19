@@ -89,6 +89,7 @@ const productSchema = z.object({
   tims: z.object({
     taxCode: z.enum(['A', 'B', 'C', 'D', 'E']).optional().or(z.literal('')),
     hsCode: z.string().trim().max(20).optional().or(z.literal('')),
+    hsName: z.string().trim().max(20).optional().or(z.literal('')),
   }).optional(),
 });
 

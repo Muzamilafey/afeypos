@@ -4,15 +4,18 @@ import { runAsPlatform } from '../../lib/context.js';
 import { IntegrationError } from '../http.js';
 import type { EtrInvoice } from '../etims/etr.js';
 
-const TAX_RATE: Record<string, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+const TAX_RATE: Record<string, number> = { A: 16, B: 8, C: 0, D: 0, E: 0 };
 const PAYMENT: Record<string, string> = { cash: 'cash', credit: 'credit', bank: 'bank', card: 'card', cheque: 'cheque', mpesa: 'mobile_money', gateway: 'mobile_money', loyalty: 'other', voucher: 'other', other: 'other', credit_note: 'credit' };
 const money = (cents: number) => Math.round(cents) / 100;
 
 function taxCode(product: any, rateBp: number) {
-  const mapped = String(product?.tims?.taxCode ?? product?.etims?.taxTyCd ?? '').toUpperCase();
-  if ('ABCDE'.includes(mapped) && mapped.length === 1 && TAX_RATE[mapped] * 100 === rateBp) return mapped;
-  if (rateBp === 1600) return 'B';
-  if (rateBp === 800) return 'E';
+  const mapped = String(product?.tims?.taxCode ?? '').toUpperCase();
+  if (mapped) {
+    if ('ABCDE'.includes(mapped) && mapped.length === 1 && (mapped === 'D' || TAX_RATE[mapped]! * 100 === rateBp)) return mapped;
+    throw new IntegrationError(`TIMS tax category ${mapped} on ${product?.name ?? 'this item'} does not match its ${rateBp / 100}% AfeyPOS VAT rate.`, undefined, undefined, false);
+  }
+  if (rateBp === 1600) return 'A';
+  if (rateBp === 800) return 'B';
   if (rateBp === 0) {
     throw new IntegrationError(`Set the TIMS tax category for ${product?.name ?? 'this zero-rated item'} (exempt, zero-rated or non-VAT) before sending it to the control unit.`, undefined, undefined, false);
   }
@@ -65,13 +68,14 @@ async function invoiceItems(lines: any[]) {
       code: String(product?.plu ?? product?.sku ?? product?._id ?? `ITEM-${output.length + 1}`).slice(0, 40),
       barcode: product?.barcodes?.[0]?.code ?? null,
       ...(product?.tims?.hsCode ? { hsCode: String(product.tims.hsCode).slice(0, 20) } : {}),
+      ...(product?.tims?.hsName ? { hsName: String(product.tims.hsName).slice(0, 20) } : {}),
       quantity,
       unit: String(product?.baseUnit ?? 'pc').slice(0, 12),
       unitPrice: money(totalCents + discountCents) / quantity,
       discount: money(discountCents),
       total,
       taxCode: code,
-      taxRate: TAX_RATE[code]!,
+      taxRate: code === 'D' ? rateBp / 100 : TAX_RATE[code]!,
       taxAmount: money(taxCents),
     });
   }

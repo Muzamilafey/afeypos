@@ -90,8 +90,8 @@ const productSchema = new Schema(
     variantAttributes: { type: Schema.Types.Mixed },
     active: { type: Boolean, default: true },
     /**
-     * KRA eTIMS item registration. itemClsCd is KRA's item classification code; taxTyCd overrides the
-     * type derived from the tax rate (A exempt, B 16%, C zero-rated, D non-VAT, E 8%).
+     * KRA eTIMS item registration. itemClsCd is KRA's item classification code. The eTIMS tax type follows
+     * the OSCU/VSCU scheme; TIMS G03 VAT letters are kept separately in the tims object below.
      */
     etims: {
       itemCd: String,
@@ -116,6 +116,7 @@ const productSchema = new Schema(
     tims: {
       taxCode: { type: String, enum: ['A', 'B', 'C', 'D', 'E'] },
       hsCode: { type: String, trim: true, maxlength: 20 },
+      hsName: { type: String, trim: true, maxlength: 20 },
     },
   },
   { timestamps: true },

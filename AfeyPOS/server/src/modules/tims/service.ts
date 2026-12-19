@@ -107,7 +107,7 @@ registerJob('tims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: s
     }
     const adapter = new EtrProgramTimsAdapter(cfg);
     if (!adapter.getCapabilities().submitInvoice) {
-      const message = 'TIMS signing is disabled because the Tremol G03 configuration is not enabled and KRA-approved. No device request was sent.';
+      const message = 'TIMS signing is disabled because the Tremol G03 configuration is not enabled and KRA-approved. No request was sent to the device.';
       await settle({ 'tims.status': 'failed', 'tims.error': message }, false);
       await logFiscal({ cfg, system: 'tims', operation: kind === 'sale' ? 'invoice' : 'credit_note', doc: ref, outcome: 'failed', ok: false, error: message });
       return;

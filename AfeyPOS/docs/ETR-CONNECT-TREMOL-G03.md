@@ -1,50 +1,38 @@
-# Tremol G03 ETR Connect setup in AfeyPOS
+# Tremol G03 TIMS setup in AfeyPOS
 
-AfeyPOS exposes **Tremol G03 (ETR Connect: configure USB or LAN)** under **Settings → Integrations → KRA eTIMS → ETR device**. This uses the existing Tremol ZFP Lab Direct API adapter and adds the G03 physical link setup from the supplied guide.
+AfeyPOS reaches the Kenya G03 through Tremol ZFP Lab Server's local Direct API. Configure it under **Settings → Integrations → KRA TIMS** as a Tremol G03 Type B or Type C device. This is the existing TIMS queue and fiscal ledger; it is not the KRA OSCU/VSCU integration.
 
-## What the connector does
+## What AfeyPOS sends
 
-- Uses the local ZFPLabServer HTTP API (default `http://127.0.0.1:4444`) as the bridge to the G03.
-- Supports serial/USB (`COM` port and baud) and TCP/IP (private LAN IP, port, protected device password).
-- Calls ZFP `settings(...)` during initialization and before every sale preflight, so a restarted bridge or changed link cannot silently route a sale to a different device.
-- Provides a finddevice() action in the integration form and returns only allowlisted connection/device fields. Passwords and unrelated response fields never reach the UI.
-- Reads version, CU/fiscal-memory serials, device status, PLU data, VAT rates and payment slots. Before a sale it verifies the configured PLUs, VAT class mapping, status, open-receipt state, payment slot and receipt total.
-- Serializes complete initialization, discovery, and sale command sequences to avoid interleaving operations through the same ZFP server in one AfeyPOS process.
-- Uses the device's programmed PLUs for sale lines. The supplied guide does not name the Kenya firmware commands for buyer PIN or Trader System invoice number, so those B2B fields are not sent until the dealer provides the matching command contract.
-- Marks a POS sale signed only when the close response contains a recognized KRA CU invoice number; QR/date aliases include `QR_Code_URL` and `Fiscal_Timestamp`. A plain successful Tremol receipt response is not treated as a KRA signature.
-- Leaves credit notes disabled for this connector because the current integration cannot safely map the original Kenyan KRA fiscal invoice to the G03 credit-note operation.
+- `settings(...)`, then read-only `ReadStatus`, `ReadCUnumbers`, `ReadVersion`, `ReadDateTime`, and `ReadCurrentReceiptInfo` for the handshake.
+- `OpenReceipt` for a walk-in cash sale, `OpenInvoiceWithFreeCustomerData` when customer details are supplied, or `OpenCreditNoteWithFreeCustomerData` for a return tied to its original CU invoice number.
+- `SellPLUfromExtDB` for each line, then `ReadVATrates` and `ReadCurrentReceiptInfo` to compare the device VAT rates and gross totals per VAT group before closing.
+- `CloseReceipt`, whose documented result contains `InvoiceNum` and `QRcode`; `ReadDateTime` supplies the printed CU time.
+- `DailyReport` for a Z report. X is a read-only `ReadEODAmounts` totals query; it does not print an X report.
 
-## Configure
+The adapter does not send a separate `Payment` command in the supplied TSL G03 workflow. It does not invent status lookup, X/Z print, signature, or QR response fields. The electronic-journal JSON command returns a byte length and requires a follow-up data read, so a close timeout stays in manual reconciliation until the journal is checked.
 
-1. Install a supported ZFPLabServer release from Tremol or your authorized dealer on the AfeyPOS shop computer. Start one server instance only; default listener is `http://127.0.0.1:4444`.
-2. Connect and power the G03. For USB, check **Windows Device Manager → Ports (COM & LPT)**. For LAN/Wi-Fi, reserve a static DHCP address for the G03 and obtain its TCP password from the dealer.
-3. In AfeyPOS, create an **ETR device** integration and select **Tremol G03 (ETR Connect: configure USB or LAN)**.
-4. Enter the ZFPLabServer URL. Use **Find device** to call `finddevice()` and inspect the detected COM/IP fields. This is a discovery command, not a fiscal sale.
-5. Choose the same device link shown by your installation:
-   - **USB / serial:** enter the detected COM port and baud rate.
-   - **TCP/IP:** enter the G03 private IP and device TCP port, then put the TCP password in the encrypted secret field.
-6. Enter the Tremol operator number and the operator password supplied for the unit. Enter the business KRA PIN and branch. Save; AfeyPOS encrypts operator/device passwords.
-7. Press **Initialise device**. AfeyPOS applies `settings(...)`, checks the server/device, and reads the CU serial. **Test connection** applies the selected link and checks status/version/serial; it does not fiscalize a document.
-8. Map each Afey product to its programmed Tremol PLU. Map each Afey KRA tax code to the matching configured device VAT class (`1`–`5`) and ensure the actual device rate matches the Afey tax setup. The KRA code mapping is `A` exempt, `B` 16%, `C` zero-rated, `D` non-VAT, `E` 8%; use the physical unit's class numbers in the Afey mapping.
-9. Test with an approved controlled transaction. Confirm the displayed CU serial matches the registered G03, then check the device journal, KRA CU invoice number, QR URL, persisted AfeyPOS fiscal result, and printed receipt before enabling live use.
+## Configure the shop computer
 
-## Credentials and network details
+1. Install ZFP Lab Server from the supplied SDK package on the Windows computer that runs AfeyPOS. Start it in the foreground during setup. The SDK documents the default API address as `http://127.0.0.1:4444` and exposes its command page and log there. Do not expose this local HTTP service to the public internet.
+2. Power and connect the G03. For USB/serial, find its COM number in **Windows Device Manager → Ports (COM & LPT)**. The SDK examples use 115200 baud. For LAN, use the device's private IP, TCP port, and device password from TSL.
+3. In **Settings → Integrations → KRA TIMS**, create a **Tremol ETR** integration, choose **Tremol G03**, select the correct Type B or Type C model, and set the business KRA PIN and CU serial exactly as registered/on the unit.
+4. Set the bridge URL (usually `http://127.0.0.1:4444`), then choose USB/serial with COM and baud, or TCP/IP with private device IP, port, and TCP password. AfeyPOS stores the TCP password as an encrypted integration secret.
+5. Enable the integration. Set **KRA approved** only after TSL/KRA have approved and paired this CU for the business. AfeyPOS intentionally sends no request while the integration is disabled or this approval flag is false.
+6. Save, then press **Test**. This applies the selected link and performs the read-only handshake. Check that the returned CU serial is exactly the configured serial and that the date/time is within five minutes. The handshake does not print or fiscalize a receipt.
+7. In each product, set its TIMS VAT category. The TSL workflow maps A=16%, B=8%, C=0%, D=other/custom, E=exempt. For non-A items, enter the HS code and HS description required by the TSL workflow. Confirm each product's price tax treatment and the G03's `ReadVATrates` before production.
+8. Run one controlled test invoice with TSL. Confirm the printed CU invoice number and QR, AfeyPOS signed result, device journal entry, and QR verification. Test an invoice customer and credit note only with TSL's approval and the original 19-digit CU invoice number.
 
-- Default ZFPLabServer listener: port `4444` (change only if your installation is configured differently).
-- TCP device port commonly used by the supplied guide: `34952`; enter the actual value from the dealer/device setup.
-- Serial baud choices: `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, `230400`.
-- `devicePassword` and `operatorPass` are stored using AfeyPOS encrypted integration secrets. They are never displayed again or written to ETR request logs. Do not paste device credentials into tickets or source control.
-- Keep ZFPLabServer reachable only from trusted shop computers. The Direct API uses local HTTP; do not expose its listener to the public internet.
+## Important SDK definition discrepancy
 
-## Recovery and capability limits
+The TSL workflow's high-level mapping and its `SellPLUfromExtDB` screenshot show classes A–E. In the supplied SDK package, however, `ZFPLABServerLinux/XML/SellPLUfromExtDB.xml` and the generated JS definition list only VAT Class A. AfeyPOS sends the A–E letters described by TSL, but the installed server's command definition may reject B–E before the CU sees them. Confirm with TSL which updated server/library definition is required and test B, C, D, and E on their test unit before using those categories live. The PDF and bundled XML files do not fully agree on this point.
 
-- A status read failure before `OpenReceipt` can trigger one safe link reconfiguration and status retry. PLU, VAT, serial, or payment-slot read failures stop the sale before opening a receipt; investigate them before retrying.
-- A timeout during `OpenReceipt`, line entry, payment, or close may have reached the fiscal device. AfeyPOS does not blindly repeat the sale; check the G03 journal and use the fiscal transaction reconciliation page.
-- If the device closes the receipt but the response lacks the KRA CU invoice number, AfeyPOS stores an uncertain result and does not print it as a signed KRA receipt. Configure response field paths only when the Kenya G03/dealer manual identifies the exact fields.
-- Credit notes are not submitted through this adapter. The original fiscal reference, operation name, and device support must be confirmed for the Kenyan firmware before credit-note support can be safely enabled.
-- The supplied guide does not specify the Kenya firmware command parameters for KRA invoice fields or credit notes. AfeyPOS uses the documented Tremol receipt operations and refuses unsupported credit notes. The Tremol G03/ZFPLab API is not proof that a KRA eTIMS integration is approved; confirm buyer PIN/trader invoice number, KRA signature fields, QR verification link, credit-note mapping, and KRA acceptance with the Kenyan dealer and a test unit.
+## Failure and recovery
 
-## References
+- The handshake verifies reachability and CU identity. It does not by itself prove KRA pairing, printing, VAT acceptance, or approval for production.
+- AfeyPOS serializes commands in-process and keeps the existing durable TIMS device lease, queue, and fiscal audit trail.
+- If a command fails while the receipt remains open, the adapter attempts `CancelReceipt` and confirms it is closed before any retry. If cancellation cannot be confirmed, it stops as uncertain.
+- If the `CloseReceipt` response is lost or missing the CU invoice number/QR, AfeyPOS does not resend automatically. Check the G03 electronic journal and manually reconcile the POS record before any resend.
+- Keep the device time correct and run its required daily Z report. Z is a zeroing fiscal operation, so use it only when the manager intends to close the fiscal day.
+- Product payment breakdown is not sent through this TSL receipt sequence; AfeyPOS records the payment in the POS ledger as usual.
 
-- Tremol's official ZFPLAB library page lists `finddevice()` support and the `settings()` command history; use the SDK/manual matching the installed server version: <https://tremol.bg/en/support/zfplab/bg/2507141400>.
-- This connector follows the G03 connection commands and expected result fields supplied in the project's integration guide. Verify model/firmware-specific values with the Kenyan dealer.

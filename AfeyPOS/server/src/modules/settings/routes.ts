@@ -384,10 +384,10 @@ function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, 
   if (how === 'http' && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/.test(String(st.url ?? ''))) throw badRequest('ETR device: enter the address of its program on this computer, e.g. http://127.0.0.1:4444');
   if (profile === 'imaster_v2' && !String(st.invoicePath ?? '').trim()) throw badRequest('iMaster ETR V2: enter the invoice endpoint path confirmed for your iMaster Print Server installation');
   if (['tremol', 'tremol_g03'].includes(how) && st.url && !/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/.test(String(st.url))) throw badRequest('Tremol: the ZFP Lab Server address must be on this computer or the shop network, e.g. http://127.0.0.1:4444');
+  if (how === 'tremol' && !String(secrets.operatorPass ?? '').trim()) throw badRequest('Tremol ETR: enter the operator password required by this legacy adapter');
   if (how === 'tremol_g03') {
     const link = String(st.deviceLink ?? '');
     if (!['serial', 'tcp'].includes(link)) throw badRequest('ETR Connect: choose USB/serial or TCP/IP for the G03 device');
-    if (!String(secrets.operatorPass ?? '').trim()) throw badRequest('ETR Connect: enter the Tremol operator password from the device setup');
     if (link === 'serial') {
       if (!/^(?:COM\d{1,3}|\/dev\/tty(?:USB|ACM)\d+)$/i.test(String(st.comPort ?? '').trim())) throw badRequest('ETR Connect: enter the G03 serial port (for example COM3 or /dev/ttyUSB0)');
       if (![4800, 9600, 19200, 38400, 57600, 115200, 230400].includes(Number(st.baudRate ?? 115200))) throw badRequest('ETR Connect: choose a supported serial baud rate');
@@ -402,7 +402,7 @@ function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, 
       if (!String(secrets.devicePassword ?? '').trim()) throw badRequest('ETR Connect: enter the G03 TCP password; it is stored encrypted');
     }
   }
-  if (['tremol', 'tremol_g03'].includes(how)) for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
+  if (how === 'tremol') for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
   if (how === 'folder' && (!st.inbox || !st.outbox)) throw badRequest('ETR device: enter the inbox and outbox folders of its program');
 }
 
@@ -512,7 +512,7 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
     if (body.settings.connection === 'tremol_g03') assertTimsG03Settings(body.settings, body.secrets ?? {});
     else {
       assertEtrSettings(body.settings, body.secrets ?? {});
-      if (String(body.settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag, CU serial, and encrypted operator password.');
+      if (String(body.settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag and CU serial.');
     }
     if (body.settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
     if (body.settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');
@@ -561,7 +561,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
       assertTimsG03Settings(settings, mergedSecrets);
     } else {
       assertEtrSettings(settings, mergedSecrets);
-      if (String(settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag, CU serial, and encrypted operator password.');
+      if (String(settings.connection) === 'tremol') throw badRequest('Use the Tremol G03 TIMS connection profile with its KRA approval flag and CU serial.');
     }
     if (settings.connection === 'simulator') throw badRequest('TIMS cannot be simulated as a KRA-signed receipt. Configure a real control unit after its approved vendor adapter is available.');
     if (settings.vendorDocumentationVerified === true) throw badRequest('A documentation checkbox cannot enable an undocumented TIMS transport. The approved vendor adapter must be installed first.');

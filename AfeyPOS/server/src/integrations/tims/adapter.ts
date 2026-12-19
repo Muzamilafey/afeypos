@@ -15,7 +15,7 @@ export interface TimsCapabilities {
   transactionStatus: boolean;
   safeResend: boolean;
   localOnly: boolean;
-  documentation: 'verified' | 'awaiting_vendor_documentation';
+  documentation: 'verified' | 'partially_verified' | 'awaiting_vendor_documentation';
 }
 
 export interface TimsAdapter {

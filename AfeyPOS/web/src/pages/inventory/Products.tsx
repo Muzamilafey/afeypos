@@ -283,9 +283,10 @@ export function ProductEditPage() {
                   </Field>
                   <Field label="TIMS tax category" hint="Separate mapping for the legacy TIMS control unit.">
                     <Select value={p.tims?.taxCode ?? ''} onChange={(e) => set('tims', { ...p.tims, taxCode: e.target.value || undefined })} placeholder="Choose for zero-rated VAT"
-                      options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
+                      options={[{ value: 'A', label: 'A: VAT 16%' }, { value: 'B', label: 'B: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'E', label: 'E: exempt' }, { value: 'D', label: 'D: other/custom rate' }]} />
                   </Field>
-                  <Field label="TIMS HS code (if required by the device)"><Input maxLength={20} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
+                  <Field label="TIMS HS code" hint="Required for items not in VAT class A; XXXX.XX.XX"><Input maxLength={10} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
+                  <Field label="TIMS HS description" hint="Required for non-16% items; 20 characters max"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
                   <Field label="DigiTax item type" hint="Raw material, finished product, or service without stock.">
                     <Select value={p.etims?.itemTyCd ?? (p.type === 'service' ? '3' : '2')} onChange={(e) => set('etims', { ...p.etims, itemTyCd: e.target.value })} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
                   </Field>

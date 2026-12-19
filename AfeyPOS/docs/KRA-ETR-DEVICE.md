@@ -103,40 +103,22 @@ receipt layout before the supplier sets the device up.
 
 ---
 
-## 3b. Tremol G03 (ZFP Lab Server)
+## 3b. Tremol G03 TIMS (ZFP Lab Server)
 
-The **Tremol G03** control unit (Type B / Type C, sold in Kenya by Total Solutions) is driven through Tremol's
-**ZFP Lab Server**, a small program the supplier installs on the shop computer that listens on `http://127.0.0.1:4444`
-by default.
+The Kenya Tremol G03 Type B/Type C adapter is configured as a **KRA TIMS** integration under **Settings →
+Integrations**, not as a generic KRA eTIMS ETR. Follow [the G03 setup guide](ETR-CONNECT-TREMOL-G03.md) for the
+ZFP Lab connection, CU approval flag, product VAT mapping, validation, and journal reconciliation behavior.
 
-1. In the ETR form, set **How Afey POS reaches the ETR program → Tremol control unit (ZFP Lab Server)**.
-2. Fill in:
+AfeyPOS follows the TSL Kenya workflow: read status, open a sale/invoice/credit note, send `SellPLUfromExtDB`
+lines, verify VAT rates and receipt totals, then close and store the returned CU invoice number and QR. It preserves
+the TIMS queue, device lease, audit trail, and uncertain-result boundary. A lost close response requires journal
+reconciliation before any resend.
 
-   | Field | What to enter |
-   |---|---|
-   | Program address | the ZFP Lab Server address, usually `http://127.0.0.1:4444` |
-   | CU serial number | filled from the unit by **Initialise device**, or read from its label |
-   | Tremol operator / cashier number | use the number configured on the unit (SDK demo: `1`) |
-   | Tremol operator password | use the password configured on the unit (SDK demo: `0`; stored as a secret) |
-   | Tremol VAT class for KRA tax codes A–E | set the device class number (1–5) for each tax type used by products |
-
-3. **Save**, then press **Initialise device**. Afey POS asks the ZFP Lab Server for `ReadVersion`,
-   `ReadSerialAndFiscalNums`, and `ReadStatus`; it saves the returned CU serial. **Test** repeats those read-only
-   checks. If they fail, start the ZFP Lab Server and check the port and USB/COM connection.
-4. Set the product PLUs in Afey POS to the same 1–5 digit numbers already programmed on the device. Set each used
-   KRA tax code to the matching device VAT class. Afey POS reads those PLUs and `ReadVATrates` before opening a
-   receipt, then checks the local receipt total before payment.
-5. For a sale, Afey POS follows the SDK's Direct API sequence: `OpenReceipt`, `SellPLUFromFD_DB` for each PLU,
-   then `CashPayCloseReceipt` for cash or `Payment` and `CloseReceipt` for other configured payment labels.
-
-**SDK limitation:** the supplied `ZFP_SDK_BA` package documents standard fiscal receipts, PLUs, VAT groups and
-payment slots. It does not document a KRA CU invoice number, KRA signature, QR response, invoice status lookup, or
-credit note link. Afey POS does not manufacture those values. If the installed Kenya G03 ZFP service adds KRA
-signature fields to the close response, set their field names in the form. Otherwise, the local fiscal receipt may
-close but Afey POS will show **Requires reconciliation** and will not mark the KRA sale signed. Ask Total Solutions
-for the Kenya G03 ZFP API/response manual and confirm one receipt on the KRA portal before using this connection
-for production KRA eTIMS reporting. Use the supplier's KRA-enabled middleware if it is the component that adds
-those KRA fields.
+**Vendor package check required:** TSL's workflow screenshot shows VAT classes A–E for `SellPLUfromExtDB`, while
+the SDK XML and generated JavaScript definition bundled with the supplied SDK list only A. Confirm which updated
+ZFPLab definitions TSL intends for B/C/D/E and test those classes before live use. A successful ZFPLab handshake
+only verifies reachability and CU identity; it does not prove KRA production approval or acceptance of a fiscal
+receipt.
 
 ---
 

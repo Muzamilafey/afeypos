@@ -87,6 +87,7 @@ export function ProductWizardPage() {
   const [etimsSend, setEtimsSend] = useState(true);
   const [timsTaxCode, setTimsTaxCode] = useState('');
   const [timsHsCode, setTimsHsCode] = useState('');
+  const [timsHsName, setTimsHsName] = useState('');
   const [labelCopies, setLabelCopies] = useState('1');
   const [labelPrice, setLabelPrice] = useState(true);
   const [online, setOnline] = useState(false);
@@ -197,7 +198,7 @@ export function ProductWizardPage() {
         reorderLevel: Number(reorderLevel) || 0, reorderQty: Number(reorderQty) || 0, maxStock: Number(maxStock) || 0, binLocation: binLocation || undefined,
         supplierId: supplierId || null, plu: plu || null, scaleIds: scaleIds.length ? scaleIds : undefined, label: { copies: Number(labelCopies) || 1, showPrice: labelPrice }, online: online ? { enabled: true } : undefined,
         fiscal: caps.modules.includes('etims') ? { doNotSend: !etimsSend } : undefined,
-        tims: caps.modules.includes('etims') && etimsSend ? { ...(timsTaxCode ? { taxCode: timsTaxCode } : {}), ...(timsHsCode ? { hsCode: timsHsCode } : {}) } : undefined,
+        tims: caps.modules.includes('etims') && etimsSend ? { ...(timsTaxCode ? { taxCode: timsTaxCode } : {}), ...(timsHsCode ? { hsCode: timsHsCode } : {}), ...(timsHsName ? { hsName: timsHsName } : {}) } : undefined,
         etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(digitaxItemClassCode ? { digitaxItemClassCode } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
       };
       const wh = warehouseId || defaultWh?._id;
@@ -456,9 +457,10 @@ export function ProductWizardPage() {
                   <Select value={taxTyCd} onChange={(e) => setTaxTyCd(e.target.value)} placeholder="Automatic from VAT rate" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                 </Field>
                 <Field label="TIMS tax category" hint="Separate mapping for a TIMS control unit, where its vendor protocol requires one.">
-                  <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Choose for zero-rated VAT" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
+                  <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Automatic for 16% or 8%; choose zero rate" options={[{ value: 'A', label: 'A: VAT 16%' }, { value: 'B', label: 'B: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'E', label: 'E: exempt' }, { value: 'D', label: 'D: other/custom rate' }]} />
                 </Field>
-                <Field label="TIMS HS code (if required by device)"><Input maxLength={20} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value.trim())} /></Field>
+                <Field label="TIMS HS code" hint="Required for items not in VAT class A; format XXXX.XX.XX"><Input maxLength={10} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value.trim())} /></Field>
+                <Field label="TIMS HS description" hint="Required with the HS code for non-16% items; 20 characters max"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} /></Field>
               </> : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product is excluded from KRA fiscal invoices. It remains on the customer sale and is omitted from fiscal requests; the checkout is not blocked.</p>}
             </div>
           )}

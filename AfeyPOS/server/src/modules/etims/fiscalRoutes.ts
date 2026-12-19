@@ -17,6 +17,7 @@ import { period } from '../reports/routes.js';
 import { fiscalCapabilities, fiscalAdapter, fiscalKind, KIND_LABEL } from './adapters.js';
 import { logFiscal, recordHealth } from './fiscal.js';
 import { fiscalModel, signedFields, taxType } from './service.js';
+import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
 
 const router = Router();
 const VIEW = requirePermission('reports.financial');
@@ -66,13 +67,28 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
     for (const [status, count] of Object.entries(legacyCounts)) q[status] = (q[status] ?? 0) + count;
     const waiting = FISCAL_OPEN.reduce((a, s) => a + (q[s] ?? 0), 0);
     const attention = FISCAL_NEEDS_ATTENTION.reduce((a, s) => a + (q[s] ?? 0), 0);
-    const caps = fiscalCapabilities(c);
-    const warnings = [...adapter.validateConfiguration()];
+    const isTims = system === 'tims';
+    const timsCapabilities = isTims ? new EtrProgramTimsAdapter(c as any).getCapabilities() : undefined;
+    const baseCapabilities = fiscalCapabilities(c);
+    const caps = timsCapabilities ? {
+      ...baseCapabilities,
+      submitInvoice: timsCapabilities.submitInvoice,
+      submitCreditNote: timsCapabilities.submitCreditNote,
+      transactionStatus: timsCapabilities.transactionStatus,
+      safeResend: timsCapabilities.safeResend,
+      localOnly: true,
+      initialize: true,
+    } : baseCapabilities;
+    const warnings = isTims ? [] : [...adapter.validateConfiguration()];
+    if (isTims && !c.enabled) warnings.push('Turn on this TIMS integration before testing or sending invoices.');
+    if (isTims && c.settings?.kraApproved !== true) warnings.push('KRA approval is not confirmed; no ZFP request will be sent.');
+    if (isTims && !c.settings?.lastHandshakeAt) warnings.push('Run the G03 read-only handshake from Settings before sending a controlled test invoice.');
+    if (isTims && c.settings?.connection === 'tremol_g03') warnings.push('The TSL workflow shows VAT classes A–E, but the bundled SDK SellPLUfromExtDB definition lists only A. Confirm the correct B–E definition package with TSL.');
     if ((originsBy.get(String(c._id))?.length ?? 0) > 1) warnings.push(`Invoices for this device were numbered on more than one server (${originsBy.get(String(c._id))!.join(', ')}). Give each server its own device or KRA branch id, or numbers may clash.`);
     if (hq && caps.localOnly) warnings.push('This device is reached from the shop computer: its state here comes from the branch server.');
     return {
       id: c._id, name: c.name, provider: c.provider, system, kind: fiscalKind(c), kindLabel: system === 'tims' ? `KRA TIMS · ${KIND_LABEL[fiscalKind(c)]}` : KIND_LABEL[fiscalKind(c)], environment: c.environment, enabled: c.enabled,
-      protocolStatus: system === 'tims' ? 'awaiting_vendor_documentation' : 'configured',
+      protocolStatus: timsCapabilities?.documentation ?? 'configured',
       branchIds: c.branchIds, tillIds: c.tillIds, info: await adapter.getDeviceInfo(), capabilities: caps,
       health: st ? { state: st.state, message: st.message, lastCheckAt: st.lastCheckAt, lastSuccessAt: st.lastSuccessAt, lastFailureAt: st.lastFailureAt, lastError: st.lastError, consecutiveFailures: st.consecutiveFailures, downSince: st.downSince, origin: st.origin } : null,
       queue: { ...q, waiting, attention }, colour: colour(st?.state, c.enabled, waiting, attention), warnings,
@@ -88,16 +104,31 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   const adapter = fiscalAdapter(cfg);
   const t0 = Date.now();
   let st;
-  try {
-    st = await adapter.testConnection();
-  } catch (err: any) {
-    st = { state: 'offline' as const, message: String(err?.message ?? err) };
+  if (cfg.kind === 'tims') {
+    try {
+      const tims = new EtrProgramTimsAdapter(cfg as any);
+      const health = await tims.initialize();
+      const message = `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}${health.clockWarning ? '; device clock needs attention' : ''}`;
+      cfg.settings = { ...(cfg.settings ?? {}), cuSerial: health.cuSerialNumber, ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}), lastHandshakeAt: new Date().toISOString() };
+      cfg.markModified('settings');
+      await cfg.save();
+      st = { state: 'online' as const, message };
+    } catch (err: any) {
+      st = { state: 'offline' as const, message: String(err?.message ?? err) };
+    }
+  } else {
+    try {
+      st = await adapter.testConnection();
+    } catch (err: any) {
+      st = { state: 'offline' as const, message: String(err?.message ?? err) };
+    }
   }
-  const problems = adapter.validateConfiguration();
+  const problems = cfg.kind === 'tims' ? [] : adapter.validateConfiguration();
   await recordHealth(cfg._id, st.state === 'online', st.message, st.state);
   await logFiscal({ cfg, system: cfg.kind === 'tims' || cfg.provider === 'etr' ? 'tims' : 'etims', operation: 'test', ok: st.state === 'online', outcome: st.state, error: st.state !== 'online' ? st.message : undefined, durationMs: Date.now() - t0, userId: req.auth!.userId });
   await audit(req, { action: 'fiscal.device_tested', entity: 'IntegrationConfig', entityId: cfg._id, details: { state: st.state } });
-  res.json({ data: { ...st, problems, capabilities: adapter.getCapabilities() } });
+  const capabilities = cfg.kind === 'tims' ? new EtrProgramTimsAdapter(cfg as any).getCapabilities() : adapter.getCapabilities();
+  res.json({ data: { ...st, problems, capabilities } });
 });
 
 const listQuery = z.object({
@@ -174,7 +205,7 @@ router.get('/fiscal/transactions', VIEW, async (req, res) => {
   }
   rows.sort((a, b) => +new Date(b.at) - +new Date(a.at));
   const [names, branches, tills, cashiers] = await Promise.all([
-    IntegrationConfig.find({ kind: 'etims' }, { name: 1 }).lean(),
+    IntegrationConfig.find({ kind: { $in: ['etims', 'tims'] } }, { name: 1 }).lean(),
     Branch.find({}, { name: 1, code: 1 }).lean(),
     Till.find({}, { name: 1, code: 1 }).lean(),
     User.find({ _id: { $in: rows.map((r) => r.cashierId).filter(Boolean) } }, { name: 1 }).lean(),
