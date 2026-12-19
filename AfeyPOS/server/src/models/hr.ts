@@ -17,10 +17,12 @@ const employeeSchema = new Schema(
     email: String,
     dateOfBirth: Date,
     gender: { type: String, enum: ['female', 'male', 'other', null], default: null },
+    address: String,
     branchId: ObjectId,
+    managerId: ObjectId,
     department: String,
     jobTitle: String,
-    employmentType: { type: String, enum: ['permanent', 'contract', 'casual'], default: 'permanent' },
+    employmentType: { type: String, enum: ['permanent', 'contract', 'casual', 'temporary', 'intern'], default: 'permanent' },
     /** monthly: rateCents is the monthly basic salary; daily / hourly: the rate per day or hour worked. */
     payType: { type: String, enum: ['monthly', 'daily', 'hourly'], default: 'monthly' },
     rateCents: { type: Number, required: true, min: 0 },
@@ -33,12 +35,14 @@ const employeeSchema = new Schema(
     mpesaPhone: String,
     bank: { name: String, branch: String, accountNo: String },
     startDate: { type: Date, default: () => new Date() },
+    confirmationDate: Date,
+    contractEndDate: Date,
     endDate: Date,
     status: { type: String, enum: ['active', 'suspended', 'terminated'], default: 'active' },
     annualLeaveDays: { type: Number, default: 21 },
     /** Leave days carried in when the employee was added to Afey POS. */
     leaveOpeningDays: { type: Number, default: 0 },
-    emergencyContact: { name: String, phone: String },
+    emergencyContact: { name: String, relationship: String, phone: String },
     notes: String,
   },
   { timestamps: true },
@@ -46,6 +50,68 @@ const employeeSchema = new Schema(
 employeeSchema.index({ tenantId: 1, employeeNo: 1 }, { unique: true });
 employeeSchema.index({ tenantId: 1, userId: 1 }, { unique: true, partialFilterExpression: { userId: { $type: 'objectId' } } });
 export const Employee = tenantModel('Employee', employeeSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
+
+/** Append-only dated record of changes to an employee's role, reporting line, pay or status. */
+const employeeHistorySchema = new Schema(
+  {
+    employeeId: { type: ObjectId, required: true },
+    effectiveAt: { type: Date, required: true },
+    changedBy: { type: ObjectId, required: true },
+    category: { type: String, enum: ['organization', 'employment', 'pay', 'status'], required: true },
+    changes: { type: [{ field: { type: String, required: true }, before: Schema.Types.Mixed, after: Schema.Types.Mixed, _id: false }], default: [] },
+    fromBranchId: ObjectId,
+    toBranchId: ObjectId,
+  },
+  { timestamps: true },
+);
+employeeHistorySchema.index({ tenantId: 1, employeeId: 1, effectiveAt: -1 });
+export const EmployeeHistory = tenantModel('EmployeeHistory', employeeHistorySchema, { branchScope: [{ path: 'fromBranchId', kind: 'branch' }, { path: 'toBranchId', kind: 'branch' }] });
+
+const shiftDaySchema = new Schema(
+  {
+    dayOfWeek: { type: Number, required: true, min: 0, max: 6 },
+    working: { type: Boolean, required: true },
+    startTime: String,
+    endTime: String,
+    breakMinutes: { type: Number, default: 0, min: 0, max: 600 },
+  },
+  { _id: false },
+);
+
+/** Reusable weekly pattern; times are local wall-clock times in the branch timezone (Africa/Nairobi). */
+const shiftTemplateSchema = new Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    description: String,
+    branchId: ObjectId,
+    department: String,
+    days: { type: [shiftDaySchema], required: true },
+    status: { type: String, enum: ['active', 'archived'], default: 'active' },
+    createdBy: ObjectId,
+    updatedBy: ObjectId,
+  },
+  { timestamps: true },
+);
+shiftTemplateSchema.index({ tenantId: 1, branchId: 1, name: 1 });
+export const ShiftTemplate = tenantModel('ShiftTemplate', shiftTemplateSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
+
+/** Effective-dated assignment of a weekly pattern to one employee. */
+const employeeScheduleSchema = new Schema(
+  {
+    employeeId: { type: ObjectId, required: true },
+    templateId: { type: ObjectId, required: true },
+    branchId: ObjectId,
+    effectiveFrom: { type: Date, required: true },
+    effectiveTo: Date,
+    /** Snapshot ensures an edited template cannot rewrite an employee's past roster. */
+    templateSnapshot: { name: String, department: String, days: { type: [shiftDaySchema], default: [] } },
+    notes: String,
+    assignedBy: ObjectId,
+  },
+  { timestamps: true },
+);
+employeeScheduleSchema.index({ tenantId: 1, employeeId: 1, effectiveFrom: 1 }, { unique: true });
+export const EmployeeSchedule = tenantModel('EmployeeSchedule', employeeScheduleSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
 
 const leaveSchema = new Schema(
   {

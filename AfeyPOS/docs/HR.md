@@ -7,12 +7,22 @@
 - Each employee has an employee number (`EMP-0001`, shared with their staff login and card). Their record holds:
   - national ID, KRA PIN, NSSF and SHA/SHIF numbers;
   - branch, department and job title;
-  - employment type (permanent, contract, casual);
+  - employment type (permanent, contract, casual, temporary, intern);
   - pay: monthly salary, daily rate or hourly rate;
   - monthly allowances (taxable or not) and deductions after tax (SACCO, welfare, loans), plus any extra pension;
   - payment method (M-Pesa number, bank account or cash);
   - annual leave days.
 - *Add staff logins* creates an employee record for every user without one. Linking the record to the login is what lets their clock-in records feed payroll.
+
+Employee details also include a home address, reporting manager, confirmation and contract-end dates, and emergency-contact relationship. Employment, organization, status and pay changes are saved to a dated history on the employee profile. A change's effective date must be today or earlier because the live employee record and payroll inputs change immediately.
+
+## Shift schedules
+
+Under **People → Employees → Shift schedules**, HR can create a reusable weekly pattern and assign it to an employee for an inclusive effective date range. Each pattern has one entry for every weekday, local start and end times, and break minutes. An end time earlier than a start time represents an overnight shift; a single shift cannot exceed 16 hours. Rest days have no times. Patterns can be archived without deleting history.
+
+Assignments for one employee cannot overlap. End an existing assignment before making a replacement effective. Templates can be limited to one branch or left available to all branches. Employee detail shows the schedule and dated change history.
+
+The attendance report compares scheduled work dates through the selected date with recorded clock-ins and shows a count of rostered days with no punch. This is an exception for review, not an automatic absence. Schedules do not yet determine late or early arrival, expected hours, holidays, or payroll. Attendance totals and payroll continue to use recorded clock events and manual payroll adjustments.
 
 ## Attendance
 

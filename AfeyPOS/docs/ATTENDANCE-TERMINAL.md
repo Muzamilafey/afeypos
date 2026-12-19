@@ -28,7 +28,7 @@ The terminal sends clock events to the local Afey API. A branch installation rec
 
 ## Attendance reporting
 
-The POS **People → Attendance** page shows the clock-in count and rate for every employee linked to a staff login. Rate means distinct days with a clock-in divided by calendar days elapsed in the selected month; the POS does not currently store work schedules or holidays. Hours and payroll days count completed clock-in/clock-out pairs.
+The POS **People → Attendance** page shows the clock-in count and rate for every employee linked to a staff login. Rate means distinct days with a clock-in divided by calendar days elapsed in the selected month. A separate roster column counts scheduled days with no clock-in for review; it does not mark absence or change pay. Schedules do not yet calculate lateness, early departure, expected hours, or holidays. Hours and payroll days count completed clock-in/clock-out pairs.
 
 ## PIN-only sign in
 

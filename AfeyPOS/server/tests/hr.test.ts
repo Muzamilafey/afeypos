@@ -69,6 +69,37 @@ describe('employees, leave and advances', () => {
     await t.client.patch(`/hr/employees/${ak._id}`, { rateCents: 4_000_000, payMethod: 'cash' });
   });
 
+  it('keeps effective employee history and validates shift templates and assignments', async () => {
+    const changed = await t.client.patch(`/hr/employees/${jane._id}`, { department: 'Retail', managerId: otieno._id, effectiveAt: '2026-08-01' });
+    expect(changed.status).toBe(200);
+    const detail = (await t.client.get(`/hr/employees/${jane._id}`)).body.data;
+    expect(detail).toMatchObject({ department: 'Retail', manager: { name: 'Otieno Bank' } });
+    const organizationHistory = detail.history.find((h: any) => h.category === 'organization');
+    expect(organizationHistory.effectiveAt).toContain('2026-08-01');
+    expect(organizationHistory.changes.map((c: any) => c.field).sort()).toEqual(['department', 'managerId']);
+
+    const days = Array.from({ length: 7 }, (_, dayOfWeek) => dayOfWeek === 0
+      ? { dayOfWeek, working: false, breakMinutes: 0 }
+      : { dayOfWeek, working: true, startTime: dayOfWeek === 5 ? '22:00' : '09:00', endTime: dayOfWeek === 5 ? '06:00' : '17:00', breakMinutes: 30 });
+    expect((await t.client.post('/hr/shifts/templates', { name: 'Retail rotation', days: days.slice(0, 6) })).status).toBe(400);
+    const templateResponse = await t.client.post('/hr/shifts/templates', { name: 'Retail rotation', department: 'Retail', days });
+    expect(templateResponse.status).toBe(201);
+    const template = templateResponse.body.data;
+    const first = await t.client.post('/hr/shifts/assignments', { employeeId: jane._id, templateId: template._id, effectiveFrom: '2026-08-01', effectiveTo: '2026-08-31' });
+    expect(first.status).toBe(201);
+    expect((await t.client.get(`/hr/shifts/assignments?employeeId=${jane._id}&activeOn=2026-08-15`)).body.data[0].template.name).toBe('Retail rotation');
+    const overlap = await t.client.post('/hr/shifts/assignments', { employeeId: jane._id, templateId: template._id, effectiveFrom: '2026-08-31', effectiveTo: '2026-09-10' });
+    expect(overlap.body.error.code).toBe('SCHEDULE_OVERLAP');
+    expect((await t.client.post('/hr/shifts/assignments', { employeeId: jane._id, templateId: template._id, effectiveFrom: '2026-09-01' })).status).toBe(201);
+    await t.client.patch(`/hr/shifts/templates/${template._id}`, { name: 'Retail rotation v2' });
+    const janeSchedules = (await t.client.get(`/hr/shifts/assignments?employeeId=${jane._id}`)).body.data;
+    expect(janeSchedules.every((a: any) => a.template.name === 'Retail rotation')).toBe(true); // edits do not rewrite assigned history
+
+    expect((await t.client.post('/hr/shifts/assignments', { employeeId: casual._id, templateId: template._id, effectiveFrom: '2026-09-01' })).status).toBe(201);
+    const attendance = (await t.client.get('/hr/attendance?period=2026-09')).body.data.find((row: any) => row.employeeNo === casual.employeeNo);
+    expect(attendance).toMatchObject({ scheduledDays: 26, scheduledPresentDays: 0, missingPunchDays: 26, scheduledAttendanceRate: 0 });
+  });
+
   it('accrues annual leave and refuses more than the balance', async () => {
     const d = (await t.client.get(`/hr/employees/${jane._id}`)).body.data;
     expect(d.leave.entitlement).toBe(21);
