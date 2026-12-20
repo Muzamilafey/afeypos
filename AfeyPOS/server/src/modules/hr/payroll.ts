@@ -7,8 +7,8 @@
  *    gross (Employment Act 2007, s. 19(3): deductions may not exceed two thirds of wages).
  */
 import { Types } from 'mongoose';
-import { AttendanceRecord, Employee, LeaveRequest, SalaryAdvance, User } from '../../models/index.js';
-import { kenyaStatutory, KENYA_2025 } from './statutory.js';
+import { AttendanceCorrection, AttendanceRecord, Employee, EmployeeLoan, HRRequest, LeaveRequest, SalaryAdvance, User } from '../../models/index.js';
+import { defaultRulesForPeriod, kenyaStatutory, KENYA_2025, type KenyaRules } from './statutory.js';
 
 export const DAYS_PER_MONTH = 26;
 
@@ -32,9 +32,36 @@ export function monthBounds(period: string, tz = 'Africa/Nairobi') {
   return { start, end };
 }
 
+/** Source punches remain immutable; approved corrections are applied as a projection for reports/payroll. */
+export async function effectiveAttendanceEvents(userIds: Types.ObjectId[], start: Date, end: Date) {
+  const source = await AttendanceRecord.find({ userId: { $in: userIds }, at: { $gte: start, $lt: end } }).sort({ userId: 1, at: 1 }).lean();
+  const corrections = await AttendanceCorrection.find({
+    status: 'approved',
+    $or: [
+      { action: 'add', userId: { $in: userIds }, at: { $gte: start, $lt: end } },
+      { action: 'void', targetEventId: { $in: source.map((event) => event._id) } },
+    ],
+  }).lean();
+  const voided = new Set(corrections.filter((c) => c.action === 'void').map((c) => String(c.targetEventId)));
+  const events: any[] = source.filter((event) => !voided.has(String(event._id)));
+  for (const correction of corrections) {
+    if (correction.action === 'add' && correction.at && correction.kind) {
+      events.push({ _id: correction._id, userId: correction.userId, kind: correction.kind, method: correction.method, branchId: correction.branchId, at: correction.at, correctionId: correction._id });
+    }
+  }
+  return events.sort((a, b) => String(a.userId).localeCompare(String(b.userId)) || new Date(a.at).getTime() - new Date(b.at).getTime() || String(a._id).localeCompare(String(b._id)));
+}
+
+export async function lastEffectiveAttendanceKind(userId: Types.ObjectId) {
+  const end = new Date();
+  const start = new Date(end.getTime() - 180 * 86400_000);
+  const events = await effectiveAttendanceEvents([userId], start, end);
+  return events.at(-1)?.kind as 'clock_in' | 'clock_out' | undefined;
+}
+
 /** Completed shifts feed payroll days/hours; attendanceCount includes each calendar day with a clock-in, even if still open. */
 export async function attendanceSummary(userIds: Types.ObjectId[], start: Date, end: Date) {
-  const recs = await AttendanceRecord.find({ userId: { $in: userIds }, at: { $gte: start, $lt: end } }).sort({ userId: 1, at: 1 }).lean();
+  const recs = await effectiveAttendanceEvents(userIds, start, end);
   const out = new Map<string, { hours: number; days: number; attendanceCount: number; open: boolean; clockInDates: Set<string> }>();
   const days = new Map<string, Set<string>>();
   let openAt: Date | null = null;
@@ -77,12 +104,14 @@ function overlapDays(l: { from: Date; to: Date; days: number }, start: Date, end
   return Math.round(((to - from) / 86400_000 / total) * l.days * 100) / 100;
 }
 
-export async function buildLines(employees: any[], period: string, inputs: Record<string, LineInput> = {}) {
+export async function buildLines(employees: any[], period: string, inputs: Record<string, LineInput> = {}, rules: KenyaRules = defaultRulesForPeriod(period)) {
   const { start, end } = monthBounds(period);
   const userIds = employees.map((e) => e.userId).filter(Boolean) as Types.ObjectId[];
   const att = await attendanceSummary(userIds, start, end);
   const unpaid = await LeaveRequest.find({ employeeId: { $in: employees.map((e) => e._id) }, type: 'unpaid', status: 'approved', from: { $lt: end }, to: { $gte: start } }).lean();
   const advances = await SalaryAdvance.find({ employeeId: { $in: employees.map((e) => e._id) }, status: 'paid' }).sort({ createdAt: 1 }).lean();
+  const loans = await EmployeeLoan.find({ employeeId: { $in: employees.map((e) => e._id) }, status: 'paid' }).sort({ createdAt: 1 }).lean();
+  const overtimeRequests = await HRRequest.find({ employeeId: { $in: employees.map((e) => e._id) }, type: 'overtime', status: 'approved', effectiveAt: { $gte: start, $lt: end } }).lean();
   return employees.map((e) => {
     const input = inputs[String(e._id)] ?? {};
     const a = e.userId ? att.get(String(e.userId)) : undefined;
@@ -95,24 +124,28 @@ export async function buildLines(employees: any[], period: string, inputs: Recor
     const unpaidCents = Math.min(basic, Math.round((e.rateCents / DAYS_PER_MONTH) * unpaidDays));
     const allowances = [...(e.allowances ?? []), ...(input.extraAllowances ?? [])].filter((x) => x.amountCents > 0).map((x) => ({ name: x.name, amountCents: Math.round(x.amountCents), taxable: x.taxable !== false }));
     if (input.bonusCents) allowances.push({ name: 'Bonus', amountCents: Math.round(input.bonusCents), taxable: true });
-    const overtime = Math.round(input.overtimeCents ?? 0);
+    const approvedOvertime = overtimeRequests.filter((r) => String(r.employeeId) === String(e._id)).reduce((sum, r) => sum + (r.amountCents ?? 0), 0);
+    const overtime = Math.round((input.overtimeCents ?? 0) + approvedOvertime);
     const gross = basic - unpaidCents + overtime + allowances.reduce((s, x) => s + x.amountCents, 0);
-    const st = kenyaStatutory({ grossCents: gross, nonTaxableCents: allowances.filter((x) => !x.taxable).reduce((s, x) => s + x.amountCents, 0), pensionCents: e.pensionCents });
+    const st = kenyaStatutory({ grossCents: gross, nonTaxableCents: allowances.filter((x) => !x.taxable).reduce((s, x) => s + x.amountCents, 0), pensionCents: e.pensionCents, insurancePremiumCents: e.insurancePremiumCents }, rules);
     const deductions = [...(e.deductions ?? []), ...(input.extraDeductions ?? [])].filter((x) => x.amountCents > 0).map((x) => ({ name: x.name, amountCents: Math.round(x.amountCents) }));
     const otherDeductions = deductions.reduce((s, x) => s + x.amountCents, 0);
     const floor = Math.ceil(st.grossCents / 3);
     let advance = 0;
+    let loanRecovery = 0;
     if (!input.holdAdvance) {
       const planned = advances.filter((x) => String(x.employeeId) === String(e._id)).reduce((s, x) => s + Math.min(x.installmentCents, x.amountCents - x.recoveredCents), 0);
       advance = Math.max(0, Math.min(planned, st.netAfterStatutoryCents - otherDeductions - floor));
+      const loanPlanned = loans.filter((x) => String(x.employeeId) === String(e._id)).reduce((s, x) => s + Math.min(x.installmentCents, x.principalCents - x.repaidCents), 0);
+      loanRecovery = Math.max(0, Math.min(loanPlanned, st.netAfterStatutoryCents - otherDeductions - advance - floor));
     }
-    const net = st.netAfterStatutoryCents - otherDeductions - advance;
+    const net = st.netAfterStatutoryCents - otherDeductions - advance - loanRecovery;
     return {
       employeeId: e._id, employeeNo: e.employeeNo, name: e.name, kraPin: e.kraPin, nssfNo: e.nssfNo, shifNo: e.shifNo, idNumber: e.idNumber, jobTitle: e.jobTitle,
       payType: e.payType, daysWorked, hoursWorked, basicCents: basic, allowances, overtimeCents: overtime, unpaidLeaveDays: unpaidDays, unpaidLeaveCents: unpaidCents,
       grossCents: st.grossCents, nssfCents: st.nssfCents, nssfEmployerCents: st.nssfEmployerCents, shifCents: st.shifCents, ahlCents: st.ahlCents, ahlEmployerCents: st.ahlEmployerCents,
       nitaCents: st.nitaCents, pensionCents: st.pensionCents, taxablePayCents: st.taxablePayCents, payeBeforeReliefCents: st.payeBeforeReliefCents, personalReliefCents: st.personalReliefCents,
-      payeCents: st.payeCents, deductions, advanceRecoveryCents: advance, netCents: net,
+      payeCents: st.payeCents, insuranceReliefCents: st.insuranceReliefCents, deductions, advanceRecoveryCents: advance, loanRecoveryCents: loanRecovery, netCents: net,
       employerCostCents: st.grossCents + st.nssfEmployerCents + st.ahlEmployerCents + st.nitaCents,
       payMethod: e.payMethod, mpesaPhone: e.mpesaPhone ?? e.phone, bankAccount: e.bank?.accountNo ? `${e.bank.name ?? ''} ${e.bank.accountNo}`.trim() : undefined,
       paid: false,
@@ -127,7 +160,7 @@ export function runTotals(lines: any[]) {
     grossCents: sum('grossCents'), netCents: sum('netCents'), payeCents: sum('payeCents'), nssfCents: sum('nssfCents'), nssfEmployerCents: sum('nssfEmployerCents'),
     shifCents: sum('shifCents'), ahlCents: sum('ahlCents'), ahlEmployerCents: sum('ahlEmployerCents'), nitaCents: sum('nitaCents'),
     deductionsCents: lines.reduce((s, l) => s + (l.deductions ?? []).reduce((a: number, d: any) => a + d.amountCents, 0), 0),
-    advanceRecoveryCents: sum('advanceRecoveryCents'), employerCostCents: sum('employerCostCents'), employees: lines.length,
+    advanceRecoveryCents: sum('advanceRecoveryCents'), loanRecoveryCents: sum('loanRecoveryCents'), employerCostCents: sum('employerCostCents'), employees: lines.length,
   };
 }
 

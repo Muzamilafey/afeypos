@@ -49,7 +49,7 @@ const jobSchema = new Schema(
     tenantId: { type: ObjectId, index: true },
     type: { type: String, required: true },
     payload: Schema.Types.Mixed,
-    status: { type: String, enum: ['queued', 'running', 'completed', 'failed', 'dead'], default: 'queued' },
+      status: { type: String, enum: ['queued', 'running', 'completed', 'failed', 'dead', 'paused'], default: 'queued' },
     attempts: { type: Number, default: 0 },
     maxAttempts: { type: Number, default: 5 },
     runAt: { type: Date, default: () => new Date() },
@@ -66,7 +66,11 @@ jobSchema.index({ completedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600, partia
 export const Job = model('Job', jobSchema);
 
 const notificationTemplateSchema = new Schema(
-  { key: { type: String, required: true }, channel: { type: String, enum: ['sms', 'email'], required: true }, subject: String, body: { type: String, required: true } },
+  {
+    key: { type: String, required: true }, channel: { type: String, enum: ['sms', 'email', 'whatsapp'], required: true },
+    subject: String, body: { type: String, default: '' }, templateName: String, language: String,
+    parameterKeys: { type: [String], default: [] },
+  },
   { timestamps: true },
 );
 notificationTemplateSchema.index({ tenantId: 1, key: 1, channel: 1 }, { unique: true });
@@ -76,11 +80,14 @@ export const NotificationTemplate = tenantModel('NotificationTemplate', notifica
 const notificationLogSchema = new Schema(
   {
     tenantId: { type: ObjectId, index: true },
-    channel: { type: String, enum: ['sms', 'email'], required: true },
+      channel: { type: String, enum: ['sms', 'email', 'whatsapp'], required: true },
     to: { type: String, required: true },
     templateKey: String,
     subject: String,
     body: String,
+      templateName: String,
+      language: String,
+      parameters: { type: [String], default: undefined },
     status: { type: String, enum: ['queued', 'sent', 'failed', 'skipped'], default: 'queued' },
     provider: String,
     providerMessageId: String,
@@ -159,13 +166,18 @@ export const LabelPrintJob = tenantModel('LabelPrintJob', labelPrintJobSchema);
 const biometricDeviceSchema = new Schema(
   {
     name: { type: String, required: true },
-    vendor: { type: String, enum: ['zkteco', 'secugen', 'simulator'], required: true },
+    vendor: { type: String, enum: ['zkteco', 'hikvision', 'secugen', 'simulator', 'other'], required: true },
     model: String,
+    serialNumber: String,
+    ipAddress: String,
+    port: Number,
     branchId: ObjectId,
     tillId: ObjectId,
     /** HMAC key shared with the local device bridge (encrypted at rest). */
     keyEnc: { type: String, required: true },
     lastSeenAt: Date,
+    lastSyncAt: Date,
+    lastError: String,
     active: { type: Boolean, default: true },
   },
   { timestamps: true },
@@ -208,7 +220,18 @@ biometricChallengeSchema.index({ tenantId: 1, nonce: 1 }, { unique: true });
 export const BiometricChallenge = tenantModel('BiometricChallenge', biometricChallengeSchema);
 
 const attendanceSchema = new Schema(
-  { userId: { type: ObjectId, required: true }, kind: { type: String, enum: ['clock_in', 'clock_out'], required: true }, method: { type: String, enum: ['fingerprint', 'card', 'pin', 'password'] }, deviceId: ObjectId, branchId: ObjectId, at: { type: Date, default: () => new Date() } },
+  {
+    userId: { type: ObjectId, required: true },
+    kind: { type: String, enum: ['clock_in', 'clock_out'], required: true },
+    method: { type: String, enum: ['fingerprint', 'card', 'pin', 'password', 'mobile', 'admin', 'rfid', 'qr'] },
+    deviceId: ObjectId,
+    branchId: ObjectId,
+    source: { type: String, enum: ['signin', 'terminal', 'device', 'mobile', 'admin'] },
+    latitude: Number,
+    longitude: Number,
+    correctionId: ObjectId,
+    at: { type: Date, default: () => new Date() },
+  },
   { timestamps: false },
 );
 attendanceSchema.index({ tenantId: 1, userId: 1, at: -1 });

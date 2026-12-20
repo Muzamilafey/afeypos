@@ -10,6 +10,7 @@ const employeeSchema = new Schema(
     employeeNo: { type: String, required: true },
     name: { type: String, required: true, trim: true },
     idNumber: String,
+    passportNumber: String,
     kraPin: String,
     nssfNo: String,
     shifNo: String,
@@ -18,6 +19,7 @@ const employeeSchema = new Schema(
     dateOfBirth: Date,
     gender: { type: String, enum: ['female', 'male', 'other', null], default: null },
     address: String,
+    photoFileId: String,
     branchId: ObjectId,
     managerId: ObjectId,
     department: String,
@@ -43,6 +45,8 @@ const employeeSchema = new Schema(
     /** Leave days carried in when the employee was added to Afey POS. */
     leaveOpeningDays: { type: Number, default: 0 },
     emergencyContact: { name: String, relationship: String, phone: String },
+    nextOfKin: { name: String, relationship: String, phone: String, address: String },
+    insurancePremiumCents: { type: Number, default: 0 },
     notes: String,
   },
   { timestamps: true },
@@ -112,6 +116,32 @@ const employeeScheduleSchema = new Schema(
 );
 employeeScheduleSchema.index({ tenantId: 1, employeeId: 1, effectiveFrom: 1 }, { unique: true });
 export const EmployeeSchedule = tenantModel('EmployeeSchedule', employeeScheduleSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
+
+/** Append-only request to add a missing punch or void an incorrect source punch. */
+const attendanceCorrectionSchema = new Schema(
+  {
+    employeeId: { type: ObjectId, required: true },
+    userId: { type: ObjectId, required: true },
+    branchId: ObjectId,
+    action: { type: String, enum: ['add', 'void'], required: true },
+    targetEventId: ObjectId,
+    kind: { type: String, enum: ['clock_in', 'clock_out'] },
+    at: Date,
+    method: { type: String, enum: ['admin', 'mobile'], default: 'admin' },
+    latitude: Number,
+    longitude: Number,
+    reason: { type: String, required: true },
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    requestedBy: { type: ObjectId, required: true },
+    decidedBy: ObjectId,
+    decidedAt: Date,
+    decisionNote: String,
+  },
+  { timestamps: true },
+);
+attendanceCorrectionSchema.index({ tenantId: 1, employeeId: 1, createdAt: -1 });
+attendanceCorrectionSchema.index({ tenantId: 1, userId: 1, status: 1, at: 1 });
+export const AttendanceCorrection = tenantModel('AttendanceCorrection', attendanceCorrectionSchema, { branchScope: [{ path: 'branchId', kind: 'branch' }] });
 
 const leaveSchema = new Schema(
   {
@@ -183,9 +213,11 @@ const payslipSchema = new Schema(
     taxablePayCents: Number,
     payeBeforeReliefCents: Number,
     personalReliefCents: Number,
+    insuranceReliefCents: Number,
     payeCents: Number,
     deductions: { type: [moneyItem], default: [] },
     advanceRecoveryCents: { type: Number, default: 0 },
+    loanRecoveryCents: { type: Number, default: 0 },
     netCents: Number,
     employerCostCents: Number,
     payMethod: String,
@@ -209,10 +241,11 @@ const payrollRunSchema = new Schema(
     branchId: ObjectId,
     status: { type: String, enum: ['draft', 'approved', 'paid', 'cancelled'], default: 'draft' },
     rules: String,
+    rulesSnapshot: Schema.Types.Mixed,
     lines: { type: [payslipSchema], default: [] },
     totals: {
       grossCents: Number, netCents: Number, payeCents: Number, nssfCents: Number, nssfEmployerCents: Number, shifCents: Number,
-      ahlCents: Number, ahlEmployerCents: Number, nitaCents: Number, deductionsCents: Number, advanceRecoveryCents: Number, employerCostCents: Number, employees: Number,
+      ahlCents: Number, ahlEmployerCents: Number, nitaCents: Number, deductionsCents: Number, advanceRecoveryCents: Number, loanRecoveryCents: Number, employerCostCents: Number, employees: Number,
     },
     preparedBy: ObjectId,
     approvedBy: ObjectId,

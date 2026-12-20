@@ -24,6 +24,10 @@ const EmployeesPage = lazyNamed(() => import('./pages/hr/HR'), 'EmployeesPage');
 const LeavePage = lazyNamed(() => import('./pages/hr/HR'), 'LeavePage');
 const PayrollPage = lazyNamed(() => import('./pages/hr/HR'), 'PayrollPage');
 const PayrollRunPage = lazyNamed(() => import('./pages/hr/HR'), 'PayrollRunPage');
+const MyWorkPage = lazyNamed(() => import('./pages/hr/HR'), 'MyWorkPage');
+const HROperationsPage = lazyNamed(() => import('./pages/hr/HR'), 'HROperationsPage');
+const HRReportsPage = lazyNamed(() => import('./pages/hr/HR'), 'HRReportsPage');
+const BiometricDevicesPage = lazyNamed(() => import('./pages/hr/HR'), 'BiometricDevicesPage');
 const PayoutsPage = lazyNamed(() => import('./pages/Payouts'), 'PayoutsPage');
 const SupportPage = lazyNamed(() => import('./pages/Support'), 'SupportPage');
 const AccountingPage = lazyNamed(() => import('./pages/accounting/Accounting'), 'AccountingPage');
@@ -173,6 +177,14 @@ export function App() {
         <Route path="hr/payroll/:id" element={<Gate perm="payroll.manage" module="hr"><PayrollRunPage /></Gate>} />
         <Route path="hr/leave" element={<Gate perm="hr.manage" module="hr"><LeavePage /></Gate>} />
         <Route path="hr/attendance" element={<Gate perm="hr.manage" module="hr"><AttendancePage /></Gate>} />
+        <Route path="my-work" element={<Gate module="hr"><MyWorkPage /></Gate>} />
+        <Route path="hr/recruitment" element={<Gate perm="hr.manage" module="hr"><HROperationsPage feature="recruitment" /></Gate>} />
+        <Route path="hr/performance" element={<Gate perm="hr.manage" module="hr"><HROperationsPage feature="performance" /></Gate>} />
+        <Route path="hr/assets" element={<Gate perm="hr.manage" module="hr"><HROperationsPage feature="assets" /></Gate>} />
+        <Route path="hr/training" element={<Gate perm="hr.manage" module="hr"><HROperationsPage feature="training" /></Gate>} />
+        <Route path="hr/settings" element={<Gate perm="settings.manage" module="hr"><HROperationsPage feature="settings" /></Gate>} />
+        <Route path="hr/reports" element={<Gate perm="hr.manage" module="hr"><HRReportsPage /></Gate>} />
+        <Route path="hr/devices" element={<Gate perm="hardware.manage" module="hr"><BiometricDevicesPage /></Gate>} />
         <Route path="etims" element={<Gate perm="reports.financial" module="etims"><EtimsPage /></Gate>} />
         <Route path="audit" element={<Gate perm="audit.read"><AuditPage /></Gate>} />
         <Route path="settings" element={<Gate perm="settings.manage"><BusinessSettingsPage /></Gate>} />

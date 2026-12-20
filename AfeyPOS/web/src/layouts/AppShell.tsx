@@ -184,6 +184,7 @@ export function AppShell() {
               );
             })}
             {label('You')}
+            {item({ key: 'my-work', path: '/my-work', icon: 'users', label: 'My work' })}
             {item({ key: 'account', path: '/account', icon: 'user', label: 'My account' })}
             {!mini && d && <>
               {label('Shop stats')}

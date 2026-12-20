@@ -13,7 +13,8 @@ import { hashPassword, pinLookupHash } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { nextNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
-import { etimsGateway, sweepFiscalQueue } from '../etims/service.js';
+import { etimsGateway, hurryFiscalQueue, pauseFiscalQueue, sweepFiscalQueue } from '../etims/service.js';
+import { hurryTimsQueue, pauseTimsQueue, sweepTimsQueue } from '../tims/service.js';
 import { DigitaxClient } from '../../integrations/digitax/client.js';
 import { assertVscuAddress } from '../../integrations/etims/client.js';
 import { revokeAllSessions } from '../auth/service.js';
@@ -24,6 +25,7 @@ import { openSecrets, presentConfig, sealSecrets } from '../integrations/configs
 import { gatewayCallbackUrl, paymentGatewayFor } from '../payments/gateways.js';
 import { createSmsProvider } from '../../integrations/sms/index.js';
 import { createEmailProvider } from '../../integrations/email/index.js';
+import { MetaWhatsAppCloudProvider } from '../../integrations/whatsapp/cloud.js';
 import { c2bShortCodeOf, callbackUrlProblems, callbackUrls, gatewayFor, handleC2B, mpesaParts } from '../payments/mpesa.js';
 import { explainC2BError } from '../../integrations/mpesa/daraja.js';
 import { notify } from '../notifications/service.js';
@@ -350,7 +352,7 @@ router.patch('/settings/tills/:id', requirePermission('branches.manage'), async 
 
 // ---------- integrations (secrets never returned) ----------
 const integrationSchema = z.object({
-  kind: z.enum(['mpesa', 'payment', 'tims', 'etims', 'sms', 'email']),
+  kind: z.enum(['mpesa', 'payment', 'tims', 'etims', 'sms', 'email', 'whatsapp']),
   provider: z.string().min(2).max(40),
   name: z.string().trim().min(2).max(80),
   enabled: z.boolean().default(true),
@@ -369,9 +371,17 @@ const PROVIDERS: Record<string, string[]> = {
   etims: ['oscu', 'vscu', 'digitax', 'mock'],
   sms: ['talksasa', 'africastalking', 'console'],
   email: ['smtp', 'console'],
+  whatsapp: ['meta_cloud'],
 };
 
 const isSimulator = (c: { provider: string }) => c.provider === 'mock' || c.provider === 'simulator';
+
+function assertWhatsAppSettings(settings: Record<string, any>, secrets: Record<string, any>) {
+  if (!/^\d{5,30}$/.test(String(settings.phoneNumberId ?? ''))) throw badRequest('WhatsApp: enter the numeric Meta phone number ID.');
+  if (settings.businessAccountId && !/^\d{5,30}$/.test(String(settings.businessAccountId))) throw badRequest('WhatsApp: business account ID must be numeric.');
+  if (settings.graphApiVersion && !/^v\d+\.\d+$/.test(String(settings.graphApiVersion))) throw badRequest('WhatsApp: Graph API version must look like v27.0.');
+  if (!String(secrets.accessToken ?? '').trim()) throw badRequest('WhatsApp: enter the Meta Cloud API access token.');
+}
 
 /** An ETR device is reached on the Afey POS computer: the online head office cannot reach one in a shop. */
 function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, unknown> = {}) {
@@ -519,12 +529,14 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
     body.settings.tin = tin;
     await assertUniqueTimsControlUnit({ enabled: body.enabled, environment: body.environment, settings: body.settings });
   }
+  if (body.kind === 'whatsapp') assertWhatsAppSettings(body.settings, body.secrets ?? {});
   await scopeToTills(body);
   const { secrets, ...rest } = body;
   const cfg = new IntegrationConfig(rest);
   if (secrets) cfg.secretsEnc = sealSecrets(cfg._id, secrets);
   await cfg.save();
   if (cfg.kind === 'etims' && cfg.enabled) await sweepFiscalQueue();
+  if (cfg.kind === 'tims' && cfg.enabled) await sweepTimsQueue();
   await audit(req, { action: 'integration.created', entity: 'IntegrationConfig', entityId: cfg._id, details: { kind: body.kind, provider: body.provider, secretKeys: Object.keys(secrets ?? {}) } });
   res.status(201).json({ data: presentConfig(cfg) });
 });
@@ -533,11 +545,12 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   const body = parse(integrationSchema.partial().omit({ kind: true }), req.body);
   const cfg = await IntegrationConfig.findById(idParam(req.params.id));
   if (!cfg) throw notFound('Integration');
+  const wasEnabled = cfg.enabled;
   await scopeToTills(body);
   const { secrets, ...rest } = body;
   if (rest.provider && !PROVIDERS[cfg.kind].includes(rest.provider)) throw badRequest(`Unknown ${cfg.kind} provider`);
-  const wasEnabled = cfg.enabled;
   const nextSettings = rest.settings ? { ...(cfg.settings ?? {}), ...rest.settings } : undefined;
+  if (cfg.kind === 'whatsapp') assertWhatsAppSettings(nextSettings ?? cfg.settings ?? {}, { ...openSecrets(cfg), ...(secrets ?? {}) });
   if (cfg.kind === 'etims' && cfg.settings?.initializedAt) {
     const nextProvider = rest.provider ?? cfg.provider;
     const nextEnvironment = rest.environment ?? cfg.environment;
@@ -587,8 +600,6 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   if (cfg.kind === 'etims' && cfg.enabled && ['oscu', 'vscu'].includes(cfg.provider)) {
     await assertUniqueEtimsDevice({ id: cfg._id, enabled: true, environment: cfg.environment, settings: cfg.settings ?? {} });
   }
-  if (cfg.kind === 'etims' && wasEnabled && rest.enabled === false) await assertNoOpenEtimsDocuments(cfg._id);
-  if (cfg.kind === 'tims' && wasEnabled && rest.enabled === false) await assertNoOpenTimsDocuments(cfg._id);
   if (secrets && !(cfg.kind === 'etims' && cfg.provider === 'mock')) {
     cfg.secretsEnc = sealSecrets(cfg._id, { ...openSecrets(cfg), ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== '')) });
   }
@@ -597,7 +608,18 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   if (cfg.kind === 'tims') assertEtrSettings(cfg.settings ?? {}, openSecrets(cfg));
   cfg.markModified('settings');
   await cfg.save();
-  if (cfg.kind === 'etims' && cfg.enabled) await sweepFiscalQueue();
+  if (wasEnabled && !cfg.enabled) {
+    if (cfg.kind === 'etims') await pauseFiscalQueue(cfg._id);
+    if (cfg.kind === 'tims') await pauseTimsQueue(cfg._id);
+  }
+  if (cfg.kind === 'etims' && cfg.enabled) {
+    await sweepFiscalQueue();
+    await hurryFiscalQueue(cfg._id);
+  }
+  if (cfg.kind === 'tims' && cfg.enabled) {
+    await sweepTimsQueue();
+    await hurryTimsQueue(cfg._id);
+  }
   await audit(req, { action: 'integration.updated', entity: 'IntegrationConfig', entityId: cfg._id, details: { fields: Object.keys(rest), secretKeys: Object.keys(secrets ?? {}) } });
   res.json({ data: presentConfig(cfg) });
 });
@@ -627,10 +649,10 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
   }
   const current = await IntegrationConfig.findById(id);
   if (!current) throw notFound('Integration');
-  if (current.kind === 'etims' && current.enabled) await assertNoOpenEtimsDocuments(current._id);
-  if (current.kind === 'tims' && current.enabled) await assertNoOpenTimsDocuments(current._id);
   const r = await IntegrationConfig.findOneAndUpdate({ _id: id }, { $set: { enabled: false } }, { new: true });
   if (!r) throw notFound('Integration');
+  if (r.kind === 'etims') await pauseFiscalQueue(r._id);
+  if (r.kind === 'tims') await pauseTimsQueue(r._id);
   await audit(req, { action: 'integration.disabled', entity: 'IntegrationConfig', entityId: r._id });
   res.json({ data: presentConfig(r) });
 });
@@ -716,6 +738,14 @@ router.post('/settings/integrations/:id/test', requirePermission('integrations.m
         throw new Error(`${reachability} Device is not initialised yet; initialise it before signing invoices.`);
       } else {
         message = `${reachability} ${cfg.provider === 'mock' ? '' : cfg.provider === 'vscu' ? `Initialised VSCU${cfg.settings?.sdcId ? `: SCU ${cfg.settings.sdcId}` : ''}.` : `Initialised: SCU ${cfg.settings?.sdcId ?? '?'}, MRC ${cfg.settings?.mrcNo ?? '?'}.`}`.trim();
+      }
+    } else if (cfg.kind === 'whatsapp') {
+      const wa = new MetaWhatsAppCloudProvider({ phoneNumberId: String(cfg.settings?.phoneNumberId ?? ''), graphApiVersion: String(cfg.settings?.graphApiVersion ?? 'v27.0'), accessToken: String(openSecrets(cfg).accessToken ?? '') });
+      const info = await wa.verify();
+      message = `Meta WhatsApp Cloud API verified${info.displayPhoneNumber ? ` for ${info.displayPhoneNumber}` : ''}${info.verifiedName ? ` (${info.verifiedName})` : ''}`;
+      if (body.to) {
+        const sent = await notify({ channel: 'whatsapp', to: body.to, templateKey: 'test', data: { business: req.tenant!.name } });
+        message += sent.queued ? '; test template queued' : `; not queued: ${sent.reason}`;
       }
     } else if (cfg.kind === 'email') {
       await createEmailProvider(cfg.provider, cfg.settings ?? {}, openSecrets(cfg)).verify();
@@ -820,8 +850,16 @@ router.get('/settings/notifications/templates', requirePermission('integrations.
   res.json({ data: { defaults: DEFAULT_TEMPLATES, overrides } });
 });
 router.put('/settings/notifications/templates', requirePermission('integrations.manage'), async (req, res) => {
-  const body = parse(z.object({ key: z.enum(Object.keys(DEFAULT_TEMPLATES) as [string, ...string[]]), channel: z.enum(['sms', 'email']), subject: z.string().max(200).optional(), body: z.string().min(1).max(5000) }), req.body);
-  const t = await NotificationTemplate.findOneAndUpdate({ key: body.key, channel: body.channel }, { $set: { subject: body.subject, body: body.body } }, { upsert: true, new: true });
+  const body = parse(z.object({
+    key: z.enum(Object.keys(DEFAULT_TEMPLATES) as [string, ...string[]]), channel: z.enum(['sms', 'email', 'whatsapp']),
+    subject: z.string().max(200).optional(), body: z.string().max(5000).default(''),
+    templateName: z.string().trim().regex(/^[a-z0-9_]{2,128}$/i).optional(), language: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}$/).optional(),
+    parameterKeys: z.array(z.string().regex(/^\w{1,60}$/)).max(20).default([]),
+  }).superRefine((value, ctx) => {
+    if (value.channel === 'whatsapp' && !value.templateName) ctx.addIssue({ code: 'custom', path: ['templateName'], message: 'Enter the approved Meta template name' });
+    if (value.channel !== 'whatsapp' && !value.body.trim()) ctx.addIssue({ code: 'custom', path: ['body'], message: 'Message body is required' });
+  }), req.body);
+  const t = await NotificationTemplate.findOneAndUpdate({ key: body.key, channel: body.channel }, { $set: { subject: body.subject, body: body.body, templateName: body.templateName, language: body.language ?? 'en_US', parameterKeys: body.parameterKeys } }, { upsert: true, new: true });
   res.json({ data: t });
 });
 router.get('/settings/notifications/logs', requirePermission('integrations.manage'), async (req, res) => {

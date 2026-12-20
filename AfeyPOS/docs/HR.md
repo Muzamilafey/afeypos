@@ -42,16 +42,25 @@ Staff clock in and out from the sign-in screen or the separate local attendance 
 3. It is paid in cash or by bank, or as an M-Pesa payout that is approved and sent under *M-Pesa payouts*.
 4. Payroll recovers it by instalment until it is settled. Recovery is limited so take-home pay stays at least one third of gross (Employment Act s. 19(3)), and it can be skipped for a month.
 
+## Employee portal, loans and HR operations
+
+- **My work** is scoped to the signed-in employee: profile, clocking, schedules, attendance, leave, correction requests, advances, loans, assets, announcements, training, reviews, overtime requests and released payslips.
+- A loan request has a principal and instalment, an approval step, a cash/bank or M-Pesa payout and payroll recovery. Loan payouts use the existing payout workflow.
+- Recruitment covers vacancies, applicants, interview time, evaluation, offers and conversion into an employee record. Employee documents include contracts, identification, certificates, disciplinary records and termination documents. Restricted disciplinary files are limited to owners and business administrators.
+- Performance reviews store targets and supervisor feedback and require employee acknowledgement. Asset handovers and returns, training assignments/certificates, announcements and HR requests are tracked in the corresponding People pages.
+- Approved overtime requests include the manager-authorized amount and are added to draft payroll for the applicable period. A correction requester cannot approve their own request.
+- Analytics exports workforce, attendance, leave, recruiting, contract reminders, assets needing follow-up, and payroll totals only to users with payroll access.
+
 ## Payroll
 
 1. *Run payroll* for a month (all staff, or one branch). Each payslip is calculated:
    - **Gross** = basic (or rate × days/hours) + allowances + overtime + bonus − unpaid leave.
-   - **NSSF**: 6 % on pay up to KES 8,000 (tier I) and 6 % on pay from 8,000 to 72,000 (tier II), employee and employer.
+   - **NSSF**: 6 % employee and employer. The 2025 Year 3 limits apply through January 2026 (KES 8,000 lower / KES 72,000 upper); Year 4 applies from February 2026 (KES 9,000 lower / KES 108,000 upper).
    - **SHIF**: 2.75 % of gross, minimum KES 300.
    - **Affordable Housing Levy**: 1.5 % employee + 1.5 % employer.
    - **PAYE** on taxable pay = gross − non-taxable allowances − NSSF − pension − SHIF − housing levy:
      - 10 % up to 24,000; 25 % up to 32,333; 30 % up to 500,000; 32.5 % up to 800,000; 35 % above;
-     - less the personal relief of KES 2,400.
+     - less the personal relief of KES 2,400 and eligible insurance relief (15% of recorded premiums, capped at KES 5,000 per month).
    - **NITA** KES 50 per employee (employer).
    - Net = gross − statutory deductions − other deductions − advance recovery.
 
@@ -71,7 +80,7 @@ Staff clock in and out from the sign-in screen or the separate local attendance 
 
    Use it for the iTax P10 return, the SHA (SHIF) and NSSF returns, and the housing levy return (all due by the 9th of the following month).
 
-Cancelling a payroll (before any payment) gives recovered advances back.
+Cancelling a payroll (before any payment) gives recovered advances and loan instalments back. Payroll runs retain an effective-dated statutory rules snapshot. Businesses can save a draft ruleset and a different authorized user can activate it for a period. The CSV returns are for manual filing; AfeyPOS does not submit directly to KRA, NSSF or SHA.
 
 ## Permissions
 
@@ -84,6 +93,8 @@ Cancelling a payroll (before any payment) gives recovered advances back.
 
 ## Verification status
 
-- **Rates:** the statutory rates are those in force from February 2025: NSSF year 3 limits; SHIF; the housing levy; and PAYE allowing SHIF and the levy as deductions (Tax Laws (Amendment) Act 2024). They live in one place, `server/src/modules/hr/statutory.ts` (`KENYA_2025`), so a Finance Act change is a single edit.
-- **Before relying on them:** check the figures against KRA's PAYE calculator and the current SHA/NSSF notices before filing.
-- **Not supported:** the disability exemption, insurance and mortgage relief, the higher-rate pension limits for specific schemes, and the exact iTax P10 spreadsheet layout (the export has the figures, which you copy into KRA's template).
+- **Rates:** historical rules are in `server/src/modules/hr/statutory.ts`; 2026 periods use NSSF Year 4 from February and include configured insurance relief. Rules can be changed by effective date and each payroll stores its calculation snapshot.
+- **Before filing:** compare the current rule set and export with the relevant government portal instructions. Government systems can change their filing formats and requirements.
+- **Government submission:** not implemented. PAYE, NSSF, SHIF and Housing Levy reports are exports for manual filing; there is no claim of an authorized government API.
+- **Device boundary:** no direct ZKTeco K40 or Hikvision DS-K1A802MF-B network adapter is enabled. Use the local attendance terminal/registered bridge or a CSV export until the exact device and vendor protocol are verified.
+- **Other areas not yet complete:** schedule calculation does not derive lateness, break deductions, public-holiday multipliers or automatic absence penalties; advanced rotating shifts/swaps, onboarding checklists, transfer workflows, expense/reimbursement payment, exit clearance, transport, budgets and organization-chart workflows remain future work. The current review, asset, training, recruitment and request screens are not a complete case-management suite.

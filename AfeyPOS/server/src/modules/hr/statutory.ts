@@ -16,7 +16,7 @@ export interface KenyaRules {
   nssf: { rateBp: number; lowerLimitCents: number; upperLimitCents: number };
   shif: { rateBp: number; minimumCents: number };
   ahl: { employeeBp: number; employerBp: number };
-  paye: { bands: { uptoCents: number | null; rateBp: number }[]; personalReliefCents: number; pensionLimitCents: number };
+  paye: { bands: { uptoCents: number | null; rateBp: number }[]; personalReliefCents: number; pensionLimitCents: number; insuranceReliefBp?: number; insuranceReliefMaxCents?: number };
   nitaCents: number;
 }
 
@@ -38,6 +38,18 @@ export const KENYA_2025: KenyaRules = {
   },
   nitaCents: 5_000,
 };
+
+/** NSSF Year 4 (2026), effective 1 February 2026; PAYE/SHIF/AHL are the then-current published settings. */
+export const KENYA_2026: KenyaRules = {
+  ...KENYA_2025,
+  name: 'Kenya 2026 (NSSF year 4 from February; PAYE, SHIF, Housing Levy)',
+  nssf: { rateBp: 600, lowerLimitCents: 900_000, upperLimitCents: 10_800_000 },
+  paye: { ...KENYA_2025.paye, insuranceReliefBp: 1500, insuranceReliefMaxCents: 500_000 },
+};
+
+export function defaultRulesForPeriod(period: string): KenyaRules {
+  return period >= '2026-02' ? KENYA_2026 : KENYA_2025;
+}
 
 const pct = (cents: number, bp: number) => Math.round((cents * bp) / 10_000);
 
@@ -69,6 +81,7 @@ export interface PayInput {
   nonTaxableCents?: number;
   /** Registered pension contributions on top of NSSF. */
   pensionCents?: number;
+  insurancePremiumCents?: number;
 }
 
 export function kenyaStatutory(input: PayInput, r = KENYA_2025) {
@@ -81,7 +94,8 @@ export function kenyaStatutory(input: PayInput, r = KENYA_2025) {
   const taxable = Math.max(0, gross - (input.nonTaxableCents ?? 0) - n.employee - pension - sh - ahl);
   const payeBeforeRelief = payeOn(taxable, r);
   const relief = Math.min(r.paye.personalReliefCents, payeBeforeRelief);
-  const paye = payeBeforeRelief - relief;
+  const insuranceRelief = Math.min(r.paye.insuranceReliefMaxCents ?? 0, pct(Math.max(0, input.insurancePremiumCents ?? 0), r.paye.insuranceReliefBp ?? 0));
+  const paye = Math.max(0, payeBeforeRelief - relief - insuranceRelief);
   return {
     grossCents: gross,
     nssfCents: n.employee,
@@ -93,6 +107,7 @@ export function kenyaStatutory(input: PayInput, r = KENYA_2025) {
     taxablePayCents: taxable,
     payeBeforeReliefCents: payeBeforeRelief,
     personalReliefCents: relief,
+    insuranceReliefCents: Math.min(insuranceRelief, payeBeforeRelief - relief),
     payeCents: paye,
     nitaCents: gross > 0 ? r.nitaCents : 0,
     /** Before other deductions and advance recoveries. */

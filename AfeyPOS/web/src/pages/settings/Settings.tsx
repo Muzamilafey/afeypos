@@ -462,6 +462,7 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
   africastalking: { settings: [['username', 'Username'], ['senderId', 'Sender ID / short code']], secrets: [['apiKey', 'API key']] },
   smtp: { settings: [['host', 'SMTP host'], ['port', 'Port'], ['user', 'Username'], ['from', 'From address']], secrets: [['password', 'Password']] },
   console: { settings: [], secrets: [] },
+  meta_cloud: { settings: [['phoneNumberId', 'Meta WhatsApp phone number ID'], ['businessAccountId', 'WhatsApp business account ID'], ['graphApiVersion', 'Graph API version (default v27.0)']], secrets: [['accessToken', 'Meta Cloud API access token']] },
   digitax: { settings: [['tin', 'KRA PIN (A for individual, P for business; must match DigiTax business)']], secrets: [['apiKey', 'DigiTax X-API-Key (Test or LIVE business key)']] },
   oscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)']], secrets: [] },
   vscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)'], ['baseUrl', 'VSCU address on your network, e.g. http://192.168.1.5:8088']], secrets: [] },
@@ -479,9 +480,9 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
 };
 
 const providerLabel = (kind: string, p: string) =>
-  kind === 'payment' ? PAYMENT_PROVIDER_INFO[p as PaymentProviderKey]?.label ?? p : p === 'oscu' ? 'OSCU (online, KRA servers)' : p === 'vscu' ? 'VSCU (KRA software on your network)' : p === 'etr' ? 'ETR device on the Afey POS computer' : p === 'digitax' ? 'DigiTax Kenya eTIMS' : p === 'mock' ? 'Simulator (testing)' : p === 'console' ? 'Development log (no delivery)' : p === 'daraja' ? 'Safaricom Daraja' : p;
+  kind === 'payment' ? PAYMENT_PROVIDER_INFO[p as PaymentProviderKey]?.label ?? p : p === 'oscu' ? 'OSCU (online, KRA servers)' : p === 'vscu' ? 'VSCU (KRA software on your network)' : p === 'etr' ? 'ETR device on the Afey POS computer' : p === 'digitax' ? 'DigiTax Kenya eTIMS' : p === 'meta_cloud' ? 'Meta WhatsApp Cloud API' : p === 'mock' ? 'Simulator (testing)' : p === 'console' ? 'Development log (no delivery)' : p === 'daraja' ? 'Safaricom Daraja' : p;
 
-type IntegrationKind = 'mpesa' | 'payment' | 'tims' | 'etims' | 'sms' | 'email';
+type IntegrationKind = 'mpesa' | 'payment' | 'tims' | 'etims' | 'sms' | 'email' | 'whatsapp';
 const KIND_INFO: Record<IntegrationKind, { label: string; icon: string; blurb: string }> = {
   mpesa: { label: 'M-Pesa', icon: 'phone', blurb: 'STK push at the till, Paybill and Till payments, payouts' },
   payment: { label: 'Payment gateways', icon: 'card', blurb: 'Cards and mobile money through Paystack, Flutterwave and others' },
@@ -489,14 +490,15 @@ const KIND_INFO: Record<IntegrationKind, { label: string; icon: string; blurb: s
   etims: { label: 'KRA eTIMS', icon: 'shield', blurb: 'Signs sales and credit notes with KRA' },
   sms: { label: 'SMS', icon: 'megaphone', blurb: 'Receipts, reminders and campaigns by text' },
   email: { label: 'Email', icon: 'mail', blurb: 'Receipts, statements, documents with PDFs' },
+  whatsapp: { label: 'WhatsApp', icon: 'message', blurb: 'Official Meta Cloud API approved message templates' },
 };
 type IntegrationTab = 'payments' | 'new' | 'tims' | 'etims' | 'communication';
 const CATEGORIES: { key: IntegrationTab; label: string; kinds: IntegrationKind[] }[] = [
   { key: 'payments', label: 'Payments', kinds: ['mpesa', 'payment'] },
-  { key: 'new', label: 'New integrations', kinds: ['mpesa', 'payment', 'tims', 'etims', 'sms', 'email'] },
+  { key: 'new', label: 'New integrations', kinds: ['mpesa', 'payment', 'tims', 'etims', 'sms', 'email', 'whatsapp'] },
   { key: 'tims', label: 'KRA TIMS', kinds: ['tims'] },
   { key: 'etims', label: 'KRA eTIMS', kinds: ['etims'] },
-  { key: 'communication', label: 'Communication', kinds: ['sms', 'email'] },
+  { key: 'communication', label: 'Communication', kinds: ['sms', 'email', 'whatsapp'] },
 ];
 const OTHER_PROVIDERS: Record<string, string> = {
   daraja: 'Safaricom Daraja: STK push, Paybill / Buy Goods confirmations, B2C payouts.',
@@ -507,6 +509,7 @@ const OTHER_PROVIDERS: Record<string, string> = {
   talksasa: 'Kenyan SMS provider with sender IDs.',
   africastalking: "Africa's Talking SMS across Africa.",
   smtp: 'Any email account or service with SMTP (Gmail, Zoho, Mailgun, your host).',
+  meta_cloud: 'Official Meta WhatsApp Cloud API. Sends only approved message templates using your business phone number ID.',
   console: 'Writes messages to the server log instead of sending them (development).',
   mock: 'Simulator for training and testing; nothing is sent to KRA or Safaricom.',
 };
@@ -631,7 +634,7 @@ export function IntegrationsPage() {
     setError(null);
     setEtrDiscovery(null);
     setTremolDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'serial', comPort: 'COM3', baudRate: 115200, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'serial', comPort: 'COM3', baudRate: 115200, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : provider === 'meta_cloud' ? { phoneNumberId: '', businessAccountId: '', graphApiVersion: 'v27.0' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);

@@ -28,6 +28,18 @@ export async function timsDevicesForTill(branchId?: Types.ObjectId | null, tillI
   return rows.filter((c) => !seen.has(String(c._id)) && seen.add(String(c._id)));
 }
 
+function configBelongsToTill(cfg: Cfg, branchId: Types.ObjectId, tillId?: Types.ObjectId | null) {
+  const same = (a: unknown, b: unknown) => String(a) === String(b);
+  if ((cfg.tillIds ?? []).length) return Boolean(tillId && cfg.tillIds.some((id) => same(id, tillId)));
+  return !(cfg.branchIds ?? []).length || cfg.branchIds.some((id) => same(id, branchId));
+}
+
+async function waitForTimsDevice(saleId: Types.ObjectId, configId?: Types.ObjectId) {
+  await Sale.updateOne({ _id: saleId }, {
+    $set: { tims: { status: 'pending', ...(configId ? { configId } : {}), queuedWithoutService: true, attempts: 0, statusChangedAt: new Date() } },
+  });
+}
+
 async function nextInvoiceNo(configId: Types.ObjectId) {
   const c = await Counter.findOneAndUpdate({ key: `tims:invoice:${configId}` }, { $inc: { seq: 1 } }, { upsert: true, new: true });
   return c!.seq;
@@ -40,7 +52,19 @@ export async function queueSaleForTims(saleId: Types.ObjectId, branchId: Types.O
   if (!productIds.length || !(await Product.exists({ _id: { $in: productIds }, 'fiscal.doNotSend': { $ne: true }, 'etims.doNotSend': { $ne: true } }))) return;
   const allowed = await timsDevicesForTill(branchId, opts.tillId);
   const cfg = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find((c) => c.isDefault) ?? allowed[0];
-  if (!cfg) return;
+  if (!cfg) {
+    // If checkout selected a disabled control unit, pin the pending sale to it. It must not
+    // silently be signed by a different device when some other integration is enabled.
+    const selected = opts.configId ? await IntegrationConfig.findById(opts.configId) : null;
+    if (selected && (selected.kind === 'tims' || (selected.kind === 'etims' && selected.provider === 'etr')) && configBelongsToTill(selected, branchId, opts.tillId)) {
+      await waitForTimsDevice(saleId, selected._id);
+      return;
+    }
+    // No device is available. Keep the fiscal obligation on the sale without a worker job or a
+    // reserved CU counter. Enabling a matching TIMS integration lets the sweeper submit it.
+    await waitForTimsDevice(saleId);
+    return;
+  }
   const invoiceNo = await nextInvoiceNo(cfg._id);
   await Sale.updateOne({ _id: saleId }, { $set: { tims: { status: 'pending', configId: cfg._id, invcNo: invoiceNo, attempts: 0, statusChangedAt: new Date(), simulated: cfg.settings?.connection === 'simulator' } } });
   await enqueue('tims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `tims:sale:${saleId}` });
@@ -53,6 +77,10 @@ export async function queueReturnForTims(returnId: Types.ObjectId, sale: { _id: 
   if (!productIds.length || !(await Product.exists({ _id: { $in: productIds }, 'fiscal.doNotSend': { $ne: true }, 'etims.doNotSend': { $ne: true } }))) return;
   const cfg = await IntegrationConfig.findById(sale.tims.configId);
   if (!cfg || (cfg.kind !== 'tims' && !(cfg.kind === 'etims' && cfg.provider === 'etr'))) return;
+  if (!cfg.enabled) {
+    await SaleReturn.updateOne({ _id: returnId }, { $set: { tims: { status: 'pending', configId: cfg._id, queuedWithoutService: true, attempts: 0, statusChangedAt: new Date() } } });
+    return;
+  }
   const invoiceNo = await nextInvoiceNo(cfg._id);
   await SaleReturn.updateOne({ _id: returnId }, { $set: { tims: { status: 'pending', configId: cfg._id, invcNo: invoiceNo, attempts: 0, statusChangedAt: new Date() } } });
   await enqueue('tims.submit', { kind: 'return', id: String(returnId) }, { maxAttempts: 60, dedupeKey: `tims:return:${returnId}` });
@@ -78,13 +106,37 @@ function requireCuSignature(sig: any) {
 
 registerJob('tims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: string }) => {
   const model = timsModel(kind);
-  const doc: any = await model.findById(id).lean();
+  let doc: any = await model.findById(id).lean();
   if (!doc?.tims || !FISCAL_OPEN.includes(doc.tims.status)) return;
-  const cfg: Cfg | null = doc.tims.configId ? await IntegrationConfig.findById(doc.tims.configId) : null;
+  let cfg: Cfg | null = doc.tims.configId ? await IntegrationConfig.findById(doc.tims.configId) : null;
+  if (doc.tims.queuedWithoutService && cfg?.enabled) {
+    const assigned = {
+      ...(Number.isSafeInteger(doc.tims.invcNo) && doc.tims.invcNo > 0 ? {} : { invcNo: await nextInvoiceNo(cfg._id) }),
+      statusChangedAt: new Date(),
+    };
+    const result = await model.updateOne({ _id: id, 'tims.configId': cfg._id, 'tims.queuedWithoutService': true, 'tims.status': { $in: FISCAL_OPEN } }, {
+      $set: Object.fromEntries(Object.entries(assigned).map(([key, value]) => [`tims.${key}`, value])),
+      $unset: { 'tims.queuedWithoutService': 1 },
+    });
+    if (!result.modifiedCount) return;
+    doc = { ...doc, tims: { ...doc.tims, ...assigned, queuedWithoutService: false } };
+  } else if (!cfg && kind === 'sale' && doc.tims.queuedWithoutService) {
+    const ready = (await timsDevicesForTill(doc.branchId, doc.tillId))[0];
+    if (!ready) return;
+    const invcNo = await nextInvoiceNo(ready._id);
+    const assigned = { configId: ready._id, invcNo, statusChangedAt: new Date() };
+    const result = await model.updateOne({ _id: id, 'tims.queuedWithoutService': true, 'tims.configId': { $exists: false }, 'tims.status': { $in: FISCAL_OPEN } }, { $set: Object.fromEntries(Object.entries(assigned).map(([key, value]) => [`tims.${key}`, value])), $unset: { 'tims.queuedWithoutService': 1 } });
+    if (!result.modifiedCount) return;
+    doc = { ...doc, tims: { ...doc.tims, ...assigned, queuedWithoutService: false } };
+    cfg = ready;
+  }
   if (!cfg) {
+    if (doc.tims.queuedWithoutService) return;
     await model.updateOne({ _id: id }, { $set: { 'tims.status': 'failed', 'tims.error': 'The original TIMS control-unit configuration is unavailable.', 'tims.statusChangedAt': new Date() }, $unset: { 'tims.claimUntil': 1 } });
     return;
   }
+  // Turning an integration off pauses sending; the source sale and its fiscal snapshot remain pending.
+  if (!cfg.enabled) return;
   const now = new Date();
   const before: any = await model.findOneAndUpdate(
     { _id: id, 'tims.status': { $in: CLAIMABLE }, $or: [{ 'tims.claimUntil': null }, { 'tims.claimUntil': { $lt: now } }] },
@@ -124,6 +176,10 @@ registerJob('tims.submit', async ({ kind, id }: { kind: 'sale' | 'return'; id: s
       : await serializeTimsCreditNote(doc, invoiceNo, await Sale.findById(doc.saleId).lean());
     await withDeviceLock(cfg._id, LEASE_MS, async () => {
       entered = true;
+      if (!(await IntegrationConfig.exists({ _id: cfg._id, enabled: true }))) {
+        await model.updateOne({ _id: id, 'tims.status': 'processing' }, { $set: { 'tims.status': 'pending', 'tims.statusChangedAt': new Date() }, $unset: { 'tims.claimUntil': 1 } });
+        return;
+      }
       const maybeSent = previous === 'awaiting_confirmation' || previous === 'processing';
       const manuallyConfirmedNotSent = Boolean(doc.tims.resendConfirmedBy);
       if (maybeSent && !manuallyConfirmedNotSent) {
@@ -173,8 +229,13 @@ export async function sweepTimsQueue(now = new Date()) {
   const bucket = Math.floor(now.getTime() / (10 * 60_000));
   for (const kind of ['sale', 'return'] as const) {
     const model = timsModel(kind);
-    const open: any[] = await model.find({ 'tims.status': { $in: FISCAL_OPEN }, $or: [{ 'tims.claimUntil': null }, { 'tims.claimUntil': { $lt: now } }] }, { _id: 1 }).limit(500).lean();
+    const open: any[] = await model.find({ 'tims.status': { $in: FISCAL_OPEN }, $or: [{ 'tims.claimUntil': null }, { 'tims.claimUntil': { $lt: now } }] }, { _id: 1, branchId: 1, tillId: 1, tims: 1 }).limit(500).lean();
     for (const d of open) {
+      if (d.tims?.configId) {
+        if (!(await IntegrationConfig.exists({ _id: d.tims.configId, enabled: true }))) continue;
+      } else if (d.tims?.queuedWithoutService) {
+        if (!(await timsDevicesForTill(d.branchId, d.tillId)).length) continue;
+      } else continue;
       if (await Job.exists({ type: 'tims.submit', 'payload.id': String(d._id), status: { $in: ['queued', 'running'] } })) continue;
       await enqueue('tims.submit', { kind, id: String(d._id) }, { maxAttempts: 60, dedupeKey: `tims:${kind}:${d._id}:sweep:${bucket}` });
       queued++;
@@ -183,8 +244,27 @@ export async function sweepTimsQueue(now = new Date()) {
   return queued;
 }
 
-export async function hurryTimsQueue() {
-  await Job.updateMany({ type: 'tims.submit', status: 'queued' }, { $set: { runAt: new Date() } });
+export async function hurryTimsQueue(configId?: Types.ObjectId) {
+  const ids = configId ? [
+    ...(await Sale.find({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean()),
+    ...(await SaleReturn.find({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean()),
+  ].map((doc) => String(doc._id)) : undefined;
+  await Job.updateMany({ type: 'tims.submit', status: 'queued', ...(ids ? { 'payload.id': { $in: ids } } : {}) }, { $set: { runAt: new Date() } });
+}
+
+/** Remove waiting TIMS jobs while retaining the fiscal data on each sale for later resumption. */
+export async function pauseTimsQueue(configId: Types.ObjectId) {
+  const [sales, returns] = await Promise.all([
+    Sale.find({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean(),
+    SaleReturn.find({ 'tims.configId': configId, 'tims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean(),
+  ]);
+  const ids = [...sales, ...returns].map((doc) => String(doc._id));
+  if (!ids.length) return 0;
+  const result = await Job.updateMany({ type: 'tims.submit', status: 'queued', 'payload.id': { $in: ids } }, {
+    $set: { status: 'paused', lastError: 'TIMS integration disabled; fiscal submission will resume when re-enabled.', completedAt: new Date() },
+    $unset: { lockedUntil: 1 },
+  });
+  return result.modifiedCount;
 }
 
 export async function retryTimsDocument(kind: 'sale' | 'return', id: Types.ObjectId) {
@@ -193,6 +273,11 @@ export async function retryTimsDocument(kind: 'sale' | 'return', id: Types.Objec
   if (!doc?.tims) throw new IntegrationError('No TIMS fiscal record exists for this document.', 404, undefined, false);
   if (doc.tims.status === 'signed') throw new IntegrationError('This TIMS invoice is already fiscalized.', 409, undefined, false);
   if (doc.tims.status === 'requires_reconciliation' || doc.tims.status === 'awaiting_confirmation') throw new IntegrationError('This TIMS invoice may already have been recorded. Reconcile its control-unit status before retrying.', 409, undefined, false);
+  const cfg = doc.tims.configId ? await IntegrationConfig.findById(doc.tims.configId) : null;
+  if (!cfg?.enabled) {
+    await model.updateOne({ _id: id }, { $set: { 'tims.status': 'pending', 'tims.queuedWithoutService': true, 'tims.statusChangedAt': new Date() }, $unset: { 'tims.error': 1 } });
+    return;
+  }
   await model.updateOne({ _id: id }, { $set: { 'tims.status': 'pending', 'tims.statusChangedAt': new Date() }, $unset: { 'tims.error': 1 } });
   await enqueue('tims.submit', { kind, id: String(id) }, { maxAttempts: 60, dedupeKey: `tims:${kind}:${id}:manual:${Date.now()}` });
 }

@@ -16,10 +16,13 @@ import { Button, Card, ErrorBox, Field, Input, Loading, Modal, PageHeader, Selec
 
 export function SalesPage() {
   const nav = useNavigate();
+  const { can } = useAuth();
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
   const [from, setFrom] = useState('');
-  const list = useList(['sales'], '/sales', { page, q: q || undefined, from: from || undefined, limit: 25 });
+  const [cashierId, setCashierId] = useState('');
+  const cashiers = useQuery({ queryKey: ['sales-cashiers'], queryFn: () => api<{ data: { id: string; name: string }[] }>('/sales/cashiers').then((r) => r.data), enabled: can('sales.read.all') });
+  const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, cashierId: cashierId || undefined, limit: 25 });
   return (
     <div>
       <PageHeader title="Sales history" subtitle="Search by receipt number, M-Pesa reference or serial number" />
@@ -27,11 +30,13 @@ export function SalesPage() {
         <div className="flex flex-wrap gap-2 border-b border-ink-100 p-3 dark:border-ink-800">
           <Input className="max-w-xs" placeholder="Search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
           <Input type="date" className="max-w-[180px]" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          {can('sales.read.all') && <Select className="min-w-48" aria-label="Filter by cashier" value={cashierId} onChange={(e) => { setCashierId(e.target.value); setPage(1); }} options={[{ value: '', label: 'All cashiers' }, ...(cashiers.data ?? []).map((cashier) => ({ value: cashier.id, label: cashier.name }))]} />}
         </div>
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[
             { key: 'n', header: 'Receipt', render: (r: any) => <span className="font-medium">{receiptNumber(r.number)}</span> },
             { key: 'd', header: 'Date', render: (r: any) => dateTime(r.completedAt) },
+            { key: 'c', header: 'Cashier', render: (r: any) => r.cashierName ?? 'Unknown cashier' },
             { key: 'i', header: 'Items', render: (r: any) => r.lines.length },
             { key: 'p', header: 'Paid by', render: (r: any) => r.payments.map((p: any) => paymentLabel(p.method, p.provider)).join(', ') || '—' },
             { key: 't', header: 'Total', className: 'num', render: (r: any) => money(r.totalCents) },

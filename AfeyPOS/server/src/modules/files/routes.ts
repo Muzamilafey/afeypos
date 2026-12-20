@@ -13,6 +13,9 @@ import { parse } from '../../http/validate.js';
 import { requirePermission, signedIn } from '../../http/auth.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
+import { Applicant, Employee, EmployeeDocument, TrainingAssignment } from '../../models/index.js';
+import { assertBranchAccess } from '../../http/auth.js';
+import { forbidden } from '../../lib/errors.js';
 
 const TYPES: { ext: string; mime: string; magic: number[] }[] = [
   { ext: 'png', mime: 'image/png', magic: [0x89, 0x50, 0x4e, 0x47] },
@@ -37,7 +40,7 @@ export const mimeFor = (id: string) => TYPES.find((t) => id.endsWith(t.ext))?.mi
 
 const router = Router();
 
-router.post('/files', requirePermission('products.manage'), async (req, res) => {
+router.post('/files', requirePermission('products.manage', 'hr.manage'), async (req, res) => {
   const body = parse(z.object({ base64: z.string().min(8).max(Math.ceil((MAX_BYTES * 4) / 3) + 8), purpose: z.enum(['product_image', 'attachment']).default('product_image') }), req.body);
   const data = Buffer.from(body.base64, 'base64');
   if (data.length > MAX_BYTES) throw badRequest('File is larger than 3 MB');
@@ -56,6 +59,26 @@ router.get('/files/:id', signedIn('product photos, logos and attachments of this
   if (!/^[a-f0-9]{32}\.(png|jpg|webp|pdf)$/.test(id)) throw notFound('File');
   const file = path.join(tenantDir(String(req.tenant!._id)), id);
   if (!fs.existsSync(file)) throw notFound('File');
+  const [employeeDocument, applicant, training, employeePhoto] = await Promise.all([
+    EmployeeDocument.findOne({ fileId: id }).lean(), Applicant.findOne({ cvFileId: id }).lean(), TrainingAssignment.findOne({ certificateFileId: id }).lean(), Employee.findOne({ photoFileId: id }, { _id: 1, userId: 1, branchId: 1 }).lean(),
+  ]);
+  const docEmployeeId = employeeDocument?.employeeId ?? training?.employeeId ?? employeePhoto?._id;
+  if (docEmployeeId) {
+    const employee = employeePhoto && String(employeePhoto._id) === String(docEmployeeId) ? employeePhoto : await Employee.findById(docEmployeeId, { _id: 1, userId: 1, branchId: 1 }).lean();
+    if (employee) {
+      const self = String(employee.userId ?? '') === String(req.auth!.userId);
+      const manager = req.auth!.permissions.has('hr.manage') || req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin');
+      const ownerAdmin = req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin');
+      if (employeeDocument?.restricted && !ownerAdmin) throw forbidden('Only owners and business administrators may access this restricted HR document');
+      if (!self && !manager) throw forbidden('You do not have access to this employee document');
+      assertBranchAccess(req, employee.branchId);
+      await audit(req, { action: employeeDocument?.restricted ? 'hr.restricted_document_downloaded' : 'hr.employee_document_downloaded', entity: employeeDocument ? 'EmployeeDocument' : 'Employee', entityId: employeeDocument?._id ?? employee._id, details: { fileId: id } });
+    }
+  }
+  if (applicant) {
+    if (!req.auth!.permissions.has('hr.manage')) throw forbidden('Recruitment access is required to open a candidate CV');
+    await audit(req, { action: 'hr.applicant_cv_accessed', entity: 'Applicant', entityId: applicant._id, details: { fileId: id } });
+  }
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.type(TYPES.find((t) => id.endsWith(t.ext))!.mime).sendFile(file);

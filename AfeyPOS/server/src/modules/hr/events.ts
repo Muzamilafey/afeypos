@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose';
-import { PayrollRun, SalaryAdvance } from '../../models/index.js';
+import { EmployeeLoan, PayrollRun, SalaryAdvance } from '../../models/index.js';
 
 /** Called when an M-Pesa B2C payout is confirmed: marks the payslip (or advance) it paid. */
 export async function onPayoutSucceeded(p: { _id: Types.ObjectId; ref?: { type?: string | null; id?: Types.ObjectId | null } | null }) {
@@ -14,5 +14,8 @@ export async function onPayoutSucceeded(p: { _id: Types.ObjectId; ref?: { type?:
   }
   if (p.ref?.type === 'SalaryAdvance' && p.ref.id) {
     await SalaryAdvance.updateOne({ _id: p.ref.id, status: 'approved' }, { $set: { status: 'paid', paidAt: new Date() } });
+  }
+  if (p.ref?.type === 'EmployeeLoan' && p.ref.id) {
+    await EmployeeLoan.updateOne({ _id: p.ref.id, status: 'approved' }, { $set: { status: 'paid', paidAt: new Date() } });
   }
 }

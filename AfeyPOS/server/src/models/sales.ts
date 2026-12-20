@@ -11,6 +11,8 @@ const etimsSubmissionSchema = new Schema(
      */
     status: { type: String, enum: ['pending', 'processing', 'signed', 'rejected', 'failed', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation'], default: 'pending' },
     configId: ObjectId,
+    /** Keeps a sale bound to its chosen device while that integration is switched off. */
+    queuedWithoutService: { type: Boolean, default: false },
     invcNo: Number,
     /** Client-generated receipt sequence; separate from the fiscal invoice number. */
     rptNo: Number,
@@ -30,8 +32,6 @@ const etimsSubmissionSchema = new Schema(
     cuInvoiceNo: String,
     cuSerial: String,
     /** DigiTax asynchronous OSCU identifiers and the exact KRA response metadata. */
-    /** True when this sale is waiting unassigned for an eTIMS service to be enabled and ready. */
-    queuedWithoutService: { type: Boolean, default: false },
     traderInvoiceNumber: String,
     digitaxId: String,
     digitaxStatus: String,
@@ -71,6 +71,8 @@ const timsSubmissionSchema = new Schema(
   {
     status: { type: String, enum: ['pending', 'processing', 'signed', 'rejected', 'failed', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation'], default: 'pending' },
     configId: ObjectId,
+    /** Keeps a sale bound to its chosen control unit while that integration is switched off. */
+    queuedWithoutService: { type: Boolean, default: false },
     invcNo: Number,
     rptNo: Number,
     cuInvoiceNo: String,

@@ -56,7 +56,17 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
     Sale.find(filter).sort({ completedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     Sale.countDocuments(filter),
   ]);
-  res.json({ data, total, page: q.page, limit: q.limit });
+  const cashiers = new Map((await User.find({ _id: { $in: data.map((sale) => sale.cashierId).filter(Boolean) } }, { name: 1 }).lean()).map((user) => [String(user._id), user.name]));
+  res.json({ data: data.map((sale) => ({ ...sale, cashierName: cashiers.get(String(sale.cashierId)) ?? 'Unknown cashier' })), total, page: q.page, limit: q.limit });
+});
+
+router.get('/sales/cashiers', requirePermission('sales.read'), async (req, res) => {
+  const filter: Record<string, unknown> = { tenantId: req.tenant!._id };
+  if (!can(req, 'sales.read.all')) filter.cashierId = req.auth!.userId;
+  if (req.auth!.branchIds.length) filter.branchId = { $in: req.auth!.branchIds };
+  const cashierIds = await Sale.distinct('cashierId', filter);
+  const users = await User.find({ _id: { $in: cashierIds } }, { name: 1 }).sort({ name: 1 }).lean();
+  res.json({ data: users.map((user) => ({ id: user._id, name: user.name })) });
 });
 
 /** Finds a sale for a return from a scanned or typed receipt number (the receipt barcode is the number). */

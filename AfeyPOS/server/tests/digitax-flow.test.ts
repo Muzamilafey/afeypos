@@ -134,4 +134,63 @@ describe('DigiTax AfeyPOS flow (mocked API)', () => {
       fetchMock.mockRestore();
     }
   });
+
+  it('keeps sales made while the DigiTax integration is off out of the job queue, then submits on re-enable', async () => {
+    let salePosts = 0;
+    let remoteItem: Record<string, any> | null = null;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const method = String(init?.method ?? 'GET').toUpperCase();
+      if (url.pathname.endsWith('/etims-info')) return json({ data: { business_id: 'business-resume', tax_pin: 'P051234567X', branch_office_id: '00' } });
+      if (url.pathname.endsWith('/branches')) return json({ data: [{ id: '00', name: 'Main branch' }] });
+      if (url.pathname.endsWith('/items') && method === 'GET') return json({ data: [] });
+      if (url.pathname.endsWith('/items') && method === 'POST') {
+        remoteItem = { id: 'resume-item-1', status: 'COMPLETED', etims_item_code: 'KRA-RESUME-1', ...JSON.parse(String(init?.body)) };
+        return json({ data: remoteItem });
+      }
+      if (url.pathname.endsWith('/items/resume-item-1') && method === 'GET') return json({ data: remoteItem });
+      if (url.pathname.endsWith('/sales') && method === 'POST') {
+        salePosts += 1;
+        const body = JSON.parse(String(init?.body));
+        return json({ data: { id: 'resume-sale-1', status: 'COMPLETED', invoice_number: 'KRA-RESUME-1', receipt_number: 12, serial_number: 'DGT-RESUME', receipt_signature: 'KRA-RESUME-SIGN', internal_data: 'KRA-RESUME-DATA', etims_url: 'https://kra.example/resume', trader_invoice_number: body.trader_invoice_number } });
+      }
+      throw new Error(`Unexpected DigiTax resume request: ${method} ${url}`);
+    });
+
+    try {
+      const configured = await pos.post('/settings/integrations', {
+        kind: 'etims', provider: 'digitax', name: 'DigiTax pause/resume', environment: 'sandbox',
+        settings: { tin: 'P051234567X' }, secrets: { apiKey: 'sandbox-resume-key' }, tillIds: [tillId],
+      });
+      expect(configured.status).toBe(201);
+      const configId = configured.body.data.id;
+      expect((await pos.post(`/settings/integrations/${configId}/test`, {})).status).toBe(200);
+      const product = await createProduct(pos, {
+        name: 'DigiTax Resume Tea', sku: 'DIGITAX-RESUME-TEA', prices: { retail: 23200 }, taxRateBp: 1600,
+        etims: { itemClsCd: '5059690800', digitaxItemClassCode: '50596908', itemTyCd: '2', pkgUnitCd: 'NT', qtyUnitCd: 'U', originNationCd: 'KE' },
+        openingStock: [{ warehouseId, qty: 10 }],
+      });
+      await runJobs();
+      expect(remoteItem).toMatchObject({ id: 'resume-item-1', status: 'COMPLETED' });
+
+      expect((await pos.patch(`/settings/integrations/${configId}`, { enabled: false })).status).toBe(200);
+      const saleResponse = await pos.post('/sales', {
+        clientRequestId: rid(), tillId, etimsConfigId: configId, lines: [{ productId: product._id, qty: 1 }],
+        payments: [{ method: 'cash', amountCents: 23200, tenderedCents: 23200 }],
+      });
+      const saleId = saleResponse.body.data._id;
+      expect((await pos.get(`/sales/${saleId}`)).body.data.etims).toMatchObject({ status: 'pending', configId, queuedWithoutService: true });
+      expect((await pos.get(`/sales/${saleId}`)).body.data.etims.invcNo).toBeUndefined();
+      const queuedJobs = await runAsPlatform(() => Job.countDocuments({ tenantId, type: 'etims.submit', 'payload.id': String(saleId), status: { $in: ['queued', 'running'] } }));
+      expect(queuedJobs).toBe(0);
+      expect(salePosts).toBe(0);
+
+      expect((await pos.patch(`/settings/integrations/${configId}`, { enabled: true })).status).toBe(200);
+      await runJobs();
+      expect((await pos.get(`/sales/${saleId}`)).body.data.etims).toMatchObject({ status: 'signed', configId, digitaxStatus: 'COMPLETED', digitaxInvoiceNo: 'KRA-RESUME-1' });
+      expect(salePosts).toBe(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

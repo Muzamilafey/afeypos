@@ -33,3 +33,9 @@ The POS **People → Attendance** page shows the clock-in count and rate for eve
 ## PIN-only sign in
 
 PIN-only login identifies one staff member by a unique PIN within the business. New and changed PINs are indexed using a tenant-scoped keyed digest; the PIN itself remains stored only as a salted password hash. Existing PIN hashes cannot be converted or checked for collisions because their plaintext is not stored. Set or change each existing staff PIN under **Users → Staff access** to enable PIN-only login and establish unique PINs for the whole team. Duplicate PINs among indexed accounts are rejected.
+
+## Device events and corrections
+
+HR can register terminals with a serial number, network address, port and branch. CSV event imports retain each raw event by device and external event ID, then match employee numbers to normalized attendance records. Unmatched events stay pending for reconciliation. A vendor-specific direct polling adapter for ZKTeco K40 or Hikvision DS-K1A802MF-B is not enabled until the exact model protocol is verified; use the vendor export/CSV path for those devices.
+
+Employees can request a correction from **My work**. An HR user can also add or void a punch. The original attendance event is retained. A correction is applied to attendance calculations only after a different approver accepts it, and the requester cannot decide their own correction. Approved leave is excluded from roster missing-punch exceptions.

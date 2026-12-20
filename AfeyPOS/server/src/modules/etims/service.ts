@@ -69,6 +69,18 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
   return (await configsForTill('etims', branchId, tillId)).filter((cfg) => cfg.provider !== 'etr');
 }
 
+function configBelongsToTill(cfg: Cfg, branchId: Types.ObjectId, tillId?: Types.ObjectId | null) {
+  const same = (a: unknown, b: unknown) => String(a) === String(b);
+  if ((cfg.tillIds ?? []).length) return Boolean(tillId && cfg.tillIds.some((id) => same(id, tillId)));
+  return !(cfg.branchIds ?? []).length || cfg.branchIds.some((id) => same(id, branchId));
+}
+
+async function waitForEtimsService(saleId: Types.ObjectId, configId?: Types.ObjectId) {
+  await Sale.updateOne({ _id: saleId }, {
+    $set: { etims: { status: 'pending', ...(configId ? { configId } : {}), attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } },
+  });
+}
+
 function canReserveFiscalNumbers(cfg: Cfg) {
   try {
     if (cfg.provider === 'digitax') return Boolean(openSecrets(cfg).apiKey && cfg.settings?.digitaxBusinessId);
@@ -118,15 +130,20 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
   const cfg = opts.configId
     ? (requested && canReserveFiscalNumbers(requested) ? requested : null)
     : allowed.find(canReserveFiscalNumbers) ?? null;
+  // Excluded-only sales should never become fiscal work, including while all devices are disabled.
+  if (!(await saleHasSendableLine(saleId))) return;
   if (!cfg) {
-    if (opts.noServiceBehavior !== 'skip') {
-      await Sale.updateOne({ _id: saleId }, { $set: { etims: { status: 'pending', attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } } });
+    const selected = opts.configId ? await IntegrationConfig.findById(opts.configId) : null;
+    if (selected?.kind === 'etims' && selected.provider !== 'etr' && configBelongsToTill(selected, branchId, opts.tillId)) {
+      // Keep a disabled or temporarily incomplete selected integration pinned to this sale.
+      await waitForEtimsService(saleId, selected._id);
+    } else if (!opts.configId && opts.noServiceBehavior !== 'skip') {
+      await waitForEtimsService(saleId);
     }
     return;
   }
   // Product exclusions apply consistently to every fiscal provider. If every item is excluded,
   // the sale remains a normal POS sale and no empty fiscal document is queued.
-  if (!(await saleHasSendableLine(saleId))) return;
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
   const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('sale', saleId) : undefined;
@@ -141,6 +158,10 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
   if (!caps.modules.includes('etims') || !sale.etims?.invcNo) return;
   const cfg = sale.etims.configId ? await IntegrationConfig.findById(sale.etims.configId) : await etimsConfigForBranch(sale.branchId);
   if (!cfg) return;
+  if (!cfg.enabled) {
+    await SaleReturn.updateOne({ _id: returnId }, { $set: { etims: { status: 'pending', configId: cfg._id, attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } } });
+    return;
+  }
   const invcNo = await nextInvoiceNo(cfg._id);
   const rptNo = await nextReceiptNo(cfg._id);
   const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference('return', returnId) : undefined;
@@ -333,6 +354,29 @@ registerJob('etims.submit', async ({ kind, id, quickPoll }: { kind: 'sale' | 're
     doc.etims = { ...doc.etims, ...assigned, queuedWithoutService: false };
     cfg = ready;
   }
+  if (cfg && cfg.enabled && doc.etims.queuedWithoutService) {
+    if (!canReserveFiscalNumbers(cfg)) return;
+    const invcNo = Number.isSafeInteger(doc.etims.invcNo) && doc.etims.invcNo > 0 ? doc.etims.invcNo : await nextInvoiceNo(cfg._id);
+    const rptNo = Number.isSafeInteger(doc.etims.rptNo) && doc.etims.rptNo > 0 ? doc.etims.rptNo : await nextReceiptNo(cfg._id);
+    const traderInvoiceNumber = cfg.provider === 'digitax' ? digitaxTraderReference(kind, doc._id) : undefined;
+    const offlineUrl = cfg.provider === 'digitax' ? digitaxOfflineUrl(String(cfg.settings?.digitaxBusinessId ?? ''), String(traderInvoiceNumber ?? '')) : undefined;
+    const assigned = {
+      invcNo, rptNo, orgInvcNo: 0,
+      simulated: isEtimsSimulator(cfg),
+      ...(cfg.provider === 'digitax' ? { device: 'digitax', traderInvoiceNumber, digitaxStatus: 'PENDING', digitaxOfflineUrl: offlineUrl, qrUrl: offlineUrl } : {}),
+      ...(cfg.provider === 'etr' ? { device: 'etr' } : {}),
+      statusChangedAt: new Date(),
+    };
+    const result = await model.updateOne({ _id: id, 'etims.configId': cfg._id, 'etims.queuedWithoutService': true, 'etims.status': { $in: FISCAL_OPEN } }, {
+      $set: Object.fromEntries(Object.entries(assigned).map(([key, value]) => [`etims.${key}`, value])),
+      $unset: { 'etims.queuedWithoutService': 1 },
+    });
+    if (!result.modifiedCount) return;
+    doc.etims = { ...doc.etims, ...assigned, queuedWithoutService: false };
+  }
+  // Disabling the integration pauses fiscal submission. The sale remains pending on the document and
+  // is rediscovered by the sweeper once that original config is enabled again.
+  if (cfg && !cfg.enabled) return;
   const ref = { kind, id: doc._id, number: doc.number, invcNo: doc.etims.invcNo, branchId: doc.branchId, attempt: (doc.etims.attempts ?? 0) + 1 };
   if (!cfg) {
     if (doc.etims.queuedWithoutService) return;
@@ -364,6 +408,10 @@ registerJob('etims.submit', async ({ kind, id, quickPoll }: { kind: 'sale' | 're
     let mayHaveReached = Boolean(doc.etims.digitaxMayHaveReached);
     try {
       await withDeviceLock(cfg._id, LEASE_MS, async () => {
+        if (!(await IntegrationConfig.exists({ _id: cfg._id, enabled: true }))) {
+          await model.updateOne({ _id: id, 'etims.status': 'processing' }, { $set: { 'etims.status': 'pending', 'etims.statusChangedAt': new Date() }, $unset: { 'etims.claimUntil': 1 } });
+          return;
+        }
         const client = digitaxClientForConfig(cfg);
         const traderInvoiceNumber = String(doc.etims.traderInvoiceNumber || digitaxTraderReference(kind, doc._id));
         const at = new Date(kind === 'sale' ? (doc.completedAt ?? doc.createdAt ?? new Date()) : (doc.createdAt ?? new Date()));
@@ -537,6 +585,10 @@ registerJob('etims.submit', async ({ kind, id, quickPoll }: { kind: 'sale' | 're
   try {
     await withDeviceLock(cfg._id, LEASE_MS, async () => {
       entered = true;
+      if (!(await IntegrationConfig.exists({ _id: cfg._id, enabled: true }))) {
+        await model.updateOne({ _id: id, 'etims.status': 'processing' }, { $set: { 'etims.status': 'pending', 'etims.statusChangedAt': new Date() }, $unset: { 'etims.claimUntil': 1 } });
+        return;
+      }
       // Maybe sent before: ask the device first, never send blindly.
       const maybeSent = (prev === 'awaiting_confirmation' || prev === 'processing') && !doc.etims.resendConfirmedBy;
       if (maybeSent) {
@@ -622,8 +674,14 @@ export async function sweepFiscalQueue(now = new Date()) {
   const bucket = Math.floor(now.getTime() / (10 * 60_000));
   for (const kind of ['sale', 'return'] as const) {
     const model = fiscalModel(kind);
-    const open: any[] = await model.find({ 'etims.status': { $in: FISCAL_OPEN }, $or: [{ 'etims.claimUntil': null }, { 'etims.claimUntil': { $lt: now } }] }, { _id: 1, etims: 1 }).limit(500).lean();
+    const open: any[] = await model.find({ 'etims.status': { $in: FISCAL_OPEN }, $or: [{ 'etims.claimUntil': null }, { 'etims.claimUntil': { $lt: now } }] }, { _id: 1, etims: 1, branchId: 1, tillId: 1 }).limit(500).lean();
     for (const d of open) {
+      if (d.etims?.configId) {
+        const config = await IntegrationConfig.findOne({ _id: d.etims.configId, enabled: true });
+        if (!config || (d.etims?.queuedWithoutService && !canReserveFiscalNumbers(config))) continue;
+      } else if (d.etims?.queuedWithoutService) {
+        if (!(await etimsDevicesForTill(d.branchId, d.tillId)).some(canReserveFiscalNumbers)) continue;
+      } else continue;
       const active = await Job.exists({ type: 'etims.submit', 'payload.id': String(d._id), status: { $in: ['queued', 'running'] } });
       if (active) continue;
       await enqueue('etims.submit', { kind, id: String(d._id) }, { maxAttempts: 60, dedupeKey: `etims:${kind}:${d._id}:sweep:${bucket}` });
@@ -634,8 +692,27 @@ export async function sweepFiscalQueue(now = new Date()) {
 }
 
 /** A device just came back: send what is waiting for it now instead of at the next backoff. */
-export async function hurryFiscalQueue() {
-  await Job.updateMany({ type: 'etims.submit', status: 'queued' }, { $set: { runAt: new Date() } });
+export async function hurryFiscalQueue(configId?: Types.ObjectId) {
+  const ids = configId ? [
+    ...(await Sale.find({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean()),
+    ...(await SaleReturn.find({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean()),
+  ].map((doc) => String(doc._id)) : undefined;
+  await Job.updateMany({ type: 'etims.submit', status: 'queued', ...(ids ? { 'payload.id': { $in: ids } } : {}) }, { $set: { runAt: new Date() } });
+}
+
+/** Pause waiting jobs; the fiscal obligation remains on each sale/return and is swept on re-enable. */
+export async function pauseFiscalQueue(configId: Types.ObjectId) {
+  const [sales, returns] = await Promise.all([
+    Sale.find({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean(),
+    SaleReturn.find({ 'etims.configId': configId, 'etims.status': { $in: FISCAL_OPEN } }, { _id: 1 }).lean(),
+  ]);
+  const ids = [...sales, ...returns].map((doc) => String(doc._id));
+  if (!ids.length) return 0;
+  const result = await Job.updateMany({ type: 'etims.submit', status: 'queued', 'payload.id': { $in: ids } }, {
+    $set: { status: 'paused', lastError: 'eTIMS integration disabled; fiscal submission will resume when re-enabled.', completedAt: new Date() },
+    $unset: { lockedUntil: 1 },
+  });
+  return result.modifiedCount;
 }
 
 /** Registers (or updates) a product as an eTIMS item on every configured device. */

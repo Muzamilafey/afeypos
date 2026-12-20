@@ -30,7 +30,8 @@ router.get('/biometrics/devices', requirePermission('hardware.manage'), async (_
 
 /** Registers a bridge device; the returned key is shown once and configured in the bridge. */
 router.post('/biometrics/devices', requirePermission('hardware.manage'), async (req, res) => {
-  const body = parse(z.object({ name: z.string().trim().min(2).max(80), vendor: z.enum(['zkteco', 'secugen', 'simulator']), model: z.string().max(60).optional(), branchId: objectId.optional(), tillId: objectId.optional() }), req.body);
+  const body = parse(z.object({ name: z.string().trim().min(2).max(80), vendor: z.enum(['zkteco', 'hikvision', 'secugen', 'simulator', 'other']), model: z.string().max(60).optional(), serialNumber: z.string().trim().max(100).optional(), ipAddress: z.string().ip().optional(), port: z.number().int().min(1).max(65535).optional(), branchId: objectId.optional(), tillId: objectId.optional() }), req.body);
+  if (req.auth!.branchIds.length && (!body.branchId || !req.auth!.branchIds.some((id) => String(id) === String(body.branchId)))) throw forbidden('Choose one of your assigned branches');
   const key = randomToken(32);
   const d = new BiometricDevice({ ...body, keyEnc: 'pending' });
   d.keyEnc = encrypt(key, String(d._id));

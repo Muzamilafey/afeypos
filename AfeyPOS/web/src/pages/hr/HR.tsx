@@ -403,6 +403,9 @@ export function AttendancePage() {
   const toast = useToast();
   const [period, setPeriod] = useState(thisMonth());
   const q = useQuery({ queryKey: ['hr-attendance', period], queryFn: () => api<{ data: any[] }>('/hr/attendance', { query: { period } }).then((r) => r.data) });
+  const corrections = useQuery({ queryKey: ['hr-attendance-corrections'], queryFn: () => api<{ data: any[] }>('/hr/attendance/corrections').then((r) => r.data) });
+  const qc = useQueryClient();
+  const decideCorrection = (id: string, approve: boolean) => api(`/hr/attendance/corrections/${id}/decide`, { body: { approve } }).then(() => { toast.success(approve ? 'Correction approved' : 'Correction rejected'); void qc.invalidateQueries({ queryKey: ['hr-attendance-corrections'] }); void qc.invalidateQueries({ queryKey: ['hr-attendance', period] }); }).catch(toast.error);
   const ref = useRef<HTMLDivElement>(null);
   const rows = q.data ?? [];
   const clockedIn = rows.filter((r) => r.clockedInNow).length;
@@ -422,10 +425,18 @@ export function AttendancePage() {
         { key: 'rate', header: 'Rate', className: 'num', render: (r: any) => <Badge tone={r.attendanceRate >= 80 ? 'green' : r.attendanceRate >= 50 ? 'amber' : 'red'}>{r.attendanceRate}%</Badge> },
         { key: 'rostered', header: 'Rostered days', className: 'num', render: (r: any) => r.scheduledDays || '—' },
         { key: 'missing', header: 'No clock-in on roster', className: 'num', render: (r: any) => r.scheduledDays ? <Badge tone={r.missingPunchDays ? 'amber' : 'green'}>{r.missingPunchDays}</Badge> : '—' },
+        { key: 'leave', header: 'Approved leave', className: 'num', render: (r: any) => r.approvedLeaveDays || '—' },
         { key: 'roster-rate', header: 'Roster match', className: 'num', render: (r: any) => r.scheduledAttendanceRate == null ? '—' : `${r.scheduledAttendanceRate}%` },
         { key: 'h', header: 'Completed hours', className: 'num', render: (r: any) => r.hoursWorked },
         { key: 'c', header: 'Now', render: (r: any) => (r.clockedInNow ? <Badge tone="green">clocked in</Badge> : '') },
       ]} /></div>
+      <div className="mt-4"><Card title="Attendance corrections awaiting review"><DataTable rows={corrections.data ?? []} loading={corrections.isLoading} empty="No pending corrections" columns={[
+        { key: 'employee', header: 'Employee', render: (r: any) => `${r.employee?.name ?? 'Employee'} · ${r.employee?.employeeNo ?? ''}` },
+        { key: 'action', header: 'Change', render: (r: any) => `${r.action === 'add' ? `Add ${r.kind === 'clock_in' ? 'clock-in' : 'clock-out'}` : 'Void existing punch'}${r.at ? ` · ${date(r.at)}` : ''}` },
+        { key: 'reason', header: 'Reason', render: (r: any) => r.reason },
+        { key: 'requester', header: 'Requested by', render: (r: any) => r.requestedByName ?? '—' },
+        { key: 'decision', header: '', render: (r: any) => <div className="flex gap-1"><Button size="sm" onClick={() => decideCorrection(r._id, true)}>Approve</Button><Button size="sm" variant="secondary" onClick={() => decideCorrection(r._id, false)}>Reject</Button></div> },
+      ]} /></Card></div>
     </div>
   );
 }
@@ -537,4 +548,189 @@ function LineEditor({ runId, line, onClose, onSaved }: { runId: string; line: an
       <div className="mt-3"><ErrorBox error={error} /></div>
     </Modal>
   );
+}
+
+export function MyWorkPage() {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const work = useQuery({ queryKey: ['my-work'], queryFn: () => api<{ data: any }>('/hr/me').then((r) => r.data) });
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [correctionOpen, setCorrectionOpen] = useState(false);
+  const [advanceOpen, setAdvanceOpen] = useState(false);
+  const [loanOpen, setLoanOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
+  const [leave, setLeave] = useState<any>({ type: 'annual', from: '', to: '', reason: '' });
+  const [punch, setPunch] = useState<any>({ kind: 'clock_in', at: '', reason: '' });
+  const [advance, setAdvance] = useState<any>({ amount: '', installment: '', payMethod: 'cash', reason: '' });
+  const [loan, setLoan] = useState<any>({ amount: '', installment: '', payMethod: 'cash', reason: '' });
+  if (!work.data) return <Loading />;
+  const d = work.data;
+  const profile = d.profile;
+  const refresh = () => qc.invalidateQueries({ queryKey: ['my-work'] });
+  const send = async (path: string, body: unknown, success: string) => {
+    setBusy(true); setFormError(null);
+    try { await api(path, { body }); toast.success(success); setLeaveOpen(false); setCorrectionOpen(false); setAdvanceOpen(false); setLoanOpen(false); refresh(); }
+    catch (err) { setFormError(err); }
+    finally { setBusy(false); }
+  };
+  const clock = async () => {
+    setBusy(true);
+    const submit = async (coordinates?: { latitude: number; longitude: number }) => {
+      try { const result = await api<{ data: { kind: string } }>('/hr/me/clock', { body: coordinates ?? {} }); toast.success(result.data.kind === 'clock_in' ? 'Clocked in' : 'Clocked out'); refresh(); }
+      catch (err) { toast.error(err); }
+      finally { setBusy(false); }
+    };
+    if (!navigator.geolocation) { await submit(); return; }
+    navigator.geolocation.getCurrentPosition((p) => void submit({ latitude: p.coords.latitude, longitude: p.coords.longitude }), () => void submit(), { enableHighAccuracy: false, timeout: 7000, maximumAge: 120_000 });
+  };
+  return <div>
+    <PageHeader title="My work" subtitle={`${profile.name} · ${profile.employeeNo}${profile.jobTitle ? ` · ${profile.jobTitle}` : ''}`} actions={<Button loading={busy} onClick={clock}>{d.attendance?.summary?.open ? 'Clock out' : 'Clock in'}</Button>} />
+    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <Stat label="Annual leave available" value={`${d.leave.available} days`} hint={`${d.leave.pending} days pending`} />
+      <Stat label="Hours this month" value={`${d.attendance?.summary?.hours ?? 0}`} hint={`${d.attendance?.summary?.days ?? 0} days with a punch`} />
+      <Stat label="Clock status" value={d.attendance?.summary?.open ? 'On shift' : 'Off shift'} />
+      <Stat label="Current schedule" value={d.schedules?.[0]?.templateSnapshot?.name ?? 'No schedule assigned'} />
+    </div>
+    <div className="mb-4 flex flex-wrap gap-2">
+      <Button variant="secondary" onClick={() => { setLeave({ type: 'annual', from: '', to: '', reason: '' }); setLeaveOpen(true); }}>Apply for leave</Button>
+      <Button variant="secondary" onClick={() => { setPunch({ kind: 'clock_in', at: new Date().toISOString().slice(0, 16), reason: '' }); setCorrectionOpen(true); }}>Request punch correction</Button>
+      <Button variant="secondary" onClick={() => { setAdvance({ amount: '', installment: '', payMethod: 'cash', reason: '' }); setAdvanceOpen(true); }}>Request advance</Button>
+      <Button variant="secondary" onClick={() => { setLoan({ amount: '', installment: '', payMethod: 'cash', reason: '' }); setLoanOpen(true); }}>Request loan</Button>
+    </div>
+      <div className="grid gap-4 xl:grid-cols-2">
+      <Card title="Recent attendance"><DataTable rows={d.attendance?.events ?? []} empty="No attendance recorded this month" columns={[
+        { key: 'at', header: 'Date and time', render: (r: any) => date(r.at) }, { key: 'kind', header: 'Event', render: (r: any) => r.kind === 'clock_in' ? 'Clock in' : 'Clock out' }, { key: 'method', header: 'Method', render: (r: any) => r.method ?? 'Terminal' },
+      ]} /></Card>
+      <Card title="Leave requests"><DataTable rows={d.leaveRequests ?? []} empty="No leave requests yet" columns={[
+        { key: 'range', header: 'Dates', render: (r: any) => `${date(r.from)} – ${date(r.to)}` }, { key: 'type', header: 'Type', render: (r: any) => r.type }, { key: 'days', header: 'Days', render: (r: any) => r.days }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
+      ]} /></Card>
+      <Card title="Payslips"><DataTable rows={d.payslips ?? []} empty="Approved payslips will appear here" columns={[
+        { key: 'period', header: 'Period', render: (r: any) => r.period }, { key: 'gross', header: 'Gross', className: 'num', render: (r: any) => money(r.grossCents) }, { key: 'net', header: 'Net pay', className: 'num', render: (r: any) => money(r.netCents) }, { key: 'print', header: '', render: (r: any) => <Button size="sm" variant="secondary" onClick={() => openPrintable(`/hr/me/payslips/${r.runId}`)}>View</Button> },
+      ]} /></Card>
+      <Card title="Advances and loans"><DataTable rows={[...(d.advances ?? []).map((x: any) => ({ ...x, kind: 'Advance', outstandingCents: x.amountCents - x.recoveredCents })), ...(d.loans ?? []).map((x: any) => ({ ...x, kind: 'Loan', outstandingCents: x.principalCents - x.repaidCents }))]} empty="No advances or loans" columns={[
+        { key: 'number', header: 'Reference', render: (r: any) => `${r.kind} ${r.number}` }, { key: 'amount', header: 'Amount', className: 'num', render: (r: any) => money(r.amountCents ?? r.principalCents) }, { key: 'balance', header: 'Balance', className: 'num', render: (r: any) => money(r.outstandingCents) }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
+      ]} /></Card>
+      <Card title="Assigned assets"><DataTable rows={d.assets ?? []} empty="No assets assigned" columns={[
+        { key: 'name', header: 'Asset', render: (r: any) => r.name }, { key: 'category', header: 'Type', render: (r: any) => r.category }, { key: 'serial', header: 'Serial number', render: (r: any) => r.serialNumber ?? '—' }, { key: 'condition', header: 'Condition', render: (r: any) => r.condition },
+      ]} /></Card>
+      <Card title="Approved overtime"><DataTable rows={(d.requests ?? []).filter((r: any) => r.type === 'overtime')} empty="No overtime requests yet" columns={[
+        { key: 'when', header: 'Date', render: (r: any) => date(r.effectiveAt) }, { key: 'hours', header: 'Hours', render: (r: any) => r.hours ?? '—' }, { key: 'amount', header: 'Approved pay', className: 'num', render: (r: any) => r.status === 'approved' ? money(r.amountCents) : '—' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
+      ]} /></Card>
+      <Card title="Performance reviews"><DataTable rows={d.reviews ?? []} empty="Submitted reviews will appear here" columns={[
+        { key: 'range', header: 'Period', render: (r: any) => `${date(r.periodStart)} – ${date(r.periodEnd)}` }, { key: 'feedback', header: 'Feedback', render: (r: any) => r.feedback || '—' }, { key: 'ack', header: '', render: (r: any) => r.status === 'submitted' && <Button size="sm" variant="secondary" onClick={() => api(`/hr/me/reviews/${r._id}/acknowledge`, { body: {} }).then(refresh).catch(toast.error)}>Acknowledge</Button> },
+      ]} /></Card>
+      <Card title="Company announcements"><div className="space-y-3">{(d.announcements ?? []).length ? d.announcements.map((a: any) => <article key={a._id} className="rounded border border-ink-100 p-3 dark:border-ink-800"><h3 className="font-semibold">{a.title}</h3><p className="mt-1 whitespace-pre-wrap text-sm text-ink-600 dark:text-ink-300">{a.body}</p></article>) : <p className="text-sm text-ink-500">No current announcements.</p>}</div></Card>
+      <Card title="Training"><DataTable rows={d.training ?? []} empty="No training assigned" columns={[
+        { key: 'course', header: 'Course', render: (r: any) => String(r.courseId) }, { key: 'due', header: 'Due', render: (r: any) => r.dueAt ? date(r.dueAt) : '—' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
+      ]} /></Card>
+    </div>
+    {leaveOpen && <Modal open onClose={() => setLeaveOpen(false)} title="Apply for leave" footer={<Button loading={busy} disabled={!leave.from || !leave.to} onClick={() => void send('/hr/me/leave', { ...leave, reason: leave.reason || undefined }, 'Leave request submitted')}>Submit request</Button>}>
+      <div className="grid gap-3 sm:grid-cols-2"><Field label="Leave type"><Select value={leave.type} onChange={(e) => setLeave({ ...leave, type: e.target.value })} options={['annual', 'sick', 'maternity', 'paternity', 'compassionate', 'unpaid'].map((x) => ({ value: x, label: x[0]!.toUpperCase() + x.slice(1) }))} /></Field><Field label="Reason"><Input value={leave.reason} onChange={(e) => setLeave({ ...leave, reason: e.target.value })} /></Field><Field label="From"><Input type="date" value={leave.from} onChange={(e) => setLeave({ ...leave, from: e.target.value })} /></Field><Field label="To"><Input type="date" value={leave.to} onChange={(e) => setLeave({ ...leave, to: e.target.value })} /></Field></div><ErrorBox error={formError} />
+    </Modal>}
+    {correctionOpen && <Modal open onClose={() => setCorrectionOpen(false)} title="Request attendance correction" footer={<Button loading={busy} disabled={!punch.at || punch.reason.trim().length < 8} onClick={() => void send('/hr/me/corrections', { action: 'add', kind: punch.kind, at: new Date(punch.at).toISOString(), reason: punch.reason }, 'Correction sent for manager review')}>Submit</Button>}>
+      <div className="grid gap-3 sm:grid-cols-2"><Field label="Punch"><Select value={punch.kind} onChange={(e) => setPunch({ ...punch, kind: e.target.value })} options={[{ value: 'clock_in', label: 'Clock in' }, { value: 'clock_out', label: 'Clock out' }]} /></Field><Field label="Date and time"><Input type="datetime-local" value={punch.at} onChange={(e) => setPunch({ ...punch, at: e.target.value })} /></Field><Field label="Reason"><Input value={punch.reason} onChange={(e) => setPunch({ ...punch, reason: e.target.value })} /></Field></div><ErrorBox error={formError} />
+    </Modal>}
+    {advanceOpen && <Modal open onClose={() => setAdvanceOpen(false)} title="Request salary advance" footer={<Button loading={busy} disabled={!advance.amount || advance.reason.trim().length < 3} onClick={() => void send('/hr/me/advance', { amountCents: Math.round(Number(advance.amount) * 100), installmentCents: advance.installment ? Math.round(Number(advance.installment) * 100) : undefined, payMethod: advance.payMethod, reason: advance.reason }, 'Advance request submitted')}>Submit</Button>}>
+      <div className="grid gap-3 sm:grid-cols-2"><Field label="Amount (KES)"><Input type="number" min="1" value={advance.amount} onChange={(e) => setAdvance({ ...advance, amount: e.target.value })} /></Field><Field label="Monthly instalment (KES)"><Input type="number" min="1" value={advance.installment} onChange={(e) => setAdvance({ ...advance, installment: e.target.value })} /></Field><Field label="Reason"><Input value={advance.reason} onChange={(e) => setAdvance({ ...advance, reason: e.target.value })} /></Field></div><ErrorBox error={formError} />
+    </Modal>}
+    {loanOpen && <Modal open onClose={() => setLoanOpen(false)} title="Request employee loan" footer={<Button loading={busy} disabled={!loan.amount || !loan.installment || loan.reason.trim().length < 8} onClick={() => void send('/hr/me/loan', { principalCents: Math.round(Number(loan.amount) * 100), installmentCents: Math.round(Number(loan.installment) * 100), payMethod: loan.payMethod, reason: loan.reason }, 'Loan request submitted')}>Submit</Button>}>
+      <div className="grid gap-3 sm:grid-cols-2"><Field label="Loan amount (KES)"><Input type="number" min="1" value={loan.amount} onChange={(e) => setLoan({ ...loan, amount: e.target.value })} /></Field><Field label="Monthly instalment (KES)"><Input type="number" min="1" value={loan.installment} onChange={(e) => setLoan({ ...loan, installment: e.target.value })} /></Field><Field label="Reason"><Input value={loan.reason} onChange={(e) => setLoan({ ...loan, reason: e.target.value })} /></Field></div><ErrorBox error={formError} />
+    </Modal>}
+  </div>;
+}
+
+export function HROperationsPage({ feature }: { feature: 'recruitment' | 'performance' | 'assets' | 'training' | 'settings' }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const locs = useLocations();
+  const employees = useList(['hr', 'employee-picker'], '/hr/employees', { status: 'active', limit: 500 }, feature !== 'settings');
+  const vacancyQ = useQuery({ queryKey: ['hr-vacancies'], queryFn: () => api<{ data: any[] }>('/hr/vacancies').then((r) => r.data), enabled: feature === 'recruitment' });
+  const applicantQ = useQuery({ queryKey: ['hr-applicants'], queryFn: () => api<{ data: any[] }>('/hr/applicants').then((r) => r.data), enabled: feature === 'recruitment' });
+  const reviewQ = useQuery({ queryKey: ['hr-reviews'], queryFn: () => api<{ data: any[] }>('/hr/reviews').then((r) => r.data), enabled: feature === 'performance' });
+  const assetQ = useQuery({ queryKey: ['hr-assets'], queryFn: () => api<{ data: any[] }>('/hr/assets').then((r) => r.data), enabled: feature === 'assets' });
+  const trainingQ = useQuery({ queryKey: ['hr-training'], queryFn: () => api<{ data: any }>('/hr/training').then((r) => r.data), enabled: feature === 'training' });
+  const modulesQ = useQuery({ queryKey: ['hr-modules'], queryFn: () => api<{ data: any[] }>('/hr/modules').then((r) => r.data), enabled: feature === 'settings' });
+  const rulesQ = useQuery({ queryKey: ['hr-payroll-rules'], queryFn: () => api<any>('/hr/payroll/rules').then((r) => r), enabled: feature === 'settings' && can('payroll.manage') });
+  const [form, setForm] = useState<any>({});
+  const [rulesText, setRulesText] = useState('');
+  const [sourceNote, setSourceNote] = useState('');
+  const [ruleFrom, setRuleFrom] = useState(thisMonth());
+  const [ruleTo, setRuleTo] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['hr-vacancies'] }); void qc.invalidateQueries({ queryKey: ['hr-applicants'] });
+    void qc.invalidateQueries({ queryKey: ['hr-reviews'] }); void qc.invalidateQueries({ queryKey: ['hr-assets'] });
+    void qc.invalidateQueries({ queryKey: ['hr-training'] }); void qc.invalidateQueries({ queryKey: ['hr-modules'] });
+  };
+  const run = async (path: string, body: unknown, success: string, method = 'POST') => {
+    setError(null);
+    try { await api(path, { method, body }); toast.success(success); setForm({}); refresh(); }
+    catch (err) { setError(err); }
+  };
+  const title: Record<typeof feature, string> = { recruitment: 'Recruitment', performance: 'Performance', assets: 'Employee assets', training: 'Training and certification', settings: 'HR settings' };
+  return <div>
+    <PageHeader title={title[feature]} subtitle="Manage employee programs and keep an auditable record of decisions." />
+    {feature === 'recruitment' && <div className="space-y-4">
+      <Card title="Open a vacancy"><div className="grid gap-3 sm:grid-cols-2"><Field label="Role"><Input value={form.title ?? ''} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field><Field label="Department"><Input value={form.department ?? ''} onChange={(e) => setForm({ ...form, department: e.target.value })} /></Field><Field label="Branch"><Select value={form.branchId ?? ''} onChange={(e) => setForm({ ...form, branchId: e.target.value })} options={(locs.data?.branches ?? []).map((b: any) => ({ value: b._id, label: b.name }))} placeholder="All branches" /></Field><Field label="Description and requirements"><Input value={form.description ?? ''} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field></div><Button className="mt-3" disabled={!form.title} onClick={() => void run('/hr/vacancies', { ...form, branchId: form.branchId || undefined }, 'Vacancy created')}>Create vacancy</Button></Card>
+      <Card title="Record an applicant"><div className="grid gap-3 sm:grid-cols-2"><Field label="Name"><Input value={form.applicantName ?? ''} onChange={(e) => setForm({ ...form, applicantName: e.target.value })} /></Field><Field label="Email"><Input value={form.email ?? ''} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field><Field label="Phone"><Input value={form.phone ?? ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field><Field label="Vacancy"><Select value={form.vacancyId ?? ''} onChange={(e) => setForm({ ...form, vacancyId: e.target.value })} options={(vacancyQ.data ?? []).map((v: any) => ({ value: v._id, label: v.title }))} placeholder="General application" /></Field></div><Button className="mt-3" disabled={!form.applicantName} onClick={() => void run('/hr/applicants', { name: form.applicantName, email: form.email || undefined, phone: form.phone || undefined, vacancyId: form.vacancyId || undefined }, 'Applicant added')}>Add applicant</Button></Card>
+      <Card title="Vacancies"><DataTable rows={vacancyQ.data ?? []} loading={vacancyQ.isLoading} empty="No vacancies" columns={[{ key: 'title', header: 'Role', render: (r: any) => r.title }, { key: 'dept', header: 'Department', render: (r: any) => r.department ?? '—' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> }, { key: 'close', header: '', render: (r: any) => r.status === 'open' && <Button size="sm" variant="secondary" onClick={() => void run(`/hr/vacancies/${r._id}`, { status: 'closed' }, 'Vacancy closed', 'PATCH')}>Close</Button> }]} /></Card>
+      <Card title="Applicants"><DataTable rows={applicantQ.data ?? []} loading={applicantQ.isLoading} empty="No applicants" columns={[{ key: 'name', header: 'Candidate', render: (r: any) => <div>{r.name}<div className="text-xs text-ink-500">{r.email ?? r.phone ?? ''}</div></div> }, { key: 'role', header: 'Vacancy', render: (r: any) => r.vacancyTitle ?? 'General' }, { key: 'stage', header: 'Stage', render: (r: any) => <Select aria-label="Applicant stage" value={r.stage} onChange={(e) => void run(`/hr/applicants/${r._id}`, { stage: e.target.value }, 'Candidate stage updated', 'PATCH')} options={['applied', 'screening', 'interview', 'offer', 'hired', 'rejected'].map((s) => ({ value: s, label: s }))} /> }, { key: 'hire', header: '', render: (r: any) => !['hired', 'rejected'].includes(r.stage) && <Button size="sm" onClick={() => void run(`/hr/applicants/${r._id}/hire`, { name: r.name, email: r.email, phone: r.phone, rateCents: 0, payType: 'monthly', payMethod: 'cash', employmentType: 'permanent' }, 'Employee record created')}>Hire</Button> }]} /></Card>
+    </div>}
+    {feature === 'performance' && <div className="space-y-4"><Card title="Create a performance review"><div className="grid gap-3 sm:grid-cols-2"><Field label="Employee"><Select value={form.employeeId ?? ''} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} options={(employees.data?.data ?? []).map((e: any) => ({ value: e._id, label: `${e.name} · ${e.employeeNo}` }))} placeholder="Choose employee" /></Field><Field label="Review start"><Input type="date" value={form.periodStart ?? ''} onChange={(e) => setForm({ ...form, periodStart: e.target.value })} /></Field><Field label="Review end"><Input type="date" value={form.periodEnd ?? ''} onChange={(e) => setForm({ ...form, periodEnd: e.target.value })} /></Field><Field label="Goal / KPI"><Input value={form.target ?? ''} onChange={(e) => setForm({ ...form, target: e.target.value })} /></Field><Field label="Rating (1–5)"><Input type="number" min="1" max="5" value={form.rating ?? ''} onChange={(e) => setForm({ ...form, rating: e.target.value })} /></Field><Field label="Supervisor feedback"><Input value={form.feedback ?? ''} onChange={(e) => setForm({ ...form, feedback: e.target.value })} /></Field><Field label="Recommendation"><Select value={form.recommendation ?? 'none'} onChange={(e) => setForm({ ...form, recommendation: e.target.value })} options={['none', 'development', 'promotion', 'disciplinary_review'].map((x) => ({ value: x, label: x.replace('_', ' ') }))} /></Field></div><Button className="mt-3" disabled={!form.employeeId || !form.periodStart || !form.periodEnd} onClick={() => void run('/hr/reviews', { employeeId: form.employeeId, periodStart: form.periodStart, periodEnd: form.periodEnd, feedback: form.feedback || undefined, recommendation: form.recommendation || 'none', targets: form.target ? [{ title: form.target, rating: Number(form.rating) || undefined }] : [], status: 'submitted' }, 'Review submitted for employee acknowledgement')}>Submit review</Button></Card><Card title="Reviews"><DataTable rows={reviewQ.data ?? []} loading={reviewQ.isLoading} empty="No reviews" columns={[{ key: 'employee', header: 'Employee', render: (r: any) => (employees.data?.data ?? []).find((e: any) => e._id === r.employeeId)?.name ?? String(r.employeeId) }, { key: 'period', header: 'Period', render: (r: any) => `${date(r.periodStart)} – ${date(r.periodEnd)}` }, { key: 'feedback', header: 'Feedback', render: (r: any) => r.feedback ?? '—' }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> }]} /></Card></div>}
+    {feature === 'assets' && <div className="space-y-4"><Card title="Assign company property"><div className="grid gap-3 sm:grid-cols-2"><Field label="Employee"><Select value={form.employeeId ?? ''} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} options={(employees.data?.data ?? []).map((e: any) => ({ value: e._id, label: `${e.name} · ${e.employeeNo}` }))} placeholder="Choose employee" /></Field><Field label="Asset name"><Input value={form.name ?? ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><Field label="Category"><Input value={form.category ?? ''} onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Phone, laptop, uniform…" /></Field><Field label="Serial number"><Input value={form.serialNumber ?? ''} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} /></Field><Field label="Condition"><Select value={form.condition ?? 'good'} onChange={(e) => setForm({ ...form, condition: e.target.value })} options={['new', 'good', 'fair', 'damaged', 'lost'].map((x) => ({ value: x, label: x }))} /></Field></div><Button className="mt-3" disabled={!form.employeeId || !form.name || !form.category} onClick={() => void run('/hr/assets', { ...form, serialNumber: form.serialNumber || undefined }, 'Asset assigned')}>Assign asset</Button></Card><Card title="Asset register"><DataTable rows={assetQ.data ?? []} loading={assetQ.isLoading} empty="No assets assigned" columns={[{ key: 'employee', header: 'Employee', render: (r: any) => r.employee?.name ?? '—' }, { key: 'name', header: 'Asset', render: (r: any) => r.name }, { key: 'serial', header: 'Serial', render: (r: any) => r.serialNumber ?? '—' }, { key: 'condition', header: 'Condition', render: (r: any) => r.condition }, { key: 'return', header: '', render: (r: any) => !r.returnedAt && <Button size="sm" variant="secondary" onClick={() => void run(`/hr/assets/${r._id}`, { returnedAt: new Date().toISOString() }, 'Asset return recorded', 'PATCH')}>Record return</Button> }]} /></Card></div>}
+    {feature === 'training' && <div className="space-y-4"><Card title="Create a training course"><div className="grid gap-3 sm:grid-cols-2"><Field label="Course title"><Input value={form.title ?? ''} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field><Field label="Provider"><Input value={form.provider ?? ''} onChange={(e) => setForm({ ...form, provider: e.target.value })} /></Field><Field label="Description"><Input value={form.description ?? ''} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field></div><Button className="mt-3" disabled={!form.title} onClick={() => void run('/hr/training/courses', { ...form, provider: form.provider || undefined, description: form.description || undefined }, 'Training course created')}>Create course</Button></Card><Card title="Assign a course"><div className="grid gap-3 sm:grid-cols-2"><Field label="Employee"><Select value={form.employeeId ?? ''} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} options={(employees.data?.data ?? []).map((e: any) => ({ value: e._id, label: `${e.name} · ${e.employeeNo}` }))} placeholder="Choose employee" /></Field><Field label="Course"><Select value={form.courseId ?? ''} onChange={(e) => setForm({ ...form, courseId: e.target.value })} options={(trainingQ.data?.courses ?? []).map((c: any) => ({ value: c._id, label: c.title }))} placeholder="Choose course" /></Field></div><Button className="mt-3" disabled={!form.employeeId || !form.courseId} onClick={() => void run('/hr/training/assign', { employeeId: form.employeeId, courseId: form.courseId }, 'Course assigned')}>Assign</Button></Card><Card title="Assignments"><DataTable rows={trainingQ.data?.assignments ?? []} loading={trainingQ.isLoading} empty="No training assignments" columns={[{ key: 'employee', header: 'Employee', render: (r: any) => r.employee?.name ?? '—' }, { key: 'course', header: 'Course', render: (r: any) => trainingQ.data?.courses?.find((c: any) => c._id === r.courseId)?.title ?? '—' }, { key: 'status', header: 'Progress', render: (r: any) => <Select value={r.status} onChange={(e) => void run(`/hr/training/assignments/${r._id}`, { status: e.target.value }, 'Training progress saved', 'PATCH')} options={['assigned', 'in_progress', 'completed', 'waived'].map((s) => ({ value: s, label: s.replace('_', ' ') }))} /> }]} /></Card></div>}
+    {feature === 'settings' && <div className="space-y-4">
+      <Card title="Optional HR modules"><DataTable rows={modulesQ.data ?? []} loading={modulesQ.isLoading} columns={[{ key: 'name', header: 'Module', render: (r: any) => r.key.replace('_', ' ') }, { key: 'enabled', header: 'Enabled', render: (r: any) => <Checkbox label={r.enabled ? 'On' : 'Off'} checked={r.enabled} onChange={(v) => void run(`/hr/modules/${r.key}`, { enabled: v }, `${r.key} ${v ? 'enabled' : 'disabled'}`, 'PATCH')} /> }]} /></Card>
+      {can('payroll.manage') && <Card title="Effective-dated Kenya statutory rules"><p className="mb-3 text-sm text-ink-500">Draft a rules snapshot with the effective month and source. Activation needs payroll approval by a different person. Approved payroll runs keep their own rules snapshot.</p><div className="grid gap-3 sm:grid-cols-2"><Field label="Effective from"><Input type="month" value={ruleFrom} onChange={(e) => setRuleFrom(e.target.value)} /></Field><Field label="Effective to (optional)"><Input type="month" value={ruleTo} onChange={(e) => setRuleTo(e.target.value)} /></Field><Field label="Source / legal reference"><Input value={sourceNote} onChange={(e) => setSourceNote(e.target.value)} placeholder="Official notice, regulation or date checked" /></Field></div><Field className="mt-3" label="Rules JSON"><textarea className="input min-h-64 font-mono text-xs" value={rulesText || (rulesQ.data?.current ? JSON.stringify(rulesQ.data.current, null, 2) : '')} onChange={(e) => setRulesText(e.target.value)} /></Field><Button className="mt-3" disabled={!sourceNote.trim() || !ruleFrom} onClick={async () => { try { const rules = JSON.parse(rulesText || JSON.stringify(rulesQ.data.current)); await api('/hr/payroll/rules', { body: { effectiveFrom: ruleFrom, effectiveTo: ruleTo || undefined, sourceNote, rules } }); setSourceNote(''); setRulesText(''); await qc.invalidateQueries({ queryKey: ['hr-payroll-rules'] }); toast.success('Rules saved as draft'); } catch (err) { setError(err); } }}>Save draft rules</Button><ErrorBox error={error} /><div className="mt-4"><DataTable rows={rulesQ.data?.data ?? []} loading={rulesQ.isLoading} empty="No custom rule sets" columns={[{ key: 'name', header: 'Rule set', render: (r: any) => r.name }, { key: 'effective', header: 'Effective', render: (r: any) => `${r.effectiveFrom} – ${r.effectiveTo ?? 'ongoing'}` }, { key: 'status', header: 'Status', render: (r: any) => <StatusBadge status={r.status} /> }, { key: 'activate', header: '', render: (r: any) => r.status === 'draft' && can('payroll.approve') && <Button size="sm" onClick={() => void run(`/hr/payroll/rules/${r._id}/activate`, {}, 'Statutory rule set activated')}>Activate</Button> }]} /></div></Card>}
+    </div>}
+  </div>;
+}
+
+export function BiometricDevicesPage() {
+  const toast = useToast(); const qc = useQueryClient(); const locs = useLocations();
+  const q = useQuery({ queryKey: ['biometric-devices'], queryFn: () => api<{ data: any[] }>('/biometrics/devices').then((r) => r.data) });
+  const [form, setForm] = useState<any>({ name: '', vendor: 'zkteco', model: '', branchId: '', serialNumber: '', ipAddress: '', port: '' });
+  const [deviceKey, setDeviceKey] = useState(''); const [deviceId, setDeviceId] = useState(''); const [busy, setBusy] = useState(false);
+  const register = async () => {
+    setBusy(true);
+    try { const r = await api<{ data: any }>('/biometrics/devices', { body: { ...form, branchId: form.branchId || undefined, model: form.model || undefined, serialNumber: form.serialNumber || undefined, ipAddress: form.ipAddress || undefined, port: form.port ? Number(form.port) : undefined } }); setDeviceKey(r.data.deviceKey); toast.success('Device bridge registered. Save the key now; it is shown only once.'); setForm({ name: '', vendor: 'zkteco', model: '', branchId: '', serialNumber: '', ipAddress: '', port: '' }); void qc.invalidateQueries({ queryKey: ['biometric-devices'] }); }
+    catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  const importCsv = async (file?: File) => {
+    if (!file || !deviceId) { toast.error('Choose a registered device first'); return; }
+    setBusy(true);
+    try {
+      const lines = (await file.text()).trim().split(/\r?\n/);
+      const headers = lines.shift()!.split(',').map((x) => x.trim().toLowerCase());
+      const col = (name: string) => headers.indexOf(name);
+      for (const required of ['event_id', 'employee_no', 'kind', 'at']) if (col(required) < 0) throw new Error(`CSV is missing the ${required} column`);
+      const events = lines.filter(Boolean).map((line) => {
+        const cells = line.split(',').map((x) => x.trim());
+        return { externalId: cells[col('event_id')], employeeNo: cells[col('employee_no')], kind: cells[col('kind')], at: cells[col('at')], method: col('method') >= 0 ? cells[col('method')] : undefined };
+      });
+      const r = await api<{ data: any }>('/hr/attendance/terminal-events/import', { body: { deviceId, events } });
+      toast.success(`Imported ${r.data.imported}; ${r.data.duplicates} duplicates skipped; ${r.data.unmatched} need employee matching.`);
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  return <div><PageHeader title="Biometric devices" subtitle="Register device bridges and import offline punch exports. Vendor IP details are kept for your inventory; the device bridge still performs protocol communication." />
+    <div className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Direct ZKTeco K40 and Hikvision DS-K1A802MF-B polling is not assumed. This page supports the existing AfeyPOS bridge and an idempotent CSV import for vendor exports. Fingerprint templates stay encrypted and should remain on-device where your vendor bridge supports matching locally.</div>
+    <Card title="Register a device"><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Field label="Device name"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><Field label="Vendor"><Select value={form.vendor} onChange={(e) => setForm({ ...form, vendor: e.target.value })} options={[{ value: 'zkteco', label: 'ZKTeco' }, { value: 'hikvision', label: 'Hikvision' }, { value: 'secugen', label: 'SecuGen reader bridge' }, { value: 'other', label: 'Other / CSV import' }, { value: 'simulator', label: 'Simulator' }]} /></Field><Field label="Model"><Input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} /></Field><Field label="Serial number"><Input value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} /></Field><Field label="IP address (optional)"><Input value={form.ipAddress} onChange={(e) => setForm({ ...form, ipAddress: e.target.value })} /></Field><Field label="Port"><Input type="number" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} /></Field><Field label="Branch"><Select value={form.branchId} onChange={(e) => setForm({ ...form, branchId: e.target.value })} options={(locs.data?.branches ?? []).map((b: any) => ({ value: b._id, label: b.name }))} placeholder="All branches" /></Field></div><Button className="mt-3" loading={busy} disabled={form.name.trim().length < 2} onClick={() => void register()}>Register bridge</Button></Card>
+    {deviceKey && <Card title="Bridge key — save this once"><p className="mb-2 text-sm">Configure the local AfeyPOS bridge with this device ID and key. AfeyPOS will not show the key again.</p><code className="block break-all rounded bg-ink-50 p-3 dark:bg-ink-900">{deviceKey}</code><Button className="mt-2" variant="secondary" onClick={() => { void navigator.clipboard?.writeText(deviceKey); toast.success('Copied'); }}>Copy key</Button></Card>}
+    <Card title="Offline attendance import"><p className="mb-3 text-sm text-ink-500">Use CSV headers <code>event_id,employee_no,kind,at,method</code>. Each vendor event ID is stored once; unmatched employees stay in the raw event queue for reconciliation.</p><div className="mb-3 flex flex-wrap gap-2"><Select className="max-w-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)} options={(q.data ?? []).map((d: any) => ({ value: d._id, label: `${d.name} · ${d.vendor}` }))} placeholder="Choose registered device" /><Input type="file" accept=".csv,text/csv" disabled={!deviceId || busy} onChange={(e) => void importCsv(e.target.files?.[0])} /></div><Button variant="secondary" loading={busy} disabled={!deviceId} onClick={() => api('/hr/attendance/terminal-events/reconcile', { body: {} }).then((r: any) => toast.success(`${r.data.matched} pending events matched`)).catch(toast.error)}>Reconcile unmatched events</Button></Card>
+    <Card title="Registered devices"><DataTable rows={q.data ?? []} loading={q.isLoading} empty="No attendance devices registered" columns={[{ key: 'name', header: 'Device', render: (d: any) => <div>{d.name}<div className="text-xs text-ink-500">{d.vendor} {d.model ?? ''} · {d.serialNumber ?? 'No serial'}</div></div> }, { key: 'branch', header: 'Branch', render: (d: any) => locs.data?.branches.find((b: any) => b._id === d.branchId)?.name ?? 'All branches' }, { key: 'address', header: 'Address', render: (d: any) => d.ipAddress ? `${d.ipAddress}${d.port ? `:${d.port}` : ''}` : 'Bridge / USB' }, { key: 'sync', header: 'Last event sync', render: (d: any) => d.lastSyncAt ? date(d.lastSyncAt) : 'Never' }, { key: 'seen', header: 'Bridge seen', render: (d: any) => d.lastSeenAt ? date(d.lastSeenAt) : 'Not connected yet' }]} /></Card>
+  </div>;
+}
+
+export function HRReportsPage() {
+  const [period, setPeriod] = useState(thisMonth()); const { can } = useAuth();
+  const q = useQuery({ queryKey: ['hr-analytics', period], queryFn: () => api<{ data: any }>('/hr/analytics', { query: { period } }).then((r) => r.data) });
+  const d = q.data;
+  return <div><PageHeader title="HR reports" subtitle="Monthly workforce, attendance, leave, recruitment and payroll summary." actions={<Button variant="secondary" onClick={() => void download('/hr/analytics', `hr-summary-${period}.csv`, { period, format: 'csv' })}><Icon name="download" className="h-4 w-4" />CSV</Button>} />
+    <Field className="mb-4 max-w-xs" label="Period"><Input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} /></Field>
+    {!d ? <Loading /> : <><div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Active workforce" value={String(d.workforce)} /><Stat label="Turnover this period" value={String(d.turnover)} /><Stat label="Attendance hours" value={String(d.attendance.hoursWorked)} /><Stat label="Leave days used" value={String(d.leaveDaysTaken)} /><Stat label="Applicants in pipeline" value={String(d.openApplicants)} /><Stat label="Hires" value={String(d.hires)} /><Stat label="Contracts ending soon" value={String(d.contractReminders.length)} hint="Next 45 days" /><Stat label="Assets needing follow-up" value={String(d.assetsNeedingFollowUp)} /></div>
+      {can('payroll.manage') && <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Gross payroll" value={money(d.payroll?.grossCents)} /><Stat label="Net payroll" value={money(d.payroll?.netCents)} /><Stat label="Employer cost" value={money(d.payroll?.employerCostCents)} /><Stat label="Payroll runs" value={String(d.payrollRuns)} /></div>}
+      <div className="grid gap-4 lg:grid-cols-2"><Card title="Headcount by department"><DataTable rows={d.byDepartment} empty="No employee departments assigned" columns={[{ key: 'department', header: 'Department', render: (r: any) => r.department }, { key: 'count', header: 'Employees', className: 'num', render: (r: any) => r.headcount }]} /></Card><Card title="Contract expiry reminders"><DataTable rows={d.contractReminders} empty="No contracts expire in the next 45 days" columns={[{ key: 'employee', header: 'Employee', render: (r: any) => `${r.name} · ${r.employeeNo}` }, { key: 'dept', header: 'Department', render: (r: any) => r.department ?? '—' }, { key: 'end', header: 'Contract end', render: (r: any) => date(r.contractEndDate) }]} /></Card></div>
+    </>}</div>;
 }

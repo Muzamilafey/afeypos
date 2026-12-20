@@ -13,6 +13,7 @@ import { audit } from '../../lib/audit.js';
 import { env } from '../../config/env.js';
 import { notify } from '../notifications/service.js';
 import { passwordSchema } from '../tenants/provisioning.js';
+import { lastEffectiveAttendanceKind } from '../hr/payroll.js';
 import {
   REFRESH_COOKIE, checkCredentials, clearRefreshCookie, consumeAuthToken, createAuthToken, issueSession,
   revokeAllSessions, revokeSession, rotateRefresh, setRefreshCookie,
@@ -357,9 +358,9 @@ recoveryRoutes.post('/email/verify', async (req, res) => {
 
 /** Records the next attendance event for a user: clock in after a clock out (or first of all), otherwise clock out. */
 export async function clockInOut(userId: unknown, method: 'card' | 'fingerprint' | 'pin', extra: { deviceId?: unknown; branchId?: unknown } = {}) {
-  const last = await AttendanceRecord.findOne({ userId }).sort({ at: -1 }).lean();
-  const kind = last?.kind === 'clock_in' ? 'clock_out' : 'clock_in';
-  return AttendanceRecord.create({ userId, kind, method, ...extra });
+  const lastKind = await lastEffectiveAttendanceKind(userId as any);
+  const kind = lastKind === 'clock_in' ? 'clock_out' : 'clock_in';
+  return AttendanceRecord.create({ userId, kind, method, source: extra.deviceId ? 'device' : 'signin', ...extra });
 }
 
 /** Address of the web app, used in emailed links. */

@@ -25,6 +25,30 @@ afterAll(teardown);
 const stock = async (productId: string) => (await t.client.get(`/inventory/levels?productId=${productId}&warehouseId=${wh}`)).body.data[0]?.qty ?? 0;
 
 describe('checkout', () => {
+  it('shows the sale cashier and lets managers filter sales by cashier', async () => {
+    const p = await createProduct(t.client, { name: 'Cashier history item', prices: { retail: 1000 }, openingStock: [{ warehouseId: wh, qty: 5 }] });
+    const cashierSale = await cashier.post('/sales', { clientRequestId: rid(), tillId: till, lines: [{ productId: p._id, qty: 1 }], payments: [{ method: 'cash', amountCents: 1000 }] });
+    const ownerSale = await t.client.post('/sales', { clientRequestId: rid(), tillId: till, lines: [{ productId: p._id, qty: 1 }], payments: [{ method: 'cash', amountCents: 1000 }] });
+    expect(cashierSale.status).toBe(201);
+    expect(ownerSale.status).toBe(201);
+
+    const ownHistory = await cashier.get(`/sales?cashierId=${ownerSale.body.data.cashierId}`);
+    expect(ownHistory.body.data.some((sale: any) => sale._id === ownerSale.body.data._id)).toBe(false);
+    expect(ownHistory.body.data.some((sale: any) => sale.cashierName === 'Cathy Cashier')).toBe(true);
+    const ownCashiers = await cashier.get('/sales/cashiers');
+    expect(ownCashiers.body.data.map((user: any) => user.name)).toEqual(['Cathy Cashier']);
+
+    const history = await t.client.get('/sales?limit=100');
+    const ownerRecord = history.body.data.find((sale: any) => sale._id === ownerSale.body.data._id);
+    const cashierRecord = history.body.data.find((sale: any) => sale._id === cashierSale.body.data._id);
+    expect(ownerRecord.cashierName).toBe('Owner Person');
+    expect(cashierRecord.cashierName).toBe('Cathy Cashier');
+    const filtered = await t.client.get(`/sales?cashierId=${cashierSale.body.data.cashierId}`);
+    expect(filtered.body.data.length).toBeGreaterThan(0);
+    expect(filtered.body.data.every((sale: any) => String(sale.cashierId) === String(cashierSale.body.data.cashierId))).toBe(true);
+    expect((await t.client.get('/sales/cashiers')).body.data.map((user: any) => user.name)).toContain('Cathy Cashier');
+  });
+
   it('requires an open shift on the till', async () => {
     // A second till in the same branch has no open shift.
     const t2 = await t.client.post('/settings/tills', { branchId: t.locations.branches[0]._id, warehouseId: wh, name: 'Till 2', code: 'T2' });
@@ -48,7 +72,7 @@ describe('checkout', () => {
     expect((await t.client.get(`/sales/${s._id}`)).body.data.costCents).toBe(9000);
     expect(await stock(p._id)).toBe(8);
     const receipt = await cashier.get(`/sales/${s._id}/receipt?format=text`);
-    expect(receipt.text).toContain(s.number);
+    expect(receipt.text).toContain(s.number.match(/(?:^|-)(\d+)$/)?.[1].replace(/^0+(?=\d)/, ''));
     expect(receipt.text).toMatch(/CHANGE/i);
     const escpos = await cashier.get(`/sales/${s._id}/receipt?format=escpos`);
     expect(Buffer.from(escpos.body.data.base64, 'base64')[0]).toBe(0x1b);

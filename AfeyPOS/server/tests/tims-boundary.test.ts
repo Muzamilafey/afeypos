@@ -248,6 +248,25 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     expect(g03State.calls.some((call) => call.name === 'Payment')).toBe(false);
   });
 
+  it('holds sales without worker jobs while TIMS is off, then signs them on re-enable', async () => {
+    resetG03State();
+    const configId = await createG03Config(true);
+    expect((await tenant.client.patch(`/settings/integrations/${configId}`, { enabled: false })).status).toBe(200);
+
+    const sale = await sell(configId);
+    const pending = (await tenant.client.get(`/sales/${sale._id}`)).body.data.tims;
+    expect(pending).toMatchObject({ status: 'pending', configId, queuedWithoutService: true });
+    expect(pending.invcNo).toBeUndefined();
+    const queuedJobs = await runInTenant(new Types.ObjectId(String(tenant.tenant.id ?? tenant.tenant._id)), () => Job.countDocuments({ type: 'tims.submit', 'payload.id': String(sale._id), status: { $in: ['queued', 'running'] } }));
+    expect(queuedJobs).toBe(0);
+    expect(g03State.calls).toHaveLength(0);
+
+    expect((await tenant.client.patch(`/settings/integrations/${configId}`, { enabled: true })).status).toBe(200);
+    await runTimsJobs();
+    expect((await tenant.client.get(`/sales/${sale._id}`)).body.data.tims).toMatchObject({ status: 'signed', configId, cuSerial: g03State.serial });
+    expect(g03State.calls.filter((call) => call.name === 'CloseReceipt')).toHaveLength(1);
+  });
+
   it('uses documented B2B and credit-note open calls and sends the TSL A–E VAT values', async () => {
     resetG03State();
     const client = new TremolZfpClient({ url: g03Url, cuSerial: g03State.serial });
