@@ -64,8 +64,6 @@ export interface CheckoutRules {
     waitSeconds: number;
     /** Legacy value, retained for older saved settings; it does not delay printing. */
     printUnsigned: boolean;
-    /** What to do with fiscal submission when no enabled and ready eTIMS service is available. */
-    noServiceBehavior: 'queue' | 'skip';
   };
   /** How the checkout page shows products. */
   display: {
@@ -135,7 +133,7 @@ export const CHECKOUT_RULE_DEFAULTS: CheckoutRules = {
   shifts: { required: true, minOpeningFloatCents: 0, blindClose: false, closeNeedsApproval: false, maxCashInDrawerCents: 0, oneOpenShiftPerCashier: true },
   mpesa: { watchTillPayments: true, autoComplete: true },
   pricing: { wholesaleAtTill: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
-  kra: { waitSeconds: 0, printUnsigned: true, noServiceBehavior: 'queue' },
+  kra: { waitSeconds: 0, printUnsigned: true },
   security: { lockAfterMinutes: 0 },
   transfers: { approvalRequired: false },
   display: { productGrid: false },
@@ -190,7 +188,6 @@ export function mergeCheckoutRules(saved: unknown, legacy: { requireOpenShift?: 
     kra: {
       waitSeconds: int(s.kra?.waitSeconds, d.kra.waitSeconds, 120),
       printUnsigned: bool(s.kra?.printUnsigned, d.kra.printUnsigned),
-      noServiceBehavior: s.kra?.noServiceBehavior === 'skip' ? 'skip' : 'queue',
     },
     customer: {
       phone: (['off', 'ask', 'mpesa', 'both'] as const).includes(s.customer?.phone) ? s.customer.phone : d.customer.phone,

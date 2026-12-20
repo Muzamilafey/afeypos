@@ -71,9 +71,9 @@ describe('wholesale price from a quantity', () => {
 
 describe('KRA stamp settings (legacy compatibility)', () => {
   it('defaults to immediate receipt printing and keeps legacy values within 0-120', async () => {
-    expect((await t.client.get('/settings/checkout-rules')).body.data.rules.kra).toEqual({ waitSeconds: 0, printUnsigned: true, noServiceBehavior: 'queue' });
+    expect((await t.client.get('/settings/checkout-rules')).body.data.rules.kra).toEqual({ waitSeconds: 0, printUnsigned: true });
     await t.client.put('/settings/checkout-rules', { rules: { kra: { waitSeconds: 45, printUnsigned: false } } });
-    expect((await t.client.get('/settings/checkout-rules')).body.data.rules.kra).toEqual({ waitSeconds: 45, printUnsigned: false, noServiceBehavior: 'queue' });
+    expect((await t.client.get('/settings/checkout-rules')).body.data.rules.kra).toEqual({ waitSeconds: 45, printUnsigned: false });
     expect((await t.client.put('/settings/checkout-rules', { rules: { kra: { waitSeconds: 500 } } })).status).toBe(400);
     // The other rules are kept when only this part changes.
     expect((await t.client.get('/settings/checkout-rules')).body.data.rules.pricing.wholesaleAtTill).toBe(true);

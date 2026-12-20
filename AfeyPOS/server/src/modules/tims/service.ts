@@ -28,18 +28,6 @@ export async function timsDevicesForTill(branchId?: Types.ObjectId | null, tillI
   return rows.filter((c) => !seen.has(String(c._id)) && seen.add(String(c._id)));
 }
 
-function configBelongsToTill(cfg: Cfg, branchId: Types.ObjectId, tillId?: Types.ObjectId | null) {
-  const same = (a: unknown, b: unknown) => String(a) === String(b);
-  if ((cfg.tillIds ?? []).length) return Boolean(tillId && cfg.tillIds.some((id) => same(id, tillId)));
-  return !(cfg.branchIds ?? []).length || cfg.branchIds.some((id) => same(id, branchId));
-}
-
-async function waitForTimsDevice(saleId: Types.ObjectId, configId?: Types.ObjectId) {
-  await Sale.updateOne({ _id: saleId }, {
-    $set: { tims: { status: 'pending', ...(configId ? { configId } : {}), queuedWithoutService: true, attempts: 0, statusChangedAt: new Date() } },
-  });
-}
-
 async function nextInvoiceNo(configId: Types.ObjectId) {
   const c = await Counter.findOneAndUpdate({ key: `tims:invoice:${configId}` }, { $inc: { seq: 1 } }, { upsert: true, new: true });
   return c!.seq;
@@ -52,19 +40,7 @@ export async function queueSaleForTims(saleId: Types.ObjectId, branchId: Types.O
   if (!productIds.length || !(await Product.exists({ _id: { $in: productIds }, 'fiscal.doNotSend': { $ne: true }, 'etims.doNotSend': { $ne: true } }))) return;
   const allowed = await timsDevicesForTill(branchId, opts.tillId);
   const cfg = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find((c) => c.isDefault) ?? allowed[0];
-  if (!cfg) {
-    // If checkout selected a disabled control unit, pin the pending sale to it. It must not
-    // silently be signed by a different device when some other integration is enabled.
-    const selected = opts.configId ? await IntegrationConfig.findById(opts.configId) : null;
-    if (selected && (selected.kind === 'tims' || (selected.kind === 'etims' && selected.provider === 'etr')) && configBelongsToTill(selected, branchId, opts.tillId)) {
-      await waitForTimsDevice(saleId, selected._id);
-      return;
-    }
-    // No device is available. Keep the fiscal obligation on the sale without a worker job or a
-    // reserved CU counter. Enabling a matching TIMS integration lets the sweeper submit it.
-    await waitForTimsDevice(saleId);
-    return;
-  }
+  if (!cfg) return;
   const invoiceNo = await nextInvoiceNo(cfg._id);
   await Sale.updateOne({ _id: saleId }, { $set: { tims: { status: 'pending', configId: cfg._id, invcNo: invoiceNo, attempts: 0, statusChangedAt: new Date(), simulated: cfg.settings?.connection === 'simulator' } } });
   await enqueue('tims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `tims:sale:${saleId}` });

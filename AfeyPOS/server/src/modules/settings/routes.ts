@@ -147,7 +147,7 @@ const rulesSchema = z.object({
   shifts: z.object({ required: z.boolean(), minOpeningFloatCents: positiveCents, blindClose: z.boolean(), closeNeedsApproval: z.boolean(), maxCashInDrawerCents: positiveCents, oneOpenShiftPerCashier: z.boolean() }).partial(),
   mpesa: z.object({ watchTillPayments: z.boolean(), autoComplete: z.boolean() }).partial(),
   pricing: z.object({ wholesaleAtTill: z.boolean(), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
-  kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean(), noServiceBehavior: z.enum(['queue', 'skip']) }).partial(),
+  kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean() }).partial(),
   security: z.object({ lockAfterMinutes: z.number().int().min(0).max(240) }).partial(),
   display: z.object({ productGrid: z.boolean() }).partial(),
   transfers: z.object({ approvalRequired: z.boolean() }).partial(),

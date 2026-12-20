@@ -482,7 +482,7 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     } else if (selectedFiscal && (selectedFiscal.kind === 'tims' || selectedFiscal.provider === 'etr')) {
       await queueSaleForTims(saleId, till.branchId, caps, { tillId: till._id, configId: selectedFiscal._id });
     } else {
-      await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: selectedFiscal?._id ?? input.etimsConfigId as any, noServiceBehavior: rules.kra.noServiceBehavior });
+      await queueSaleForEtims(saleId, till.branchId, caps, { tillId: till._id, configId: selectedFiscal?._id ?? input.etimsConfigId as any });
     }
   } catch (error) {
     // Fiscal queue/connector failures are logged for operators but never undo a paid, persisted sale.

@@ -69,18 +69,6 @@ export async function etimsDevicesForTill(branchId?: Types.ObjectId | null, till
   return (await configsForTill('etims', branchId, tillId)).filter((cfg) => cfg.provider !== 'etr');
 }
 
-function configBelongsToTill(cfg: Cfg, branchId: Types.ObjectId, tillId?: Types.ObjectId | null) {
-  const same = (a: unknown, b: unknown) => String(a) === String(b);
-  if ((cfg.tillIds ?? []).length) return Boolean(tillId && cfg.tillIds.some((id) => same(id, tillId)));
-  return !(cfg.branchIds ?? []).length || cfg.branchIds.some((id) => same(id, branchId));
-}
-
-async function waitForEtimsService(saleId: Types.ObjectId, configId?: Types.ObjectId) {
-  await Sale.updateOne({ _id: saleId }, {
-    $set: { etims: { status: 'pending', ...(configId ? { configId } : {}), attempts: 0, queuedWithoutService: true, statusChangedAt: new Date() } },
-  });
-}
-
 function canReserveFiscalNumbers(cfg: Cfg) {
   try {
     if (cfg.provider === 'digitax') return Boolean(openSecrets(cfg).apiKey && cfg.settings?.digitaxBusinessId);
@@ -123,7 +111,7 @@ export async function seedEtimsCounters(configId: Types.ObjectId, info: { lastIn
 }
 
 /** Called inside the checkout transaction: reserve the eTIMS invoice number and queue the submission. */
-export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null; noServiceBehavior?: 'queue' | 'skip' } = {}) {
+export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.ObjectId, caps: { modules: readonly string[] }, opts: { tillId?: Types.ObjectId | null; configId?: Types.ObjectId | null } = {}) {
   // The device the till chose, if it may use it; otherwise the till's own, its branch's, or the business's.
   const allowed = caps.modules.includes('etims') ? await etimsDevicesForTill(branchId, opts.tillId) : [];
   const requested = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : undefined;
@@ -132,16 +120,7 @@ export async function queueSaleForEtims(saleId: Types.ObjectId, branchId: Types.
     : allowed.find(canReserveFiscalNumbers) ?? null;
   // Excluded-only sales should never become fiscal work, including while all devices are disabled.
   if (!(await saleHasSendableLine(saleId))) return;
-  if (!cfg) {
-    const selected = opts.configId ? await IntegrationConfig.findById(opts.configId) : null;
-    if (selected?.kind === 'etims' && selected.provider !== 'etr' && configBelongsToTill(selected, branchId, opts.tillId)) {
-      // Keep a disabled or temporarily incomplete selected integration pinned to this sale.
-      await waitForEtimsService(saleId, selected._id);
-    } else if (!opts.configId && opts.noServiceBehavior !== 'skip') {
-      await waitForEtimsService(saleId);
-    }
-    return;
-  }
+  if (!cfg) return;
   // Product exclusions apply consistently to every fiscal provider. If every item is excluded,
   // the sale remains a normal POS sale and no empty fiscal document is queued.
   const invcNo = await nextInvoiceNo(cfg._id);
