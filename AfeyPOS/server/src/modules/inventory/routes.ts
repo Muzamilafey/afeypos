@@ -10,6 +10,7 @@ import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../
 import { nextNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { adjustInTransit, applyMovement } from './stock.js';
+import { requestRemoteStock } from './remote.js';
 import { registerJob } from '../../jobs/queue.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { notify } from '../notifications/service.js';
@@ -123,18 +124,29 @@ const adjustmentSchema = z.object({
 const REASON_TYPE = { correction: 'adjustment', damage: 'damage', wastage: 'wastage', expiry: 'expiry', theft: 'adjustment', opening: 'opening', other: 'adjustment' } as const;
 
 async function postAdjustment(req: any, adj: InstanceType<typeof StockAdjustment>) {
+  let remoteQueued = false;
   for (const l of adj.lines) {
-    await applyMovement({
-      productId: l.productId, warehouseId: adj.warehouseId, qty: l.qty!, type: REASON_TYPE[adj.reason as keyof typeof REASON_TYPE] as any,
-      unitCostCents: l.qty! > 0 ? l.unitCostCents ?? undefined : undefined, reason: adj.notes ?? adj.reason,
-      ref: { type: 'StockAdjustment', id: adj._id, number: adj.number }, userId: req.auth.userId, batchNo: l.batchNo ?? undefined, expiryDate: l.expiryDate, serials: l.serials ?? undefined,
-      allowNegative: false,
-    });
+    if (await ownsWarehouse(adj.warehouseId)) {
+      await applyMovement({
+        productId: l.productId, warehouseId: adj.warehouseId, qty: l.qty!, type: REASON_TYPE[adj.reason as keyof typeof REASON_TYPE] as any,
+        unitCostCents: l.qty! > 0 ? l.unitCostCents ?? undefined : undefined, reason: adj.notes ?? adj.reason,
+        ref: { type: 'StockAdjustment', id: adj._id, number: adj.number }, userId: req.auth.userId, batchNo: l.batchNo ?? undefined, expiryDate: l.expiryDate, serials: l.serials ?? undefined,
+        allowNegative: false,
+      });
+    } else {
+      await requestRemoteStock({
+        type: 'adjustment', ref: { type: 'StockAdjustment', id: adj._id, number: adj.number }, productId: l.productId, warehouseId: adj.warehouseId,
+        qty: l.qty!, unitCostCents: l.qty! > 0 ? l.unitCostCents ?? undefined : undefined, batchNo: l.batchNo ?? undefined, expiryDate: l.expiryDate ?? undefined,
+        serials: l.serials ?? undefined, reason: adj.notes ?? adj.reason, userId: req.auth.userId,
+      });
+      remoteQueued = true;
+    }
   }
   adj.status = 'approved';
   adj.approvedBy = req.auth.userId;
   adj.approvedAt = new Date();
   await adj.save();
+  return remoteQueued;
 }
 
 router.get('/inventory/adjustments', requirePermission('inventory.read'), async (req, res) => {
@@ -148,26 +160,26 @@ router.post('/inventory/adjustments', requirePermission('inventory.adjust'), ide
   const input = parse(adjustmentSchema, req.body);
   if (!(await Warehouse.exists({ _id: input.warehouseId }))) throw notFound('Warehouse');
   if (input.approveNow && !can(req, 'inventory.adjust.approve')) throw forbidden('You cannot approve adjustments');
-  const adj = await withTransaction(async () => {
+  const result = await withTransaction(async () => {
     const number = await nextNumber('adjustment', 'ADJ');
     const [a] = await StockAdjustment.create([{ number, warehouseId: input.warehouseId, reason: input.reason, notes: input.notes, lines: input.lines, requestedBy: req.auth!.userId }]);
-    if (input.approveNow) await postAdjustment(req, a);
+    const remoteQueued = input.approveNow ? await postAdjustment(req, a) : false;
     await audit(req, { action: input.approveNow ? 'inventory.adjustment_posted' : 'inventory.adjustment_requested', entity: 'StockAdjustment', entityId: a._id, details: { number, reason: input.reason, lines: input.lines.length } });
-    return a;
+    return { adjustment: a, remoteQueued };
   });
-  res.status(201).json({ data: adj });
+  res.status(201).json({ data: result.adjustment, remoteQueued: result.remoteQueued });
 });
 
 router.post('/inventory/adjustments/:id/approve', requirePermission('inventory.adjust.approve'), async (req, res) => {
-  const adj = await withTransaction(async () => {
+  const result = await withTransaction(async () => {
     const a = await StockAdjustment.findOne({ _id: idParam(req.params.id), status: 'pending' });
     if (!a) throw notFound('Pending adjustment');
     if (String(a.requestedBy) === String(req.auth!.userId) && !canSelfApprove(req)) throw forbidden('Adjustments must be approved by someone other than the requester');
-    await postAdjustment(req, a);
+    const remoteQueued = await postAdjustment(req, a);
     await audit(req, { action: 'inventory.adjustment_approved', entity: 'StockAdjustment', entityId: a._id });
-    return a;
+    return { adjustment: a, remoteQueued };
   });
-  res.json({ data: adj });
+  res.json({ data: result.adjustment, remoteQueued: result.remoteQueued });
 });
 
 router.post('/inventory/adjustments/:id/reject', requirePermission('inventory.adjust.approve'), async (req, res) => {

@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { api, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
-import { dateTime, money, paymentLabel, qty, receiptNumber } from '../../lib/format';
+import { dateTime, money, paymentLabel, qty, receiptNumber, todayLocal } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
 import { ReturnWizard } from './Returns';
 import { printHtml, printReceipt } from '../../lib/printing';
@@ -20,17 +20,39 @@ export function SalesPage() {
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
   const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [rangeMode, setRangeMode] = useState<'all' | 'today' | 'yesterday' | 'custom'>('all');
   const [cashierId, setCashierId] = useState('');
   const cashiers = useQuery({ queryKey: ['sales-cashiers'], queryFn: () => api<{ data: { id: string; name: string }[] }>('/sales/cashiers').then((r) => r.data), enabled: can('sales.read.all') });
-  const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, cashierId: cashierId || undefined, limit: 25 });
+  const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, to: to || undefined, cashierId: cashierId || undefined, limit: 25 });
+  const selectDay = (day: string, mode: 'today' | 'yesterday') => { setRangeMode(mode); setFrom(day); setTo(day); setPage(1); };
+  const previousDay = () => {
+    const previous = new Date(`${todayLocal()}T00:00:00.000Z`);
+    previous.setUTCDate(previous.getUTCDate() - 1);
+    return previous.toISOString().slice(0, 10);
+  };
   return (
     <div>
       <PageHeader title="Sales history" subtitle="Search by receipt number, M-Pesa reference or serial number" />
       <div className="card">
         <div className="flex flex-wrap gap-2 border-b border-ink-100 p-3 dark:border-ink-800">
           <Input className="max-w-xs" placeholder="Search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-          <Input type="date" className="max-w-[180px]" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Sales date range">
+            <Button size="sm" variant={rangeMode === 'all' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'all'} onClick={() => { setRangeMode('all'); setFrom(''); setTo(''); setPage(1); }}>All dates</Button>
+            <Button size="sm" variant={rangeMode === 'today' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'today'} onClick={() => selectDay(todayLocal(), 'today')}>Today</Button>
+            <Button size="sm" variant={rangeMode === 'yesterday' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'yesterday'} onClick={() => selectDay(previousDay(), 'yesterday')}>Yesterday</Button>
+            <Button size="sm" variant={rangeMode === 'custom' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'custom'} onClick={() => { setRangeMode('custom'); setFrom(from || todayLocal()); setTo(to || from || todayLocal()); setPage(1); }}>Choose dates</Button>
+          </div>
+          {rangeMode === 'custom' && <div className="flex flex-wrap items-center gap-2">
+            <Input type="date" className="max-w-[180px]" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); if (e.target.value && to && e.target.value > to) setTo(e.target.value); setPage(1); }} aria-label="From date" />
+            <span className="text-sm text-ink-500">to</span>
+            <Input type="date" className="max-w-[180px]" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); if (e.target.value && from && e.target.value < from) setFrom(e.target.value); setPage(1); }} aria-label="To date" />
+          </div>}
           {can('sales.read.all') && <Select className="min-w-48" aria-label="Filter by cashier" value={cashierId} onChange={(e) => { setCashierId(e.target.value); setPage(1); }} options={[{ value: '', label: 'All cashiers' }, ...(cashiers.data ?? []).map((cashier) => ({ value: cashier.id, label: cashier.name }))]} />}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink-100 bg-ink-50/60 px-4 py-3 dark:border-ink-800 dark:bg-ink-900/30" aria-live="polite">
+          <div className="text-xs text-ink-500">{rangeMode === 'all' ? 'All dates' : rangeMode === 'today' ? `Today · ${from}` : rangeMode === 'yesterday' ? `Yesterday · ${from}` : `${from || 'Choose start'} to ${to || 'Choose end'}`}</div>
+          <div className="flex items-baseline gap-5 text-sm"><span><span className="text-ink-500">Receipts </span><strong>{list.isLoading ? '—' : (list.data as any)?.summary?.receiptCount ?? 0}</strong></span><span><span className="text-ink-500">Sales total </span><strong className="text-base">{list.isLoading ? '—' : money((list.data as any)?.summary?.totalCents ?? 0)}</strong></span></div>
         </div>
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[

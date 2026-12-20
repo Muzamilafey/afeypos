@@ -7,7 +7,7 @@ import { applyMovement } from './stock.js';
 import { ownsWarehouse } from '../sync/ownership.js';
 
 export interface RemoteStockInput {
-  type?: 'opening' | 'purchase_receipt';
+  type?: 'opening' | 'purchase_receipt' | 'adjustment';
   ref?: { type: string; id: Types.ObjectId; number?: string };
   productId: Types.ObjectId;
   warehouseId: Types.ObjectId;
@@ -26,7 +26,7 @@ export async function requestRemoteStock(input: RemoteStockInput) {
   if (!w) throw new Error('Warehouse not found');
   const [doc] = await RemoteStockRequest.create([{
     type: input.type ?? 'opening', ref: input.ref, productId: input.productId, warehouseId: input.warehouseId, branchId: w.branchId, qty: input.qty, unitCostCents: input.unitCostCents,
-    batchNo: input.batchNo, expiryDate: input.expiryDate, serials: input.serials, reason: input.reason ?? (input.type === 'purchase_receipt' ? 'Goods received at head office' : 'Opening stock'),
+    batchNo: input.batchNo, expiryDate: input.expiryDate, serials: input.serials, reason: input.reason ?? (input.type === 'purchase_receipt' ? 'Goods received at head office' : input.type === 'adjustment' ? 'Approved stock adjustment at head office' : 'Opening stock'),
     requestedBy: input.userId, requestedOn: env().DEPLOYMENT_MODE,
   }]);
   return doc;
@@ -47,7 +47,7 @@ export async function processRemoteStockRequests() {
     try {
       await withTransaction(async () => {
         await applyMovement({
-          product, productId: product._id, warehouseId: r.warehouseId, qty: r.qty, type: (r.type ?? 'opening') as 'opening' | 'purchase_receipt', unitCostCents: r.unitCostCents ?? product.costCents,
+          product, productId: product._id, warehouseId: r.warehouseId, qty: r.qty, type: (r.type ?? 'opening') as 'opening' | 'purchase_receipt' | 'adjustment', unitCostCents: r.unitCostCents ?? product.costCents,
           reason: r.reason ?? 'Opening stock', ref: r.ref?.id ? { type: r.ref.type!, id: r.ref.id, number: r.ref.number ?? undefined } : { type: 'Product', id: product._id, number: product.sku }, userId: r.requestedBy ?? undefined,
           batchNo: r.batchNo ?? undefined, expiryDate: r.expiryDate ?? undefined, serials: r.serials ?? undefined,
         });

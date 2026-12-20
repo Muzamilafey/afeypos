@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { STANDARD_UNITS, type ProductField } from '@afeypos/shared';
-import { api, download } from '../../lib/api';
+import { api, download, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useList, useLocations } from '../../lib/hooks';
 import { date, money, qty } from '../../lib/format';
@@ -106,27 +106,75 @@ export function ProductsPage() {
         setActionProduct(null);
         void qc.invalidateQueries({ queryKey: ['products'] });
         void qc.invalidateQueries({ queryKey: ['catalog-stats'] });
+        void qc.invalidateQueries({ queryKey: ['levels'] });
+        void qc.invalidateQueries({ queryKey: ['product', actionProduct._id] });
       }} />}
     </div>
   );
 }
 
 function ProductActionsModal({ product, onClose, onEdit, onSaved }: { product: any; onClose: () => void; onEdit: () => void; onSaved: () => void }) {
-  const { can } = useAuth();
+  const { can, has } = useAuth();
   const toast = useToast();
+  const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data), enabled: can('products.manage') });
+  const locs = useLocations();
+  const detail = useQuery({ queryKey: ['product', product._id], queryFn: () => api<{ data: any }>(`/products/${product._id}`).then((r) => r.data), enabled: can('inventory.adjust') && product.type === 'stock' && Boolean(product.trackStock) });
   const canChangePrices = can('prices.manage');
   const canChangeCost = can('products.cost');
   const [editingPrices, setEditingPrices] = useState(false);
+  const [categoryId, setCategoryId] = useState(String(product.categoryId ?? ''));
+  const [warehouseId, setWarehouseId] = useState('');
+  const [targetQty, setTargetQty] = useState('');
+  const [batchNo, setBatchNo] = useState('');
+  const [serialText, setSerialText] = useState('');
   const [costCents, setCostCents] = useState<number | null>(product.costCents ?? 0);
   const [retail, setRetail] = useState<number | null>(product.prices?.retail ?? null);
   const [wholesale, setWholesale] = useState<number | null>(product.prices?.wholesale ?? null);
   const [busy, setBusy] = useState(false);
+  const warehouses = locs.data?.warehouses ?? [];
+  const selectedWarehouseId = warehouseId || warehouses.find((w) => w.isDefault)?._id || warehouses[0]?._id || '';
+  const selectedLevel = detail.data?.levels?.find((level: any) => String(level.warehouseId) === selectedWarehouseId);
+  const currentQty = Number(selectedLevel?.qty ?? 0);
+  useEffect(() => { setTargetQty(String(currentQty)); }, [currentQty, selectedWarehouseId]);
   const originalCost = product.costCents ?? 0;
   const originalRetail = product.prices?.retail ?? null;
   const originalWholesale = product.prices?.wholesale ?? null;
   const costChanged = canChangeCost && costCents != null && costCents !== originalCost;
   const retailChanged = canChangePrices && retail !== originalRetail;
   const wholesaleChanged = canChangePrices && wholesale !== originalWholesale;
+  const saveCategory = async () => {
+    setBusy(true);
+    try {
+      await api('/catalog/bulk', { body: { action: 'set-category', productIds: [product._id], categoryId: categoryId || null } });
+      toast.success('Product category updated');
+      onSaved();
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  const saveFiscal = async (sendToFiscal: boolean) => {
+    setBusy(true);
+    try {
+      await api('/catalog/bulk', { body: { action: 'set-fiscal', productIds: [product._id], sendToFiscal } });
+      toast.success(sendToFiscal ? 'Product included in KRA fiscal requests' : 'Product excluded from KRA fiscal requests');
+      onSaved();
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  const delta = Number(targetQty) - currentQty;
+  const serials = serialText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  const validTarget = Number.isFinite(Number(targetQty)) && Number(targetQty) >= 0 && (product.allowFractional || Number.isInteger(Number(targetQty)));
+  const validSerials = !product.trackSerials || serials.length === Math.abs(delta);
+  const saveStock = async () => {
+    if (!validTarget || !validSerials || !selectedWarehouseId || !Number.isFinite(delta) || delta === 0) return;
+    setBusy(true);
+    try {
+      const result = await api<{ remoteQueued?: boolean }>('/inventory/adjustments', { body: { warehouseId: selectedWarehouseId, reason: 'correction', notes: `Product quick adjustment: set ${product.name} to ${targetQty} ${product.baseUnit}`, approveNow: can('inventory.adjust.approve'), lines: [{ productId: product._id, qty: delta, ...(batchNo ? { batchNo } : {}), ...(serials.length ? { serials } : {}) }] }, idempotencyKey: newRequestId() });
+      toast.success(!can('inventory.adjust.approve') ? 'Stock adjustment sent for approval' : result.remoteQueued ? 'Approved stock change queued for the branch server' : 'Stock quantity updated');
+      onSaved();
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  const fiscalEnabled = !(product.fiscal?.doNotSend || product.etims?.doNotSend);
   const savePrices = async () => {
     const body: { costCents?: number; prices?: { retail?: number | null; wholesale?: number | null } } = {};
     if (costChanged && costCents != null) body.costCents = costCents;
@@ -151,7 +199,29 @@ function ProductActionsModal({ product, onClose, onEdit, onSaved }: { product: a
         {canChangeCost && <div className="rounded border border-ink-100 p-3"><div className="text-xs text-ink-500">Buying price</div><strong>{money(originalCost)}</strong></div>}
         {canChangePrices && <div className="rounded border border-ink-100 p-3"><div className="text-xs text-ink-500">Wholesale price</div><strong>{originalWholesale == null ? 'Not set' : money(originalWholesale)}</strong></div>}
       </div>
-      <p className="text-xs text-ink-500">Choose an action for this product. Price changes are recorded in the audit log.</p>
+      {can('products.manage') && <div className="grid gap-2 rounded border border-ink-100 p-3 sm:grid-cols-[1fr_auto] sm:items-end dark:border-ink-800">
+        <Field label="Category"><Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} placeholder="No category" options={(cats.data ?? []).map((c) => ({ value: c._id, label: c.name }))} /></Field>
+        <Button size="sm" variant="secondary" disabled={busy || categoryId === String(product.categoryId ?? '') || cats.isLoading} loading={busy && categoryId !== String(product.categoryId ?? '')} onClick={() => void saveCategory()}>Change category</Button>
+      </div>}
+      {has('etims') && can('products.manage') && <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-ink-100 p-3 dark:border-ink-800">
+        <div><div className="text-sm font-semibold">KRA fiscal requests</div><p className="text-xs text-ink-500">Included products are registered when possible and their sale lines are sent to KRA.</p></div>
+        <Checkbox label="Send this product to KRA fiscal systems" checked={fiscalEnabled} disabled={busy} onChange={(value) => { void saveFiscal(value); }} />
+      </div>}
+      {can('inventory.adjust') && product.type === 'stock' && product.trackStock && <div className="space-y-2 rounded border border-ink-100 p-3 dark:border-ink-800">
+        <div><div className="text-sm font-semibold">Change stock quantity</div><p className="text-xs text-ink-500">Records an auditable correction at one warehouse. Adjustments may need approval.</p></div>
+        {locs.isLoading || detail.isLoading ? <Loading /> : locs.error || detail.error ? <ErrorBox error={locs.error ?? detail.error} /> : warehouses.length ? <div className="grid gap-2 sm:grid-cols-3">
+          <Field label="Warehouse"><Select value={selectedWarehouseId} onChange={(e) => setWarehouseId(e.target.value)} options={warehouses.map((w) => ({ value: w._id, label: w.name }))} /></Field>
+          <Field label={`Current (${product.baseUnit})`}><Input value={String(currentQty)} readOnly /></Field>
+          <Field label={`New quantity (${product.baseUnit})`}><Input type="number" min={0} step={product.allowFractional ? 'any' : '1'} value={targetQty} onChange={(e) => setTargetQty(e.target.value)} /></Field>
+          {product.trackBatches && <Field label="Batch for added stock (optional)"><Input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} /></Field>}
+          {product.trackSerials && <Field label="Serial numbers" hint={`Enter ${Math.abs(delta)} serial number(s) to add or remove, separated by spaces or commas.`} className="sm:col-span-2"><Input value={serialText} onChange={(e) => setSerialText(e.target.value)} /></Field>}
+        </div> : <p className="text-xs text-amber-700">No warehouse is available for this account.</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-ink-500">{Number.isFinite(delta) ? `Adjustment: ${delta > 0 ? '+' : ''}${delta} ${product.baseUnit}` : ''}</span>
+          {warehouses.length > 0 && <Button size="sm" variant="secondary" disabled={busy || locs.isLoading || detail.isLoading || Boolean(locs.error || detail.error) || !validTarget || delta === 0 || !validSerials} loading={busy && Number.isFinite(delta) && delta !== 0} onClick={() => void saveStock()}>Save stock quantity</Button>}
+        </div>
+      </div>}
+      <p className="text-xs text-ink-500">Price changes are recorded in the audit log.</p>
     </div> : <div className="space-y-3">
       {canChangeCost && <Field label="Buying price (KES)" hint={`Current: ${money(originalCost)}`}><MoneyInput value={costCents} onChange={setCostCents} aria-label="Buying price" /></Field>}
       {canChangePrices && <Field label="Selling price (KES)" hint={`Current: ${money(originalRetail)}. Leave unchanged if this price is correct.`}><MoneyInput value={retail} onChange={setRetail} aria-label="Selling price" /></Field>}
@@ -207,6 +277,11 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" disabled={!itemClsCd} onClick={() => run({ action: 'set-etims-class', itemClsCd }, 'Classification assigned')}>
           Apply to {ids.length} selected
         </Button>
+      </div>}
+      {has('etims') && <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink-100 pt-3 dark:border-ink-800">
+        <span className="mr-1 text-xs text-ink-500">KRA fiscal requests</span>
+        <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: true }, 'Selected products included in KRA fiscal requests')}>Send selected to KRA</Button>
+        <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: false }, 'Selected products excluded from KRA fiscal requests')}>Exclude selected from KRA</Button>
       </div>}
       {preview && (
         <div className="mt-3">

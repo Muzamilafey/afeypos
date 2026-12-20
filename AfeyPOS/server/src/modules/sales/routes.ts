@@ -30,9 +30,31 @@ router.post('/sales', requirePermission('sales.create'), idempotent('sale'), asy
 
 router.get('/sales', requirePermission('sales.read'), async (req, res) => {
   const q = parse(
-    pagination.extend({ from: z.coerce.date().optional(), to: z.coerce.date().optional(), status: z.string().optional(), customerId: objectId.optional(), branchId: objectId.optional(), tillId: objectId.optional(), shiftId: objectId.optional(), cashierId: objectId.optional() }),
+    pagination.extend({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), status: z.string().optional(), customerId: objectId.optional(), branchId: objectId.optional(), tillId: objectId.optional(), shiftId: objectId.optional(), cashierId: objectId.optional() }),
     req.query,
   );
+  const timezone = req.tenant!.settings?.timezone ?? 'Africa/Nairobi';
+  const midnight = (day: string) => {
+    const [year, month, date] = day.split('-').map(Number);
+    const utcGuess = new Date(Date.UTC(year, month - 1, date));
+    const offsetAt = (at: Date) => {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: timezone, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(at).map((part) => [part.type, part.value]));
+      return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second) - at.getTime();
+    };
+    const offset = offsetAt(utcGuess);
+    const candidate = new Date(utcGuess.getTime() - offset);
+    const correctedOffset = offsetAt(candidate);
+    return correctedOffset === offset ? candidate : new Date(utcGuess.getTime() - correctedOffset);
+  };
+  const nextDay = (day: string) => {
+    const next = new Date(`${day}T00:00:00.000Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    return next.toISOString().slice(0, 10);
+  };
+  for (const day of [q.from, q.to]) {
+    if (day && new Date(`${day}T00:00:00.000Z`).toISOString().slice(0, 10) !== day) throw new AppError(400, 'INVALID_DATE', 'Choose a valid sales date');
+  }
+  if (q.from && q.to && q.from > q.to) throw new AppError(400, 'INVALID_DATE_RANGE', 'The start date must be on or before the end date');
   const filter: Record<string, unknown> = {};
   if (!can(req, 'sales.read.all')) filter.cashierId = req.auth!.userId;
   else if (q.cashierId) filter.cashierId = q.cashierId;
@@ -42,7 +64,7 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
     filter.branchId = q.branchId;
   }
   for (const k of ['status', 'customerId', 'tillId', 'shiftId'] as const) if (q[k]) filter[k] = q[k];
-  if (q.from || q.to) filter.completedAt = { ...(q.from ? { $gte: q.from } : {}), ...(q.to ? { $lte: q.to } : {}) };
+  if (q.from || q.to) filter.completedAt = { ...(q.from ? { $gte: midnight(q.from) } : {}), ...(q.to ? { $lt: midnight(nextDay(q.to)) } : {}) };
   if (q.q) {
     const displayNumber = /^\d+$/.test(q.q) ? q.q.replace(/^0+(?=\d)/, '') : '';
     filter.$or = [
@@ -52,12 +74,13 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
       { 'lines.serials': q.q },
     ];
   }
-  const [data, total] = await Promise.all([
+  const [data, total, [summary]] = await Promise.all([
     Sale.find(filter).sort({ completedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     Sale.countDocuments(filter),
+    Sale.aggregate([{ $match: filter }, { $group: { _id: null, receiptCount: { $sum: { $cond: [{ $ne: ['$status', 'voided'] }, 1, 0] } }, totalCents: { $sum: { $cond: [{ $ne: ['$status', 'voided'] }, '$totalCents', 0] } } } }]),
   ]);
   const cashiers = new Map((await User.find({ _id: { $in: data.map((sale) => sale.cashierId).filter(Boolean) } }, { name: 1 }).lean()).map((user) => [String(user._id), user.name]));
-  res.json({ data: data.map((sale) => ({ ...sale, cashierName: cashiers.get(String(sale.cashierId)) ?? 'Unknown cashier' })), total, page: q.page, limit: q.limit });
+  res.json({ data: data.map((sale) => ({ ...sale, cashierName: cashiers.get(String(sale.cashierId)) ?? 'Unknown cashier' })), total, page: q.page, limit: q.limit, summary: { receiptCount: summary?.receiptCount ?? 0, totalCents: summary?.totalCents ?? 0 } });
 });
 
 router.get('/sales/cashiers', requirePermission('sales.read'), async (req, res) => {
