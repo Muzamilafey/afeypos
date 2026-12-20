@@ -26,6 +26,7 @@ Add your own accounts (vehicles, loans, rent deposit) under *Chart of accounts*.
 | Void | Reverses the sale journal |
 | Return | Dr sales returns and VAT output; Cr the refund account (cash, M-Pesa, card, customer account, store credit); restocked items Dr inventory, Cr cost of sales |
 | Goods received | Dr inventory (net) and VAT input; Cr payables |
+| Supplier charge | Dr Supplier charges expense; Cr payables |
 | Return to supplier | Dr payables; Cr inventory |
 | Supplier / customer payment | Payables or receivables against cash, M-Pesa or bank |
 | Expense | Dr its category account and VAT input; Cr how it was paid |

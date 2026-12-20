@@ -254,6 +254,28 @@ router.patch('/suppliers/:id', requirePermission('suppliers.manage'), requireMod
   res.json({ data: s });
 });
 
+/** Record an unpaid supplier bill or charge against the supplier account. */
+router.post('/suppliers/:id/charges', requirePermission('suppliers.manage'), requireModule('suppliers'), idempotent('supplier-charge'), async (req, res) => {
+  const id = idParam(req.params.id);
+  const body = parse(z.object({
+    amountCents: positiveCents.refine((v) => v > 0, 'Amount must be positive'),
+    reason: z.string().trim().min(3).max(300),
+    dueDate: z.coerce.date(),
+    reference: z.string().trim().max(100).optional(),
+    attachmentFileId: z.string().regex(/^[a-f0-9]{32}\.(png|jpg|webp|pdf)$/).optional(),
+  }), req.body);
+  const result = await withTransaction(async () => {
+    const supplier = await Supplier.findOneAndUpdate({ _id: id }, { $inc: { balanceCents: body.amountCents } }, { new: true });
+    if (!supplier) throw notFound('Supplier');
+    const number = await nextNumber('supplier-charge', 'SPC');
+    const chargeId = new Types.ObjectId();
+    const [entry] = await LedgerEntry.create([{ partyType: 'supplier', partyId: id, kind: 'supplier_charge', amountCents: body.amountCents, openCents: body.amountCents, balanceAfterCents: supplier.balanceCents, dueDate: body.dueDate, reference: body.reference, notes: body.reason, attachmentFileId: body.attachmentFileId, ref: { type: 'SupplierCharge', id: chargeId, number }, userId: req.auth!.userId }]);
+    await audit(req, { action: 'supplier.charge_added', entity: 'Supplier', entityId: id, details: { number, amountCents: body.amountCents, dueDate: body.dueDate, reference: body.reference } });
+    return { entry, balanceCents: supplier.balanceCents, number };
+  });
+  res.status(201).json({ data: result });
+});
+
 /** Pay a supplier; allocated FIFO to the oldest unpaid goods received notes. */
 router.post('/suppliers/:id/payments', requirePermission('suppliers.pay'), requireModule('suppliers'), idempotent('supplier-payment'), async (req, res) => {
   const id = idParam(req.params.id);

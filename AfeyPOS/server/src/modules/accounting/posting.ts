@@ -7,6 +7,7 @@
  *  Sale return     Dr Sales returns (net), VAT output   Cr refund account (cash, M-Pesa, card, receivable, store credit)
  *                  Dr Inventory  Cr COGS (cost of restocked items)
  *  Goods received  Dr Inventory (net), VAT input   Cr Accounts payable
+ *  Supplier charge Dr Supplier charges expense   Cr Accounts payable
  *  Supplier return Dr Accounts payable   Cr Inventory
  *  Supplier paid   Dr Accounts payable   Cr cash / M-Pesa / bank
  *  Customer paid   Dr cash / M-Pesa / bank   Cr Accounts receivable
@@ -180,6 +181,9 @@ async function postLedger(c: Codes, e: any) {
     } else if (e.kind === 'opening') {
       memo = 'Supplier opening balance';
       lines = e.amountCents >= 0 ? [{ accountCode: c.of('opening'), debitCents: amt }, { accountCode: c.of('ap'), creditCents: amt, ...party }] : [{ accountCode: c.of('ap'), debitCents: amt, ...party }, { accountCode: c.of('opening'), creditCents: amt }];
+    } else if (e.kind === 'supplier_charge') {
+      memo = `Supplier charge ${src.number ?? ''}${e.notes ? `: ${e.notes}` : ''}`;
+      lines = [{ accountCode: await c.expense('Supplier charges'), debitCents: amt }, { accountCode: c.of('ap'), creditCents: amt, ...party }];
     }
   }
   if (lines) await postJournal(c, { key: `ledger:${e._id}`, date: e.at ?? e.createdAt, memo: memo.trim(), source: src, lines });

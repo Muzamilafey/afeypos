@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { parse } from '../../http/validate.js';
-import { requirePermission, signedIn } from '../../http/auth.js';
+import { requireAnyPermission, signedIn } from '../../http/auth.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
 import { Applicant, Employee, EmployeeDocument, TrainingAssignment } from '../../models/index.js';
@@ -40,7 +40,7 @@ export const mimeFor = (id: string) => TYPES.find((t) => id.endsWith(t.ext))?.mi
 
 const router = Router();
 
-router.post('/files', requirePermission('products.manage', 'hr.manage'), async (req, res) => {
+router.post('/files', requireAnyPermission('products.manage', 'hr.manage', 'suppliers.manage', 'expenses.manage'), async (req, res) => {
   const body = parse(z.object({ base64: z.string().min(8).max(Math.ceil((MAX_BYTES * 4) / 3) + 8), purpose: z.enum(['product_image', 'attachment']).default('product_image') }), req.body);
   const data = Buffer.from(body.base64, 'base64');
   if (data.length > MAX_BYTES) throw badRequest('File is larger than 3 MB');

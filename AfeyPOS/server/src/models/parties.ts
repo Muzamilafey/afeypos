@@ -72,7 +72,7 @@ const ledgerEntrySchema = new Schema(
   {
     partyType: { type: String, enum: ['customer', 'supplier'], required: true },
     partyId: { type: ObjectId, required: true },
-    kind: { type: String, enum: ['opening', 'credit_sale', 'invoice', 'payment', 'return', 'adjustment', 'purchase', 'supplier_return', 'refund'], required: true },
+    kind: { type: String, enum: ['opening', 'credit_sale', 'invoice', 'payment', 'return', 'adjustment', 'purchase', 'supplier_return', 'supplier_charge', 'refund'], required: true },
     amountCents: { type: Number, required: true },
     openCents: { type: Number, default: 0 },
     balanceAfterCents: { type: Number, required: true },
@@ -82,6 +82,7 @@ const ledgerEntrySchema = new Schema(
     reference: String,
     allocations: { type: [{ entryId: ObjectId, amountCents: Number, _id: false }], default: undefined },
     notes: String,
+    attachmentFileId: String,
     userId: ObjectId,
     at: { type: Date, default: () => new Date() },
   },

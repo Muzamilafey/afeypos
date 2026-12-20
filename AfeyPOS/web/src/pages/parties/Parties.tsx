@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, newRequestId } from '../../lib/api';
+import { api, download, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useList } from '../../lib/hooks';
-import { date, dateTime, money } from '../../lib/format';
+import { date, dateTime, money, todayLocal } from '../../lib/format';
 import { DataTable } from '../../components/DataTable';
 import { Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, MoneyInput, PageHeader, Select, Stat, StatusBadge, useToast } from '../../components/ui';
 import { CustomerCrmPanel } from '../crm/CRM';
@@ -189,6 +189,7 @@ export function PartyDetailPage({ kind }: { kind: 'customer' | 'supplier' }) {
   const statement = useQuery({ queryKey: [path, id, 'statement'], queryFn: () => api<{ data: any }>(`/${kind === 'customer' ? 'customers' : 'suppliers'}/${id}/statement`).then((r) => r.data) });
   const [editing, setEditing] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [addingCharge, setAddingCharge] = useState(false);
   const [pay, setPay] = useState<{ amountCents: number | null; method: string; reference: string }>({ amountCents: null, method: 'cash', reference: '' });
   const [requestId, setRequestId] = useState(newRequestId);
   const [error, setError] = useState<unknown>(null);
@@ -204,6 +205,7 @@ export function PartyDetailPage({ kind }: { kind: 'customer' | 'supplier' }) {
         <Button variant="secondary" onClick={() => setEditing(true)}>Edit</Button>
         {(p.email || p.phone) && can('comms.send') && <Link to={`/communications?audience=${kind === 'customer' ? 'customers' : 'suppliers'}`}><Button variant="secondary">Message</Button></Link>}
         {(p.email || p.phone) && <Button variant="secondary" onClick={() => api(`/${kind === 'customer' ? 'customers' : 'suppliers'}/${id}/statement/send`, { body: {} }).then(() => toast.success('Statement queued')).catch(toast.error)}>Send statement</Button>}
+        {kind === 'supplier' && can('suppliers.manage') && <Button variant="secondary" onClick={() => setAddingCharge(true)}>Add payable</Button>}
         {canPay && <Button onClick={() => setPaying(true)}>{kind === 'customer' ? 'Receive payment' : 'Pay supplier'}</Button>}
       </>} />
       <div className="grid gap-3 sm:grid-cols-4">
@@ -233,7 +235,7 @@ export function PartyDetailPage({ kind }: { kind: 'customer' | 'supplier' }) {
       {kind === 'customer' && has('crm') && <CustomerCrmPanel customerId={p._id} customer={p} />}
       <Card title="Account history" className="mt-4">
         <table className="min-w-full text-sm"><thead><tr><th className="th">Date</th><th className="th">Type</th><th className="th">Document</th><th className="th">Due</th><th className="th num">Amount</th><th className="th num">Balance</th></tr></thead>
-          <tbody>{entries.map((e: any) => <tr key={e._id}><td className="td">{dateTime(e.at)}</td><td className="td">{e.kind.replace('_', ' ')}</td><td className="td">{e.ref?.number} {e.reference && !String(e.reference).startsWith('req:') ? e.reference : ''}</td><td className="td">{e.dueDate ? date(e.dueDate) : ''}</td><td className="td num">{money(e.amountCents)}</td><td className="td num">{money(e.balanceAfterCents)}</td></tr>)}</tbody></table>
+          <tbody>{entries.map((e: any) => <tr key={e._id}><td className="td">{dateTime(e.at)}</td><td className="td">{e.kind.replace('_', ' ')}</td><td className="td"><div>{e.ref?.number} {e.reference && !String(e.reference).startsWith('req:') ? e.reference : ''}</div>{e.kind === 'supplier_charge' && e.notes && <div className="mt-1 max-w-sm whitespace-normal text-xs text-ink-500">{e.notes}</div>}{e.attachmentFileId && <SupplierAttachmentLink fileId={e.attachmentFileId} />}</td><td className="td">{e.dueDate ? date(e.dueDate) : ''}</td><td className="td num">{money(e.amountCents)}</td><td className="td num">{money(e.balanceAfterCents)}</td></tr>)}</tbody></table>
       </Card>
       {kind === 'supplier' && has('purchasing') && can('purchasing.read') && <SupplierPurchasing supplierId={p._id} />}
       {kind === 'supplier' && p.goodsReceipts?.length > 0 && (
@@ -242,6 +244,12 @@ export function PartyDetailPage({ kind }: { kind: 'customer' | 'supplier' }) {
         </Card>
       )}
       {editing && <PartyForm kind={kind} initial={p} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); qc.invalidateQueries({ queryKey: [path, id] }); }} />}
+      {addingCharge && kind === 'supplier' && <SupplierChargeModal supplierId={p._id} supplierName={p.name} paymentTermsDays={p.paymentTermsDays} onClose={() => setAddingCharge(false)} onSaved={() => {
+        setAddingCharge(false);
+        void qc.invalidateQueries({ queryKey: [path, id] });
+        void qc.invalidateQueries({ queryKey: [path, id, 'statement'] });
+        void qc.invalidateQueries({ queryKey: ['payables'] });
+      }} />}
       <Modal open={paying} onClose={() => setPaying(false)} title={kind === 'customer' ? 'Receive payment' : 'Pay supplier'} size="sm" footer={<Button onClick={async () => {
         try {
           await api(`${path}/${id}/payments`, { body: { clientRequestId: requestId, amountCents: pay.amountCents, method: pay.method, reference: pay.reference || undefined }, idempotencyKey: requestId });
@@ -253,12 +261,85 @@ export function PartyDetailPage({ kind }: { kind: 'customer' | 'supplier' }) {
           <Field label="Amount"><MoneyInput value={pay.amountCents} onChange={(v) => setPay({ ...pay, amountCents: v })} autoFocus /></Field>
           <Field label="Method"><Select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })} options={['cash', 'bank', 'cheque', 'card', 'other', ...(kind === 'supplier' ? ['mpesa'] : [])].map((x) => ({ value: x, label: x }))} /></Field>
           <Field label="Reference"><Input value={pay.reference} onChange={(e) => setPay({ ...pay, reference: e.target.value })} /></Field>
-          <p className="text-xs text-ink-500">Allocated automatically to the oldest open {kind === 'customer' ? 'invoices' : 'goods received notes'}. M-Pesa account payments from customers are recorded from the M-Pesa page.</p>
+          <p className="text-xs text-ink-500">Allocated automatically to the oldest open {kind === 'customer' ? 'invoices' : 'supplier balances by due date'}. M-Pesa account payments from customers are recorded from the M-Pesa page.</p>
           <ErrorBox error={error} />
         </div>
       </Modal>
     </div>
   );
+}
+
+function SupplierChargeModal({ supplierId, supplierName, paymentTermsDays, onClose, onSaved }: { supplierId: string; supplierName: string; paymentTermsDays?: number; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [amountCents, setAmountCents] = useState<number | null>(null);
+  const [reason, setReason] = useState('');
+  const [reference, setReference] = useState('');
+  const [dueDate, setDueDate] = useState(() => {
+    const due = new Date(`${todayLocal()}T00:00:00.000Z`);
+    due.setUTCDate(due.getUTCDate() + Math.max(0, Number(paymentTermsDays ?? 0)));
+    return due.toISOString().slice(0, 10);
+  });
+  const [attachmentFileId, setAttachmentFileId] = useState('');
+  const [requestId] = useState(newRequestId);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/suppliers/${supplierId}/charges`, { body: { amountCents, reason: reason.trim(), dueDate, reference: reference.trim() || undefined, attachmentFileId: attachmentFileId || undefined }, idempotencyKey: requestId });
+      toast.success('Supplier payable added');
+      onSaved();
+    } catch (e) { setError(e); }
+    finally { setBusy(false); }
+  };
+  return <Modal open onClose={onClose} title="Add payable" subtitle={`Add an amount owed to ${supplierName}`} size="md" footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} disabled={!amountCents || amountCents <= 0 || reason.trim().length < 3 || !dueDate} onClick={() => void save()}>Add payable</Button></>}>
+    <div className="space-y-3">
+      <Field label="Amount owed"><MoneyInput value={amountCents} onChange={setAmountCents} autoFocus /></Field>
+      <Field label="Reason"><textarea className="input min-h-20" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="What is this amount for?" /></Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Due date"><Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></Field>
+        <Field label="Supplier invoice / reference (optional)"><Input maxLength={100} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+      </div>
+      <SupplierChargeAttachment fileId={attachmentFileId} onChange={setAttachmentFileId} />
+      <p className="text-xs text-ink-500">This adds a supplier charge without changing stock. It increases the supplier balance, appears in payable ageing and is paid down by supplier payments.</p>
+      <ErrorBox error={error} />
+    </div>
+  </Modal>;
+}
+
+function SupplierChargeAttachment({ fileId, onChange }: { fileId: string; onChange: (id: string) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const upload = async (file: File) => {
+    if (file.size > 3 * 1024 * 1024) { toast.error('The file must be smaller than 3 MB'); return; }
+    setBusy(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+        reader.onerror = () => reject(new Error('Could not read this file'));
+        reader.readAsDataURL(file);
+      });
+      const result = await api<{ data: { id: string } }>('/files', { body: { base64, purpose: 'attachment' } });
+      onChange(result.data.id);
+      toast.success('Document attached');
+    } catch (e) { toast.error(e); }
+    finally { setBusy(false); }
+  };
+  return <div>
+    <div className="label">Attachment (optional)</div>
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="cursor-pointer"><span className="inline-flex rounded-sm border border-ink-300 px-3 py-2 text-sm hover:bg-ink-50 dark:border-ink-700 dark:hover:bg-ink-800">{busy ? 'Uploading…' : fileId ? 'Replace document' : 'Attach photo or PDF'}</span><input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" className="hidden" aria-label="Supplier bill attachment" onChange={(e) => e.target.files?.[0] && void upload(e.target.files[0])} /></label>
+      {fileId && <><span className="text-xs text-emerald-700 dark:text-emerald-300">Attached</span><Button size="sm" variant="ghost" onClick={() => onChange('')}>Remove</Button></>}
+    </div>
+  </div>;
+}
+
+function SupplierAttachmentLink({ fileId }: { fileId: string }) {
+  const toast = useToast();
+  const extension = fileId.split('.').pop() || 'pdf';
+  return <div><Button size="sm" variant="ghost" className="px-0 text-brand-600" onClick={() => void download(`/files/${fileId}`, `supplier-document.${extension}`).catch(toast.error)}>Download attachment</Button></div>;
 }
 
 export { StatusBadge };
