@@ -252,11 +252,19 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
     setPriceUpdates({});
     setWholesalePriceUpdates({});
   };
+  const printBlankCountSheet = async () => {
+    try {
+      await printHtmlString(stocktakeCountSheetHtml(st, me?.tenant.name ?? 'Afey POS'));
+    } catch (error) {
+      toast.error(error);
+    }
+  };
   return (
-    <Modal open onClose={onClose} title={`Stocktake ${st.number}`} size="xl" footer={st.status === 'counting' ? <><Button variant="secondary" onClick={() => save().then(() => toast.success('Counts saved')).catch(toast.error)}>Save counts</Button><Button onClick={async () => {
+    <Modal open onClose={onClose} title={`Stocktake ${st.number}`} size="xl" footer={st.status === 'counting' ? <><Button variant="secondary" onClick={() => void printBlankCountSheet()} title="Print on paper or choose Save as PDF"><Icon name="printer" className="h-4 w-4" />Print count sheet</Button><Button variant="secondary" onClick={() => save().then(() => toast.success('Counts saved')).catch(toast.error)}>Save counts</Button><Button onClick={async () => {
       if (!(await confirm({ title: 'Post stocktake?', message: 'Variances will be posted as stock adjustments. Uncounted items are left unchanged.', confirmLabel: 'Post' }))) return;
       try { await save(); const r = await api<{ data: any }>(`/inventory/stocktakes/${id}/post`, { body: {} }); toast.success(`Posted ${r.data.variances.length} variances`); onClose(); } catch (e) { toast.error(e); }
     }}>Post variances</Button></> : undefined}>
+      {st.status === 'counting' && <p className="mb-2 text-xs text-ink-500">Print a blank count sheet for manual counting. In the print dialog, choose Save as PDF to keep a PDF copy. Enter the counts here later.</p>}
       <Input className="mb-2 max-w-xs" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <table className="min-w-full text-sm"><thead><tr><th className="th">Product</th><th className="th num">Retail price</th>{wholesaleEnabled && <th className="th num">Wholesale price</th>}<th className="th num">Expected</th><th className="th num">Counted</th><th className="th num">Variance</th></tr></thead>
         <tbody>{st.lines.filter((l: any) => !filter || l.productId?.name?.toLowerCase().includes(filter.toLowerCase()) || l.productId?.sku === filter).map((l: any) => {
@@ -279,6 +287,18 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
         })}</tbody></table>
     </Modal>
   );
+}
+
+function stocktakeCountSheetHtml(st: any, businessName: string) {
+  const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => char === '&' ? '&amp;' : char === '<' ? '&lt;' : char === '>' ? '&gt;' : char === '"' ? '&quot;' : '&#39;');
+  const rows = (st.lines ?? []).map((line: any) => {
+    const product = line.productId;
+    return `<tr><td>${escape(product?.name ?? 'Product no longer exists')}</td><td>${escape(product?.sku ?? '')}</td><td>${escape(product?.baseUnit ?? '')}</td><td class="num">${escape(qty(line.expectedQty))}</td><td class="write"></td><td class="write"></td></tr>`;
+  }).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Stocktake ${escape(st.number)} count sheet</title><style>
+    @page{size:A4 portrait;margin:12mm}@page{@bottom-right{content:"Page " counter(page) " of " counter(pages);font:9px Arial;color:#666}}
+    *{box-sizing:border-box}body{font:10px Arial,sans-serif;color:#17202b;margin:0}h1{font-size:19px;margin:0 0 4px}.business{font-size:12px;font-weight:700;margin-bottom:12px}.meta{display:flex;gap:24px;margin:12px 0 16px;font-size:10px}.line{display:inline-block;min-width:140px;border-bottom:1px solid #555;height:14px;vertical-align:bottom}.hint{font-size:9px;color:#444;margin-bottom:10px}table{width:100%;border-collapse:collapse;table-layout:fixed}thead{display:table-header-group}th,td{border:1px solid #68717c;padding:6px 5px;vertical-align:middle}th{background:#eef1f4;text-align:left;font-size:9px;text-transform:uppercase}td{height:30px}.num{text-align:right;width:12%}th:nth-child(2),td:nth-child(2){width:13%}th:nth-child(3),td:nth-child(3){width:10%}th:nth-child(5),td:nth-child(5){width:16%}th:nth-child(6),td:nth-child(6){width:18%}.write{height:30px}tr{break-inside:avoid;page-break-inside:avoid}.signatures{display:flex;gap:28px;margin-top:18px;font-size:10px}.signatures .line{min-width:120px}
+    </style></head><body><div class="business">${escape(businessName)}</div><h1>Stocktake count sheet</h1><div class="meta"><span>Stocktake: <strong>${escape(st.number)}</strong></span><span>Started: ${escape(new Date(st.createdAt).toLocaleDateString())}</span><span>Warehouse: ${escape(String(st.warehouseId ?? ''))}</span></div><div class="hint">Write the physical quantity counted in the Counted column. Enter it in this stocktake in Afey POS when you return.</div><table><thead><tr><th>Product</th><th>SKU</th><th>Unit</th><th class="num">Expected</th><th>Counted</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table><div class="signatures"><span>Counted by <span class="line"></span></span><span>Date <span class="line"></span></span><span>Checked by <span class="line"></span></span></div></body></html>`;
 }
 
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');

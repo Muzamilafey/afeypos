@@ -1,5 +1,5 @@
 import { Logo } from '../components/Logo';
-import { forwardRef, useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useCallback, useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
@@ -98,22 +98,13 @@ const IconInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElem
   );
 });
 
-type LoginMode = 'password' | 'pin' | 'card' | 'finger';
-const MODES: { key: LoginMode; label: string; icon: string }[] = [
-  { key: 'finger', label: 'Fingerprint', icon: 'finger' },
-  { key: 'card', label: 'Staff card', icon: 'idcard' },
-  { key: 'pin', label: 'PIN', icon: 'keypad' },
-  { key: 'password', label: 'Password', icon: 'lock' },
-];
-
 export function LoginPage() {
   const { login, completeMfa, pinLogin, cardLogin, fingerprintLogin } = useAuth();
   const nav = useNavigate();
   const cfg = usePublicConfig();
-  const [mode, setMode] = useState<LoginMode>(bridgeConfigured() ? 'finger' : 'password');
+  const [mode, setMode] = useState<'pin' | 'password'>('pin');
   const [email, setEmail] = useState('');
   const [secret, setSecret] = useState('');
-  const [card, setCard] = useState('');
   const [mfa, setMfa] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [show, setShow] = useState(false);
@@ -121,34 +112,110 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [clock, setClock] = useState(false);
   const pinRef = useRef<HTMLInputElement>(null);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     if (cfg.data?.setupRequired) nav('/setup');
   }, [cfg.data, nav]);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = useCallback(async (fn: () => Promise<unknown>): Promise<boolean> => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await fn();
+      return true;
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PIN_REQUIRED') pinRef.current?.focus();
       setError(err);
+      return false;
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  };
+  }, []);
+
+  // Keyboard-wedge staff cards are recognised by their fixed AFE + 13 character format, even while PIN is focused.
+  useEffect(() => {
+    let buffer = '';
+    let lastAt = 0;
+    let swallowEnter = false;
+    let swallowTimer: ReturnType<typeof setTimeout> | undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (mfa || clock) { buffer = ''; return; }
+      if (event.key === 'Enter') {
+        if (swallowEnter) {
+          event.preventDefault();
+          event.stopPropagation();
+          swallowEnter = false;
+        }
+        buffer = '';
+        return;
+      }
+      if (event.key === 'Shift' || event.key === 'CapsLock') return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) { buffer = ''; return; }
+      const now = Date.now();
+      if (now - lastAt > 250) buffer = '';
+      lastAt = now;
+      buffer += event.key;
+      const code = buffer.toUpperCase();
+      if (!/^AFE[A-Z2-7]{13}$/.test(code)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      buffer = '';
+      swallowEnter = true;
+      clearTimeout(swallowTimer);
+      swallowTimer = setTimeout(() => { swallowEnter = false; }, 1000);
+      setEmail('');
+      setSecret('');
+      void run(async () => { await cardLogin(code); nav('/'); });
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearTimeout(swallowTimer);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [mfa, clock, run, cardLogin, nav]);
+
+  // When this computer has a paired reader, keep its identify request running while PIN/password stays on screen.
+  useEffect(() => {
+    if (mfa || clock || !bridgeConfigured()) return;
+    const controller = new AbortController();
+    let active = true;
+    const pause = (ms: number) => new Promise<void>((resolve) => {
+      if (controller.signal.aborted) { resolve(); return; }
+      const done = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, ms);
+      controller.signal.addEventListener('abort', done, { once: true });
+    });
+    void (async () => {
+      let retryDelay = 500;
+      while (active && !controller.signal.aborted) {
+        try {
+          const result = await fingerprint<{ loginToken: string }>('login', {}, controller.signal);
+          if (!active || controller.signal.aborted) return;
+          retryDelay = 500;
+          if (busyRef.current) { await pause(500); continue; }
+          const signedIn = await run(async () => { await fingerprintLogin(result.loginToken); nav('/'); });
+          if (signedIn) return;
+        } catch {
+          if (!active || controller.signal.aborted) return;
+        }
+        await pause(retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 5000);
+      }
+    })();
+    return () => { active = false; controller.abort(); };
+  }, [mfa, clock, run, fingerprintLogin, nav]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     run(async () => {
       if (mfa) await completeMfa(mfa, code);
       else if (mode === 'pin') await pinLogin(secret);
-      else if (mode === 'card') await cardLogin(card.trim());
-      else if (mode === 'finger') {
-        const r = await fingerprint<{ loginToken: string }>('login');
-        await fingerprintLogin(r.loginToken);
-      } else {
+      else {
         const r = await login(email, secret);
         if (r.mfaRequired) {
           setMfa(r.mfaToken!);
@@ -171,7 +238,7 @@ export function LoginPage() {
       inputMode={pin ? 'numeric' : undefined}
       maxLength={pin ? 8 : undefined}
       minLength={pin ? 4 : undefined}
-      required={mode !== 'card'}
+      required
       value={secret}
       onChange={(e) => setSecret(pin ? e.target.value.replace(/\D/g, '') : e.target.value)}
       placeholder={pin ? '4-8 digit PIN' : 'Password'}
@@ -188,15 +255,6 @@ export function LoginPage() {
           </>
         ) : (
           <>
-            <div role="radiogroup" aria-label="Sign in with" className="grid grid-cols-4 gap-1 rounded-2xl bg-ink-100 p-1 text-xs font-medium dark:bg-ink-800">
-              {MODES.map((m) => (
-                <button key={m.key} type="button" role="radio" aria-checked={mode === m.key} onClick={() => { setMode(m.key); setSecret(''); setError(null); }}
-                  className={cx('flex flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 transition-colors', mode === m.key ? 'bg-brand-600 text-white shadow dark:bg-brand-100 dark:text-brand-900' : 'text-ink-500 hover:text-ink-700')}>
-                  <Icon name={m.icon} className="h-5 w-5" />
-                  <span className="whitespace-nowrap">{m.label}</span>
-                </button>
-              ))}
-            </div>
             {mode === 'password' && (
               <>
                 <IconInput icon="mail" aria-label="Email or username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or username" />
@@ -207,22 +265,8 @@ export function LoginPage() {
               <>
                 <p className="text-sm text-ink-500">Enter your staff PIN to sign in.</p>
                 {secretInput}
+                <p className="text-xs text-ink-400">A connected staff card scanner and fingerprint reader are also listening.</p>
               </>
-            )}
-            {mode === 'card' && (
-              <>
-                {/* The card alone signs in: scanning it (the scanner sends Enter) submits the form. */}
-                <IconInput icon="idcard" aria-label="Staff card" autoFocus autoComplete="off" type="password" value={card} required
-                  onChange={(e) => setCard(e.target.value)}
-                  placeholder="Scan your staff card" />
-                <p className="text-xs text-ink-500">Scan your card: it signs you in straight away.</p>
-              </>
-            )}
-            {mode === 'finger' && (
-              <div className="rounded-2xl border border-dashed border-ink-300 p-6 text-center dark:border-ink-700">
-                <Icon name="finger" className="mx-auto h-12 w-12 text-brand-600" />
-                <p className="mt-2 text-sm text-ink-600 dark:text-ink-300">{busy ? 'Place your finger on the reader…' : bridgeConfigured() ? 'Press Sign in, then place your enrolled finger on the reader.' : 'This computer has no fingerprint reader set up (Hardware → This computer).'}</p>
-              </div>
             )}
           </>
         )}
@@ -234,6 +278,7 @@ export function LoginPage() {
             <div className="flex gap-4 text-sm">
               <Link to="/forgot-password" className="text-brand-700 hover:underline dark:text-brand-200">Forgot your password?</Link>
               <button type="button" className="text-brand-700 hover:underline dark:text-brand-200" onClick={() => setClock(true)}>Clock in / out</button>
+              <button type="button" className="text-brand-700 hover:underline dark:text-brand-200" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setSecret(''); setEmail(''); setError(null); }}>{mode === 'pin' ? 'Use email and password' : 'Use PIN'}</button>
             </div>
           )}
           <Button type="submit" loading={busy} size="lg" className="rounded-full px-10">{mfa ? 'Verify' : 'Sign in'}</Button>

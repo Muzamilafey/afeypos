@@ -32,6 +32,7 @@ export function AppShell() {
   const { me, logout, can, has } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
+  const pos = loc.pathname === '/pos';
   const toast = useToast();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -45,6 +46,7 @@ export function AppShell() {
   const [theme, setTheme] = useState(getWorkstation().theme ?? 'system');
   const [menu, setMenu] = useState(false);
   const [search, setSearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const sync = useQuery({ queryKey: ['sync-indicator'], queryFn: () => api<{ data: { role: string; online?: boolean; lastSuccessAt?: string | null; lastError?: string | null } }>('/sync/indicator').then((r) => r.data), enabled: me?.deploymentMode === 'branch', retry: false, refetchOnWindowFocus: false, refetchInterval: (query) => query.state.error ? false : 15_000 });
   const alerts = useQuery({ queryKey: ['stock-alert-count'], queryFn: () => api<{ data: { counts: { total: number } } }>('/inventory/alerts', { query: { summary: 'true' } }).then((r) => r.data.counts.total), enabled: Boolean(me) && can('inventory.read') && has('inventory'), refetchInterval: 120_000 });
@@ -60,6 +62,37 @@ export function AppShell() {
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, []);
+  useEffect(() => {
+    const isAdmin = me?.user.roles.some((role) => role === 'tenant_owner' || role === 'business_admin');
+    if (!isAdmin || pos) return;
+
+    const idleLimit = 10 * 60_000;
+    let lastActivity = Date.now();
+    let timeout: ReturnType<typeof setTimeout>;
+    let signingOut = false;
+    const signOutForIdle = () => {
+      if (signingOut) return;
+      signingOut = true;
+      void logout().finally(() => nav('/login', { replace: true }));
+    };
+    const arm = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(signOutForIdle, Math.max(0, idleLimit - (Date.now() - lastActivity)));
+    };
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastActivity < 750) return;
+      lastActivity = now;
+      arm();
+    };
+    const events = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel'] as const;
+    events.forEach((event) => window.addEventListener(event, onActivity, { capture: true, passive: true }));
+    arm();
+    return () => {
+      clearTimeout(timeout);
+      events.forEach((event) => window.removeEventListener(event, onActivity, true));
+    };
+  }, [me?.user.id, me?.user.roles, pos, logout, nav]);
 
   const current = useMemo(() => {
     let best: NavItem | null = null;
@@ -84,6 +117,18 @@ export function AppShell() {
     return next;
   });
   const pwa = usePwa();
+  const refreshPageData = async () => {
+    if (refreshing || !pwa.online) return;
+    setRefreshing(true);
+    try {
+      // Refetch mounted queries only; keep the current route and its local form/cart state intact.
+      await qc.refetchQueries({ type: 'active' });
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setRefreshing(false);
+    }
+  };
   // Checkout rules can hide pages from cashiers: send them to checkout instead.
   const blocked = me?.blockedPaths ?? [];
   const isBlocked = (path: string) => blocked.some((b) => (b === '/' ? path === '/' : path === b || path.startsWith(`${b}/`)));
@@ -148,7 +193,6 @@ export function AppShell() {
   );
 
   // Checkout is full screen: no sidebar or breadcrumbs, and a Go back button to leave it.
-  const pos = loc.pathname === '/pos';
   const goBack = () => {
     if ((window.history.state?.idx ?? 0) > 0) nav(-1);
     else nav(me?.navigation.find((n) => n.key !== 'pos')?.path ?? '/', { replace: true });
@@ -232,6 +276,11 @@ export function AppShell() {
                 </span>
               )}
               {pwa.canInstall && <button onClick={() => installApp()} className="mr-1 hidden items-center gap-1.5 rounded-md border border-brand-200 bg-brand-50 px-2.5 py-1 text-[12px] font-semibold text-brand-700 hover:bg-brand-100 sm:inline-flex dark:border-brand-500/40 dark:bg-brand-500/10 dark:text-brand-200" aria-label="Install Afey POS as an app"><Icon name="download" className="h-3.5 w-3.5" />Install app</button>}
+              <button type="button" onClick={() => void refreshPageData()} disabled={refreshing || !pwa.online}
+                className="rounded p-1.5 text-ink-500 hover:bg-ink-100 hover:text-ink-800 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-ink-800"
+                aria-label={refreshing ? 'Refreshing page data' : 'Refresh page data'} title={!pwa.online ? 'Reconnect to refresh page data' : 'Refresh page data without reloading the page'}>
+                <Icon name="refresh" className={cx('h-4 w-4', refreshing && 'animate-spin')} />
+              </button>
               <button onClick={toggleTheme} className="rounded p-1.5 text-ink-500 hover:bg-ink-100 dark:hover:bg-ink-800" aria-label="Toggle dark mode"><Icon name={dark ? 'sun' : 'moon'} className="h-4 w-4" /></button>
               <button onClick={() => nav(can('inventory.read') ? '/inventory?belowReorder=true' : '/')} className="relative rounded p-1.5 text-ink-500 hover:bg-ink-100 dark:hover:bg-ink-800" aria-label={lowStock ? `${lowStock} products low on stock` : 'Notifications'}>
                 <Icon name="bell" className="h-4 w-4" />
