@@ -290,7 +290,7 @@ router.get('/inventory/stocktakes', requirePermission('inventory.read'), require
 });
 
 router.get('/inventory/stocktakes/:id', requirePermission('inventory.read'), requireModule('stocktake'), async (req, res) => {
-  const st = await Stocktake.findById(idParam(req.params.id)).populate('lines.productId', 'name sku baseUnit prices.retail').lean();
+  const st = await Stocktake.findById(idParam(req.params.id)).populate('lines.productId', 'name sku baseUnit prices.retail prices.wholesale').lean();
   if (!st) throw notFound('Stocktake');
   res.json({ data: st });
 });

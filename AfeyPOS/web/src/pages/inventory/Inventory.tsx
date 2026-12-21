@@ -223,18 +223,26 @@ export function StocktakesPage() {
 function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['stocktake', id], queryFn: () => api<{ data: any }>(`/inventory/stocktakes/${id}`).then((r) => r.data) });
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [priceUpdates, setPriceUpdates] = useState<Record<string, number | null>>({});
+  const [wholesalePriceUpdates, setWholesalePriceUpdates] = useState<Record<string, number | null>>({});
   const [filter, setFilter] = useState('');
+  const wholesaleEnabled = Boolean(me?.tenant.checkoutRules?.pricing.wholesaleAtTill);
   if (!q.data) return <Modal open onClose={onClose} title="Stocktake"><Loading /></Modal>;
   const st = q.data;
   const save = async () => {
     const entries = Object.entries(counts).filter(([, v]) => v !== '').map(([productId, v]) => ({ productId, countedQty: Number(v) }));
-    await Promise.all(Object.entries(priceUpdates).map(([productId, retail]) => api(`/products/${productId}/prices`, { method: 'PATCH', body: { prices: { retail } } })));
-    if (Object.keys(priceUpdates).length) {
+    const changedPriceIds = new Set([...Object.keys(priceUpdates), ...Object.keys(wholesalePriceUpdates)]);
+    await Promise.all([...changedPriceIds].map((productId) => {
+      const prices: { retail?: number | null; wholesale?: number | null } = {};
+      if (Object.prototype.hasOwnProperty.call(priceUpdates, productId)) prices.retail = priceUpdates[productId];
+      if (Object.prototype.hasOwnProperty.call(wholesalePriceUpdates, productId)) prices.wholesale = wholesalePriceUpdates[productId];
+      return api(`/products/${productId}/prices`, { method: 'PATCH', body: { prices } });
+    }));
+    if (changedPriceIds.size) {
       await qc.invalidateQueries({ queryKey: ['products'] });
       await qc.invalidateQueries({ queryKey: ['catalog-stats'] });
     }
@@ -242,6 +250,7 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
     await q.refetch();
     setCounts({});
     setPriceUpdates({});
+    setWholesalePriceUpdates({});
   };
   return (
     <Modal open onClose={onClose} title={`Stocktake ${st.number}`} size="xl" footer={st.status === 'counting' ? <><Button variant="secondary" onClick={() => save().then(() => toast.success('Counts saved')).catch(toast.error)}>Save counts</Button><Button onClick={async () => {
@@ -249,17 +258,21 @@ function StocktakeModal({ id, onClose }: { id: string; onClose: () => void }) {
       try { await save(); const r = await api<{ data: any }>(`/inventory/stocktakes/${id}/post`, { body: {} }); toast.success(`Posted ${r.data.variances.length} variances`); onClose(); } catch (e) { toast.error(e); }
     }}>Post variances</Button></> : undefined}>
       <Input className="mb-2 max-w-xs" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      <table className="min-w-full text-sm"><thead><tr><th className="th">Product</th><th className="th num">Retail price</th><th className="th num">Expected</th><th className="th num">Counted</th><th className="th num">Variance</th></tr></thead>
+      <table className="min-w-full text-sm"><thead><tr><th className="th">Product</th><th className="th num">Retail price</th>{wholesaleEnabled && <th className="th num">Wholesale price</th>}<th className="th num">Expected</th><th className="th num">Counted</th><th className="th num">Variance</th></tr></thead>
         <tbody>{st.lines.filter((l: any) => !filter || l.productId?.name?.toLowerCase().includes(filter.toLowerCase()) || l.productId?.sku === filter).map((l: any) => {
           // Each line is keyed by its own product, so a count goes to that product only.
           const pid = String(l.productId?._id ?? l.productId);
           const counted = counts[pid] ?? (l.countedQty ?? '');
           const v = counted === '' ? null : Number(counted) - l.expectedQty;
           const currentRetail = Object.prototype.hasOwnProperty.call(priceUpdates, pid) ? priceUpdates[pid] : l.productId?.prices?.retail ?? null;
+          const currentWholesale = Object.prototype.hasOwnProperty.call(wholesalePriceUpdates, pid) ? wholesalePriceUpdates[pid] : l.productId?.prices?.wholesale ?? null;
           return <tr key={pid}><td className="td">{l.productId?.name ? <>{l.productId.name} <span className="text-ink-500">{l.productId.sku}</span></> : <span className="text-ink-500">Product no longer exists</span>}</td>
             <td className="td num">{st.status === 'counting' && can('prices.manage') && l.productId?._id
               ? <MoneyInput className="ml-auto w-28 text-right" value={currentRetail} aria-label={`Retail price ${l.productId.name}`} onChange={(value) => setPriceUpdates((current) => ({ ...current, [pid]: value }))} />
               : money(l.productId?.prices?.retail)}</td>
+            {wholesaleEnabled && <td className="td num">{st.status === 'counting' && can('prices.manage') && l.productId?._id
+              ? <MoneyInput className="ml-auto w-28 text-right" value={currentWholesale} aria-label={`Wholesale price ${l.productId.name}`} onChange={(value) => setWholesalePriceUpdates((current) => ({ ...current, [pid]: value }))} />
+              : l.productId?.prices?.wholesale == null ? '—' : money(l.productId.prices.wholesale)}</td>}
             <td className="td num">{qty(l.expectedQty)}</td>
             <td className="td num">{st.status === 'counting' ? <Input className="ml-auto w-24 text-right" inputMode="decimal" aria-label={`Counted ${l.productId?.name ?? ''}`.trim()} value={counted} onChange={(e) => setCounts({ ...counts, [pid]: e.target.value })} /> : qty(l.countedQty)}</td>
             <td className={`td num ${v && v < 0 ? 'text-red-600' : v ? 'text-amber-600' : ''}`}>{v === null ? '' : qty(v)}</td></tr>;
