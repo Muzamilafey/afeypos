@@ -22,8 +22,10 @@ const labelTemplateSchema = z.object({
   mediaType: z.enum(['thermal_roll', 'thermal_gap', 'cardstock', 'sheet']).default('thermal_gap'),
   design: z.enum(['supermarket', 'medicine', 'clean']).default('supermarket'),
   color: z.enum(['red', 'blue', 'green', 'black', 'purple', 'yellow']).default('blue'),
-  fields: z.object({ name: z.boolean(), price: z.boolean(), wasPrice: z.boolean(), barcode: z.boolean(), sku: z.boolean(), caseQty: z.boolean(), batchExpiry: z.boolean() }).default({ name: true, price: true, wasPrice: false, barcode: true, sku: true, caseQty: false, batchExpiry: false }),
+  fields: z.object({ name: z.boolean(), description: z.boolean(), price: z.boolean(), wasPrice: z.boolean(), barcode: z.boolean(), sku: z.boolean(), unit: z.boolean(), caseQty: z.boolean(), batchExpiry: z.boolean() }).default({ name: true, description: false, price: true, wasPrice: false, barcode: true, sku: true, unit: true, caseQty: false, batchExpiry: false }),
   headline: z.string().trim().max(80).default('SPECIAL OFFER · SAVE 20%'),
+  sheetOrientation: z.enum(['portrait', 'landscape']).default('portrait'),
+  sheetPositions: z.array(z.object({ x: z.number().min(0).max(297), y: z.number().min(0).max(297) })).max(40).default([]),
 });
 
 const printJobSchema = z.object({

@@ -136,8 +136,10 @@ const labelTemplateSchema = new Schema({
   mediaType: { type: String, enum: ['thermal_roll', 'thermal_gap', 'cardstock', 'sheet'], default: 'thermal_gap' },
   design: { type: String, enum: ['supermarket', 'medicine', 'clean'], default: 'supermarket' },
   color: { type: String, enum: ['red', 'blue', 'green', 'black', 'purple', 'yellow'], default: 'blue' },
-  fields: { type: Schema.Types.Mixed, default: { name: true, price: true, wasPrice: false, barcode: true, sku: true, unit: true, caseQty: false, batchExpiry: false } },
+  fields: { type: Schema.Types.Mixed, default: { name: true, description: false, price: true, wasPrice: false, barcode: true, sku: true, unit: true, caseQty: false, batchExpiry: false } },
   headline: { type: String, maxlength: 80, default: 'SPECIAL OFFER · SAVE 20%' },
+  sheetOrientation: { type: String, enum: ['portrait', 'landscape'], default: 'portrait' },
+  sheetPositions: { type: [{ x: { type: Number, min: 0, max: 297 }, y: { type: Number, min: 0, max: 297 }, _id: false }], default: [] },
   createdBy: ObjectId,
   updatedBy: ObjectId,
 }, { timestamps: true });
