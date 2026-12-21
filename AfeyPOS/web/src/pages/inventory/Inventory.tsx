@@ -426,12 +426,12 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
   const fields = printTemplate?.fields ?? DEFAULT_LABEL_FIELDS;
   const items = rows.map((r) => ({ name: `${offer && promotionApplied ? `${offerName}: ` : ''}${r.p.name}`.slice(0, 60), unit: unitLine(r) || undefined, price: `KES ${((offer && promotionApplied ? offerPrice(r.priceCents) : r.priceCents) / 100).toFixed(2)}`, barcode: r.code ?? '', copies: r.copies, batchNo: r.batchNo, expiry: r.expiry }));
   const unsupportedBarcodes = fields.barcode ? rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? '')) : [];
-  const tooWideBarcodes = rows.filter((r) => {
+  const tooWideBarcodes = fields.barcode ? rows.filter((r) => {
     if (!r.code || !/^[\x20-\x7e]+$/.test(r.code)) return false;
-    const maxWidthMm = template ? template.widthMm - 8 : output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
+    const maxWidthMm = printTemplate ? printTemplate.widthMm - 8 : output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
     const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm });
     return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > maxWidthMm;
-  });
+  }) : [];
   const applyOfferNow = async () => {
     const ends = new Date(offerEndsAt);
     if (!canApplyOffer) { toast.error('Applying an offer needs prices.manage and the Promotions module'); return; }
@@ -455,7 +455,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
     if ((output === 'shelf' || output === 'sheet') && choice.via !== 'browser') { toast.error('Choose “Print window on this computer” to print shelf price tags'); return; }
     if (offer && !promotionApplied) { toast.error('Apply the offer to POS before printing offer prices'); return; }
     if (unsupportedBarcodes.length) { toast.error('Some barcodes contain characters this label format cannot print. Edit them to use standard printable characters, then retry.'); return; }
-    if (tooWideBarcodes.length) { toast.error(`Some barcodes are too wide for a scannable ${output === 'shelf' ? `${paperWidth} mm shelf tag` : size === 'compact' ? '30 mm compact label' : '50 mm label'}. Use a retail EAN/UPC or a shorter barcode.`); return; }
+    if (tooWideBarcodes.length) { toast.error(`${tooWideBarcodes.length} barcode${tooWideBarcodes.length === 1 ? '' : 's'} cannot fit at a scan-safe width on this label. Use an EAN/UPC code, a larger tag, or a shorter code.`); return; }
     try { localStorage.setItem('afey.labelPrinter', JSON.stringify({ id: choice.id, language, size })); } catch { /* ignore */ }
     if (direct && items.some((i) => !/^[A-Za-z0-9-]{1,40}$/.test(i.barcode))) { toast.error('A barcode has characters label printers cannot print: use the print window'); return; }
     setState({ state: 'printing' });
@@ -531,7 +531,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
           <div className="label">Preview (one of each)</div>
           <iframe title="Label preview" srcDoc={printTemplate ? templateLabelsHtml(rows, printTemplate, true, offer && promotionApplied ? pct : 0) : labelsHtml(rows, { preview: true, size, output, design, color, paperWidth, offerPercent: offer ? pct : 0, offerName })} sandbox="" className={`w-full rounded-md border border-ink-100 dark:border-ink-800 ${output === 'sheet' ? 'h-[560px]' : 'h-64'}`} />
           {unsupportedBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{unsupportedBarcodes.length} barcode{unsupportedBarcodes.length === 1 ? '' : 's'} contain unsupported characters and cannot be printed.</p>}
-          {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} need a shorter code to keep the bars scannable at full width.</p>}
+          {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} still cannot fit at the minimum scan-safe bar width. Choose a larger tag or a shorter code.</p>}
         </div>
       </div>
     </Modal>

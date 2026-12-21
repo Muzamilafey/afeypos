@@ -98,7 +98,7 @@ export function labelBarcodeSvg(raw: string, options: LabelBarcodeOptions = {}):
   // Everything else: Code 128. code128Svg draws in pixels, so scale 1 module = moduleMm and add a quiet zone.
   // Recompute module to fit when asked (Code 128 has 11 modules per character plus start/check/stop and quiet zones).
   if (options.maxWidthMm) {
-    const approxModules = 35 + raw.length * 11; // start+check+stop+quiet ≈ 35, 11 per data char
+    const approxModules = 55 + raw.length * 11; // start+check+stop = 35 modules, plus 10-module quiet zones on both sides
     moduleMm = Math.max(MIN_MODULE, Math.min(moduleMm, options.maxWidthMm / approxModules));
   }
   // Render at a high pixel density (10 px per module) then declare the real mm width so it prints crisp.
