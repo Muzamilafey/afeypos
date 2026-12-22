@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { allocateProportionally, calculateTax, isPlainCashier, lineAmount, mergeCheckoutRules, roundQty } from '@afeypos/shared';
+import { allocateProportionally, calculateTax, isPlainCashier, lineAmount, mergeCheckoutRules, PRICE_LISTS, roundQty } from '@afeypos/shared';
 import { Customer, Product, SalesDocument, Till } from '../../models/index.js';
 import { objectId, parse, positiveCents, qty } from '../../http/validate.js';
 import { assertBranchAccess, requireModule, requirePermission } from '../../http/auth.js';
@@ -14,8 +14,9 @@ const router = Router();
 
 function assertDeskEnabled(req: Request) {
   const pricing = mergeCheckoutRules(req.tenant!.settings?.checkoutRules, req.tenant!.settings ?? {}).pricing;
-  if (!pricing.wholesaleAtTill || !pricing.cashierDeskAtWholesale || !req.capabilities!.priceLists.includes('wholesale')) {
-    throw unprocessable('The wholesale cashier desk is not enabled in Checkout rules', 'CASHIER_DESK_DISABLED');
+  const wholesaleDesk = pricing.wholesaleAtTill && pricing.cashierDeskAtWholesale && req.capabilities!.priceLists.includes('wholesale');
+  if (!pricing.cashierDeskAtTill && !wholesaleDesk) {
+    throw unprocessable('The cashier desk is not enabled in Checkout rules', 'CASHIER_DESK_DISABLED');
   }
 }
 
@@ -33,7 +34,7 @@ const orderSchema = z.object({
   tillId: objectId,
   customerId: objectId.optional(),
   customerName: z.string().trim().min(1).max(160),
-  priceList: z.literal('wholesale'),
+  priceList: z.enum(PRICE_LISTS),
   couponCode: z.string().trim().max(40).optional(),
   cartDiscountCents: positiveCents.default(0),
   lines: z.array(z.object({
@@ -52,7 +53,8 @@ router.post('/cashier-orders', requireModule('pos'), requirePermission('sales.cr
   assertDeskEnabled(req);
   const settings = req.tenant!.settings ?? {};
   const rules = mergeCheckoutRules(settings.checkoutRules, settings);
-  if (!req.capabilities!.priceLists.includes('wholesale')) throw unprocessable('Wholesale pricing is not available for this business');
+  if (!rules.pricing.cashierDeskAtTill && body.priceList !== 'wholesale') throw unprocessable('Only wholesale orders can use the cashier desk with the current Checkout rules');
+  if (!req.capabilities!.priceLists.includes(body.priceList)) throw unprocessable(`${body.priceList} pricing is not available for this business`);
 
   const till = await Till.findOne({ _id: body.tillId, active: true });
   if (!till) throw notFound('Till');
@@ -75,17 +77,28 @@ router.post('/cashier-orders', requireModule('pos'), requirePermission('sales.cr
     if (product.requiresPrescription && req.capabilities!.modules.includes('prescriptions') && !line.prescriptionRef) {
       throw unprocessable(`${product.name} requires a prescription reference`, 'PRESCRIPTION_REQUIRED');
     }
-    const quote = await quotePrice({ product, unitCode: unit.code, qty: lineQty, priceList: 'wholesale', customerId: customer?._id, branchId: till.branchId, couponCode: body.couponCode, wholesaleByQty: rules.pricing.wholesaleByQuantity });
+    const quote = await quotePrice({ product, unitCode: unit.code, qty: lineQty, priceList: body.priceList, customerId: customer?._id, branchId: till.branchId, couponCode: body.couponCode, wholesaleByQty: rules.pricing.wholesaleByQuantity });
     const unitPriceCents = line.unitPriceCents ?? quote.unitPriceCents;
     const grossCents = lineAmount(lineQty, unitPriceCents);
     const discountCents = Math.min(line.discountCents, grossCents);
+    if (grossCents > 0 && discountCents * 10000 > grossCents * rules.discounts.universalLimitBp) {
+      throw unprocessable(`Discounts cannot exceed the universal maximum of ${rules.discounts.universalLimitBp / 100}%`, 'UNIVERSAL_DISCOUNT_LIMIT');
+    }
     priced.push({ line: { ...line, qty: lineQty }, product, unit, unitPriceCents, grossCents, discountCents, taxRateBp: product.taxRateBp ?? settings.defaultTaxRateBp ?? 0 });
   }
 
   const grossCents = priced.reduce((sum, line) => sum + line.grossCents, 0);
   const itemDiscountCents = priced.reduce((sum, line) => sum + line.discountCents, 0);
   const cartDiscountCents = Math.min(body.cartDiscountCents, Math.max(0, grossCents - itemDiscountCents));
+  const totalDiscountCents = itemDiscountCents + cartDiscountCents;
+  if (grossCents > 0 && totalDiscountCents * 10000 > grossCents * rules.discounts.universalLimitBp) {
+    throw unprocessable(`Discounts cannot exceed the universal maximum of ${rules.discounts.universalLimitBp / 100}%`, 'UNIVERSAL_DISCOUNT_LIMIT');
+  }
   const cartShares = allocateProportionally(cartDiscountCents, priced.map((line) => line.grossCents - line.discountCents));
+  const overHardCombinedLine = priced.find((line, i) => line.grossCents > 0 && (line.discountCents + cartShares[i]!) * 10000 > line.grossCents * rules.discounts.universalLimitBp);
+  if (overHardCombinedLine) {
+    throw unprocessable(`Discounts on ${overHardCombinedLine.product.name} cannot exceed the universal maximum of ${rules.discounts.universalLimitBp / 100}%`, 'UNIVERSAL_DISCOUNT_LIMIT');
+  }
   const lines = priced.map((line, i) => {
     const tax = calculateTax(line.grossCents - line.discountCents - cartShares[i]!, line.taxRateBp, settings.pricesIncludeTax ?? true);
     return {
@@ -101,7 +114,7 @@ router.post('/cashier-orders', requireModule('pos'), requirePermission('sales.cr
   const number = await nextNumber('sales_order', 'SO');
   const order = await SalesDocument.create({
     type: 'sales_order', cashierDesk: true, number, customerId: customer?._id, customerName: customer?.name ?? body.customerName,
-    branchId: till.branchId, warehouseId: till.warehouseId, priceList: 'wholesale', couponCode: body.couponCode, lines,
+    branchId: till.branchId, warehouseId: till.warehouseId, priceList: body.priceList, couponCode: body.couponCode, lines,
     cartDiscountCents, roundingCents, totalCents: totalCents + roundingCents,
     taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0), status: 'sent', createdBy: req.auth!.userId,
   });

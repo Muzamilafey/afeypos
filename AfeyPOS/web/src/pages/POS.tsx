@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { allocateProportionally, calculateTax, CARD_NETWORKS, KENYA_BANKS, lineAmount, mergeCheckoutRules, paymentMethodAllowed, roundQty, type PriceListKey } from '@afeypos/shared';
 import { ButtonArt, PosTile, type PosTileKind } from '../components/PosTiles';
@@ -36,6 +37,7 @@ interface Product {
 }
 interface Line { __approved?: boolean; key: string; product: Product; unitCode: string; qty: number; unitPriceCents: number; quotedCents: number; discountCents: number; serials: string[]; prescriptionRef?: string; promotion?: boolean; wholesaleQty?: boolean }
 interface Cart { id: string; label: string; lines: Line[]; customer: { _id: string; name: string; priceList?: string; balanceCents?: number; creditLimitCents?: number; loyaltyPoints?: number; kind?: string } | null; priceList: PriceListKey; cartDiscountCents: number; couponCode: string; ageVerified: boolean; salesDocumentId?: string;
+  cashierDeskOrder?: boolean;
   /** Payments taken for this sale that was not completed (e.g. Back pressed after M-Pesa confirmed), and an M-Pesa prompt still waiting. */
   checkout?: { payments: Payment[]; pendingIntentId?: string } }
 interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
@@ -70,6 +72,32 @@ const nextCartNumber = (carts: Cart[]) => {
   while (used.has(n)) n++;
   return n;
 };
+
+function maximumCartDiscount(lines: Pick<Line, 'qty' | 'unitPriceCents' | 'discountCents'>[], limitBp: number) {
+  const gross = lines.map((line) => lineAmount(line.qty, line.unitPriceCents));
+  const lineDiscounts = lines.map((line, i) => Math.min(line.discountCents, Math.floor(gross[i]! * limitBp / 10000)));
+  const grossTotal = gross.reduce((sum, value) => sum + value, 0);
+  const roomBySale = Math.max(0, Math.floor(grossTotal * limitBp / 10000) - lineDiscounts.reduce((sum, value) => sum + value, 0));
+  const weights = gross.map((value, i) => Math.max(0, value - lineDiscounts[i]!));
+  let low = 0;
+  let high = Math.min(roomBySale, weights.reduce((sum, value) => sum + value, 0));
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    const shares = allocateProportionally(middle, weights);
+    const fits = lines.every((_, i) => lineDiscounts[i]! + shares[i]! <= Math.floor(gross[i]! * limitBp / 10000));
+    if (fits) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+function clampCartDiscounts(cart: Cart, limitBp: number): Cart {
+  const lines = cart.lines.map((line) => {
+    const gross = lineAmount(line.qty, line.unitPriceCents);
+    return { ...line, discountCents: Math.min(line.discountCents, Math.floor(gross * limitBp / 10000)) };
+  });
+  return { ...cart, lines, cartDiscountCents: Math.min(cart.cartDiscountCents, maximumCartDiscount(lines, limitBp)) };
+}
 
 export function POSPage() {
   const { me } = useAuth();
@@ -299,11 +327,12 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const [carts, setCartsState] = useState<Cart[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(storeKey) ?? 'null');
-      if (Array.isArray(saved) && saved.length) return saved;
+      if (Array.isArray(saved) && saved.length) return saved.map((c) => clampCartDiscounts(c, rules.discounts.universalLimitBp));
     } catch { /* ignore */ }
     return [newCart(1, caps.checkout.defaultPriceList)];
   });
   const [active, setActiveState] = useState(0);
+  const [searchParams, setSearchParams] = useSearchParams();
   // Refs mirror state synchronously so rapid barcode scans always see the latest cart.
   const cartsRef = useRef(carts);
   const activeRef = useRef(active);
@@ -315,6 +344,19 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
     activeRef.current = i;
     setActiveState(i);
   };
+  const takePaymentCartId = searchParams.get('takePayment');
+  const openedTakePayment = useRef<string | null>(null);
+  useEffect(() => {
+    if (!takePaymentCartId || openedTakePayment.current === takePaymentCartId) return;
+    const index = carts.findIndex((c) => c.id === takePaymentCartId);
+    if (index < 0) return;
+    openedTakePayment.current = takePaymentCartId;
+    setActive(index);
+    if (carts[index]!.lines.length) setPaying('cash');
+    const next = new URLSearchParams(searchParams);
+    next.delete('takePayment');
+    setSearchParams(next, { replace: true });
+  }, [takePaymentCartId, carts, searchParams, setSearchParams, setActive]);
   const currentCart = () => cartsRef.current[Math.min(activeRef.current, cartsRef.current.length - 1)];
   const cart = carts[Math.min(active, carts.length - 1)];
   const scanChain = useRef<Promise<void>>(Promise.resolve());
@@ -342,7 +384,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
     try { localStorage.setItem(storeKey, JSON.stringify(carts)); } catch { /* ignore */ }
   }, [carts, storeKey]);
 
-  const update = useCallback((fn: (c: Cart) => Cart) => setCarts((cs) => cs.map((c, i) => (i === Math.min(activeRef.current, cs.length - 1) ? fn(c) : c))), [setCarts]);
+  const update = useCallback((fn: (c: Cart) => Cart) => setCarts((cs) => cs.map((c, i) => (i === Math.min(activeRef.current, cs.length - 1) ? clampCartDiscounts(fn(c), rules.discounts.universalLimitBp) : c))), [setCarts, rules.discounts.universalLimitBp]);
 
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const results = useQuery({
@@ -371,8 +413,8 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const [weighing, setWeighing] = useState<Product | null>(null);
   // Retail / Wholesale switch at the till, when the checkout rules allow it.
   const showWholesale = rules.pricing.wholesaleAtTill && caps.priceLists.includes('wholesale');
-  const cashierDeskEnabled = showWholesale && rules.pricing.cashierDeskAtWholesale;
-  const cashierOrderOnly = cashierDeskEnabled && cart.priceList === 'wholesale';
+  const wholesaleDeskEnabled = showWholesale && rules.pricing.cashierDeskAtWholesale;
+  const cashierOrderOnly = !cart.cashierDeskOrder && (rules.pricing.cashierDeskAtTill || (wholesaleDeskEnabled && cart.priceList === 'wholesale'));
   // Supermarket-style product grid in the checkout page (Checkout rules > Show products as a grid).
   const gridMode = Boolean(rules.display?.productGrid);
   const logoFileId = me?.tenant.settings?.logoFileId as string | undefined;
@@ -630,7 +672,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
         tillId: till._id,
         customerId: cart.customer?._id,
         customerName: name,
-        priceList: 'wholesale',
+        priceList: cart.priceList,
         couponCode: cart.couponCode || undefined,
         cartDiscountCents: cart.cartDiscountCents,
         lines: cart.lines.map((line) => ({ productId: line.product._id, unitCode: line.unitCode, qty: line.qty,
@@ -764,7 +806,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
           <Icon name="cart" className="h-5 w-5 text-brand-500" />
           <h2 className="text-[15px] font-extrabold uppercase tracking-wide text-ink-800 dark:text-white">Transaction lines</h2>
           <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-bold text-brand-600 dark:bg-brand-500/15 dark:text-brand-200">{fmtQty(totals.items)} {totals.items === 1 ? 'ITEM' : 'ITEMS'}</span>
-          {showWholesale && (
+          {showWholesale && !cart.cashierDeskOrder && (
             <div role="group" aria-label="Price list" className="ml-auto flex rounded-full bg-ink-100 p-0.5 text-xs font-bold dark:bg-ink-800" data-testid="price-list-switch">
               {(['retail', 'wholesale'] as const).map((pl) => (
                 <button key={pl} type="button" aria-pressed={cart.priceList === pl} onClick={() => { if (cart.priceList !== pl) requoteAll({ ...cart, priceList: pl }); searchRef.current?.focus(); }}
@@ -774,7 +816,8 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
               ))}
             </div>
           )}
-          {rules.customer.phone !== 'off' && <button type="button" onClick={() => setCustomerOpen(true)} className={cx(showWholesale ? '' : 'ml-auto', 'flex max-w-[45%] items-center gap-1.5 truncate rounded-full bg-ink-50 px-3 py-1 text-xs font-semibold text-ink-600 hover:bg-ink-100 dark:bg-ink-800 dark:text-ink-300')}><Icon name="user" className="h-3.5 w-3.5" /><span className="truncate">{cart.customer ? cart.customer.name : 'Walk-in customer (F4)'}</span></button>}
+          {cart.cashierDeskOrder && <span className="ml-auto rounded-full bg-amber-50 px-3 py-1 text-xs font-bold capitalize text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{cart.priceList} cashier order</span>}
+          {rules.customer.phone !== 'off' && <button type="button" onClick={() => setCustomerOpen(true)} className={cx(showWholesale && !cart.cashierDeskOrder ? '' : 'ml-auto', 'flex max-w-[45%] items-center gap-1.5 truncate rounded-full bg-ink-50 px-3 py-1 text-xs font-semibold text-ink-600 hover:bg-ink-100 dark:bg-ink-800 dark:text-ink-300')}><Icon name="user" className="h-3.5 w-3.5" /><span className="truncate">{cart.customer ? cart.customer.name : 'Walk-in customer (F4)'}</span></button>}
           <span className="text-xs font-semibold text-ink-400">{cart.label}</span>
         </div>
         {error ? <div className="px-5 pb-2"><ErrorBox error={error} /></div> : null}
@@ -857,7 +900,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
           </button>
         </div>
         {needsAge && <div className="card p-3 text-sm"><Checkbox label={`Customer is ${Math.max(...cart.lines.map((l) => l.product.minAge ?? 18))}+ (ID checked)`} checked={cart.ageVerified} onChange={(v) => update((c) => ({ ...c, ageVerified: v }))} /></div>}
-        {cashierDeskEnabled && cart.priceList === 'wholesale' && <button type="button" disabled={!cart.lines.length} onClick={() => { setCashierCustomerName(cart.customer?.name ?? ''); setCashierOrderOpen(true); }}
+        {cashierOrderOnly && <button type="button" disabled={!cart.lines.length} onClick={() => { setCashierCustomerName(cart.customer?.name ?? ''); setCashierOrderOpen(true); }}
           className="flex shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 font-bold text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
           <Icon name="doc" className="h-4 w-4" />Send order to cashier desk
         </button>}
@@ -878,12 +921,13 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       )}
       {panel?.kind === 'line' && selected && (
         <LineModal line={selected} focus={panel.focus} allowFraction={caps.checkout.allowFractionalQty && selected.product.allowFractional} canDiscount={can('sales.discount')}
+          universalLimitBp={rules.discounts.universalLimitBp}
           onClose={() => { setPanel(null); searchRef.current?.focus(); }} onSave={(patch) => { setLine(selected.key, patch); setPanel(null); searchRef.current?.focus(); }} onRemove={() => { removeLine(selected.key); setPanel(null); }} />
       )}
       {panel?.kind === 'cart' && (
         <Modal open onClose={() => setPanel(null)} title="Global discount" icon="tag" subtitle="Taken off the whole sale and shared across the items." size="sm" footer={<Button onClick={() => { setPanel(null); requoteAll(cart); searchRef.current?.focus(); }}>Done</Button>}>
           <div className="space-y-3">
-            <Field label="Discount on the sale"><MoneyInput value={cart.cartDiscountCents} onChange={(v) => update((c) => ({ ...c, cartDiscountCents: v ?? 0 }))} aria-label="Cart discount" autoFocus /></Field>
+            <Field label="Discount on the sale" hint={`Universal hard maximum: ${rules.discounts.universalLimitBp / 100}% (${money(maximumCartDiscount(cart.lines, rules.discounts.universalLimitBp)} available for this sale).`}><MoneyInput value={cart.cartDiscountCents} onChange={(v) => update((c) => ({ ...c, cartDiscountCents: Math.min(v ?? 0, maximumCartDiscount(c.lines, rules.discounts.universalLimitBp)) }))} aria-label="Cart discount" autoFocus /></Field>
             {has('promotions') && <Field label="Coupon code"><Input value={cart.couponCode} onChange={(e) => update((c) => ({ ...c, couponCode: e.target.value.toUpperCase() }))} aria-label="Coupon code" /></Field>}
           </div>
         </Modal>
@@ -1012,13 +1056,13 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       }} />}
       {loyaltyOpen && <LoyaltyCardModal onClose={() => { setLoyaltyOpen(false); searchRef.current?.focus(); }} onFound={(c) => {
         setLoyaltyOpen(false);
-        const next = { ...cart, customer: c, priceList: (c.priceList as PriceListKey) && caps.priceLists.includes(c.priceList as PriceListKey) ? (c.priceList as PriceListKey) : cart.priceList };
+        const next = { ...cart, customer: c, priceList: cart.cashierDeskOrder ? cart.priceList : (c.priceList as PriceListKey) && caps.priceLists.includes(c.priceList as PriceListKey) ? (c.priceList as PriceListKey) : cart.priceList };
         requoteAll(next);
         if (c.loyaltyPoints && cart.lines.length) setPaying('loyalty');
         else toast.info(`${c.name} added to the sale${c.loyaltyPoints ? '' : ': no points to spend yet'}`);
       }} />}
-      {customerOpen && <CustomerPicker onClose={() => setCustomerOpen(false)} onPick={(c) => { setCustomerOpen(false); const next = { ...cart, customer: c, priceList: (c?.priceList as PriceListKey) && caps.priceLists.includes(c?.priceList as PriceListKey) ? (c!.priceList as PriceListKey) : cart.priceList }; requoteAll(next); }} />}
-      {cashierOrderOpen && <Modal open onClose={() => setCashierOrderOpen(false)} title="Send wholesale order to cashier desk" icon="doc" size="sm"
+      {customerOpen && <CustomerPicker onClose={() => setCustomerOpen(false)} onPick={(c) => { setCustomerOpen(false); const next = { ...cart, customer: c, priceList: cart.cashierDeskOrder ? cart.priceList : (c?.priceList as PriceListKey) && caps.priceLists.includes(c?.priceList as PriceListKey) ? (c!.priceList as PriceListKey) : cart.priceList }; requoteAll(next); }} />}
+      {cashierOrderOpen && <Modal open onClose={() => setCashierOrderOpen(false)} title={`Send ${cart.priceList} order to cashier desk`} icon="doc" size="sm"
         subtitle={`The cashier will see the customer name and collect ${money(totals.total)} at the cashier desk.`}
         footer={<><Button variant="secondary" onClick={() => setCashierOrderOpen(false)}>Back</Button><Button loading={sendingCashierOrder} disabled={!cashierCustomerName.trim()} onClick={() => void sendCashierOrder()}>Send order</Button></>}>
         <Field label="Customer name" hint="Enter the name the cashier should call when this order is ready for payment.">
@@ -1028,7 +1072,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       {paying && (
         <PaymentModal cart={cart} total={totals.total} till={till} shift={shift} initialMethod={paying} initialVoucher={paying === 'voucher' ? voucherCode : undefined} onClose={() => setPaying(false)}
           onKeep={(checkout) => { const id = cart.id; setCarts((cs) => cs.map((c) => (c.id === id ? { ...c, checkout } : c))); }}
-          onDone={(sale) => { setPaying(false); setLastSale(sale); removeCart(active); pickup.refetch(); qc.invalidateQueries({ queryKey: ['pos-search'] }); searchRef.current?.focus(); }} />
+          onDone={(sale) => { setPaying(false); setLastSale(sale); removeCart(active); pickup.refetch(); qc.invalidateQueries({ queryKey: ['pos-search'] }); qc.invalidateQueries({ queryKey: ['cashier-orders'] }); searchRef.current?.focus(); }} />
       )}
       {startingShift && (
         <Modal open onClose={() => setStartingShift(false)} title="Start shift" icon="play" size="xl">
@@ -1077,12 +1121,15 @@ function SaleRow({ line, selected, allowFraction, big, onSelect, onChange, onRem
 }
 
 /** Edit the selected line: quantity, unit, price, discount, serials, prescription. */
-function LineModal({ line, focus, allowFraction, canDiscount, onClose, onSave, onRemove }: { line: Line; focus: 'qty' | 'discount'; allowFraction: boolean; canDiscount: boolean; onClose: () => void; onSave: (p: Partial<Line>) => void; onRemove: () => void }) {
+function LineModal({ line, focus, allowFraction, canDiscount, universalLimitBp, onClose, onSave, onRemove }: { line: Line; focus: 'qty' | 'discount'; allowFraction: boolean; canDiscount: boolean; universalLimitBp: number; onClose: () => void; onSave: (p: Partial<Line>) => void; onRemove: () => void }) {
   const [d, setD] = useState({ qty: String(line.qty), unitCode: line.unitCode, unitPriceCents: line.unitPriceCents as number | null, discountCents: line.discountCents as number | null, serials: line.serials.join(', '), prescriptionRef: line.prescriptionRef ?? '' });
   const save = () => {
     const n = Number(d.qty);
     if (!Number.isFinite(n) || n <= 0) return;
-    onSave({ qty: allowFraction ? roundQty(n) : Math.round(n), unitCode: d.unitCode !== line.unitCode ? d.unitCode : undefined, unitPriceCents: d.unitPriceCents ?? 0, discountCents: d.discountCents ?? 0, serials: d.serials.split(/[,\s]+/).filter(Boolean), prescriptionRef: d.prescriptionRef || undefined });
+    const qty = allowFraction ? roundQty(n) : Math.round(n);
+    const unitPriceCents = d.unitPriceCents ?? 0;
+    const maxDiscount = Math.floor(lineAmount(qty, unitPriceCents) * universalLimitBp / 10000);
+    onSave({ qty, unitCode: d.unitCode !== line.unitCode ? d.unitCode : undefined, unitPriceCents, discountCents: Math.min(d.discountCents ?? 0, maxDiscount), serials: d.serials.split(/[,\s]+/).filter(Boolean), prescriptionRef: d.prescriptionRef || undefined });
   };
   return (
     <Modal open onClose={onClose} title={line.product.name} subtitle={`SKU ${line.product.sku} · ${money(line.unitPriceCents)} per ${line.unitCode}`} icon="box" size="md"
@@ -1091,7 +1138,7 @@ function LineModal({ line, focus, allowFraction, canDiscount, onClose, onSave, o
         <Field label="Quantity"><Input autoFocus={focus === 'qty'} inputMode="decimal" value={d.qty} onChange={(e) => setD({ ...d, qty: e.target.value })} /></Field>
         {line.product.units.length > 1 && <Field label="Unit"><Select value={d.unitCode} onChange={(e) => setD({ ...d, unitCode: e.target.value })} options={line.product.units.map((u) => ({ value: u.code, label: `${u.name} (${u.factor} ${line.product.baseUnit})` }))} /></Field>}
         <Field label="Unit price"><MoneyInput value={d.unitPriceCents} onChange={(v) => setD({ ...d, unitPriceCents: v })} /></Field>
-        {canDiscount && <Field label="Line discount"><MoneyInput autoFocus={focus === 'discount'} value={d.discountCents} onChange={(v) => setD({ ...d, discountCents: v })} /></Field>}
+        {canDiscount && <Field label="Line discount" hint={`Universal hard maximum: ${universalLimitBp / 100}% of this item.`}><MoneyInput autoFocus={focus === 'discount'} value={d.discountCents} onChange={(v) => { const n = Number(d.qty); const qty = Number.isFinite(n) && n > 0 ? (allowFraction ? roundQty(n) : Math.round(n)) : line.qty; const max = Math.floor(lineAmount(qty, d.unitPriceCents ?? 0) * universalLimitBp / 10000); setD({ ...d, discountCents: v === null ? null : Math.min(v, max) }); }} /></Field>}
         {line.product.trackSerials && <Field label={`Serial / IMEI (${d.qty})`} className="sm:col-span-2"><Input value={d.serials} onChange={(e) => setD({ ...d, serials: e.target.value })} placeholder="Scan serial numbers" /></Field>}
         {line.product.requiresPrescription && <Field label="Prescription reference" className="sm:col-span-2"><Input value={d.prescriptionRef} onChange={(e) => setD({ ...d, prescriptionRef: e.target.value })} /></Field>}
         <button type="submit" className="hidden" />

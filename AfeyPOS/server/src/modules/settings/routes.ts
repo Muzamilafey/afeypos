@@ -143,10 +143,10 @@ router.post('/settings/receipt/preview', requirePermission('settings.manage'), a
 const bp = z.number().int().min(0).max(10000);
 const rulesSchema = z.object({
   items: z.object({ removeNeedsApproval: z.boolean(), reduceQtyNeedsApproval: z.boolean(), clearNeedsApproval: z.boolean(), holdAllowed: z.boolean(), maxQtyPerLine: z.number().int().min(0).max(100000) }).partial(),
-  discounts: z.object({ allowed: z.boolean(), lineLimitBp: bp, saleLimitBp: bp, maxAmountCents: positiveCents }).partial(),
+  discounts: z.object({ allowed: z.boolean(), lineLimitBp: bp, saleLimitBp: bp, universalLimitBp: bp, maxAmountCents: positiveCents }).partial(),
   shifts: z.object({ required: z.boolean(), minOpeningFloatCents: positiveCents, blindClose: z.boolean(), closeNeedsApproval: z.boolean(), maxCashInDrawerCents: positiveCents, oneOpenShiftPerCashier: z.boolean() }).partial(),
   mpesa: z.object({ watchTillPayments: z.boolean(), autoComplete: z.boolean() }).partial(),
-  pricing: z.object({ wholesaleAtTill: z.boolean(), cashierDeskAtWholesale: z.boolean(), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
+  pricing: z.object({ wholesaleAtTill: z.boolean(), cashierDeskAtWholesale: z.boolean(), cashierDeskAtTill: z.boolean(), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
   kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean() }).partial(),
   security: z.object({ lockAfterMinutes: z.number().int().min(0).max(240) }).partial(),
   display: z.object({ productGrid: z.boolean() }).partial(),

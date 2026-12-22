@@ -86,7 +86,12 @@ export function CheckoutRulesPage() {
             <Field label="Max on the sale (%)"><Input inputMode="decimal" value={pctInput(rules.discounts.saleLimitBp)} onChange={(e) => set('discounts', { saleLimitBp: Math.round(Math.min(100, Math.max(0, Number(e.target.value) || 0)) * 100) })} /></Field>
             <Field label="Max amount per sale" hint="0 = no limit"><MoneyInput value={rules.discounts.maxAmountCents} onChange={(v) => set('discounts', { maxAmountCents: v ?? 0 })} /></Field>
           </div>
-          <p className="mt-3 text-xs text-ink-500">Above these limits the till asks for a supervisor (permission <b>Override discount limits</b>).</p>
+          <div className="mt-3 max-w-xs">
+            <Field label="Universal hard maximum (%)" hint="Applies to each item and the whole sale. No supervisor can go above it; 0 = no discounts, 100 = full price.">
+              <Input inputMode="decimal" value={pctInput(rules.discounts.universalLimitBp)} onChange={(e) => set('discounts', { universalLimitBp: Math.round(Math.min(100, Math.max(0, Number(e.target.value) || 0)) * 100) })} />
+            </Field>
+          </div>
+          <p className="mt-3 text-xs text-ink-500">Above the item, sale or amount limits the till asks for a supervisor (permission <b>Override discount limits</b>). The universal hard maximum is absolute.</p>
         </Card>
 
         <Card title={<span className="flex items-center gap-2"><Icon name="clock" className="h-4 w-4 text-amber-500" />Shift control</span>}>
@@ -131,6 +136,7 @@ export function CheckoutRulesPage() {
           <div className="divide-y divide-ink-100 dark:divide-ink-800">
             <Toggle label="Enable wholesale mode at checkout" help="On: cashiers can switch a sale between retail and wholesale prices, and Stocktaking shows a wholesale price column that staff with price permission can update. Products without a wholesale price stay at retail. Customers assigned to wholesale pricing keep their prices either way." checked={rules.pricing.wholesaleAtTill} onChange={(v) => set('pricing', { wholesaleAtTill: v })} />
             {rules.pricing.wholesaleAtTill && <Toggle label="Take wholesale payment at the cashier desk" help="On: the person placing a wholesale order sends it to the cashier desk, where the cashier collects payment. Off: the person placing the order pays in POS." checked={rules.pricing.cashierDeskAtWholesale} onChange={(v) => set('pricing', { cashierDeskAtWholesale: v })} />}
+            <Toggle label="Send every sale to the cashier desk" help="On: Checkout replaces Finalize & Pay with Send to cashier desk for retail, wholesale and contractor sales. A cashier collects payment at the cashier desk. Off: till payment stays available, except for wholesale when its separate cashier-desk setting is on." checked={rules.pricing.cashierDeskAtTill} onChange={(v) => set('pricing', { cashierDeskAtTill: v })} />
             <Toggle label="Wholesale price from a quantity" help="Products with a 'wholesale from quantity' get their wholesale price by themselves when one line reaches it (e.g. 12 or more). Off: retail price whatever the quantity." checked={rules.pricing.wholesaleByQuantity} onChange={(v) => set('pricing', { wholesaleByQuantity: v })} />
             {rules.pricing.wholesaleAtTill && <Toggle label="Wholesale needs a supervisor" help="A supervisor approves wholesale sales on the till (staff card + PIN, fingerprint or email + PIN)." checked={rules.pricing.wholesaleNeedsApproval} onChange={(v) => set('pricing', { wholesaleNeedsApproval: v })} />}
             <Toggle label="Round the total to the nearest whole shilling" help="The payable is rounded to the nearest 1 shilling (e.g. 99.90 becomes 100.00, 100.30 becomes 100.00). The difference is recorded as rounding. Useful where cents are not used and for M-Pesa, which takes whole shillings." checked={rules.pricing.roundToWholeShilling ?? false} onChange={(v) => set('pricing', { roundToWholeShilling: v })} />

@@ -23,6 +23,8 @@ export interface CheckoutRules {
     lineLimitBp: number;
     /** Largest discount on a whole sale, in basis points. */
     saleLimitBp: number;
+    /** Absolute discount ceiling on any item and across the whole sale; a supervisor cannot override it. */
+    universalLimitBp: number;
     /** Largest discount amount on one sale; 0 means no amount cap. */
     maxAmountCents: number;
   };
@@ -53,6 +55,8 @@ export interface CheckoutRules {
     wholesaleAtTill: boolean;
     /** Allow wholesale orders to be sent to a separate cashier desk for payment. */
     cashierDeskAtWholesale: boolean;
+    /** Require all checkout sales to be sent to the cashier desk for payment. */
+    cashierDeskAtTill: boolean;
     /** Switching a sale to wholesale needs a supervisor's approval (sales.price.override). */
     wholesaleNeedsApproval: boolean;
     /** Products with a "wholesale from quantity" get the wholesale price on a line reaching that quantity. Off: retail only. */
@@ -132,10 +136,10 @@ export const CASHIER_PAGE_OPTIONS: { key: string; label: string }[] = [
 
 export const CHECKOUT_RULE_DEFAULTS: CheckoutRules = {
   items: { removeNeedsApproval: false, reduceQtyNeedsApproval: false, clearNeedsApproval: false, holdAllowed: true, maxQtyPerLine: 0 },
-  discounts: { allowed: true, lineLimitBp: 1000, saleLimitBp: 1000, maxAmountCents: 0 },
+  discounts: { allowed: true, lineLimitBp: 1000, saleLimitBp: 1000, universalLimitBp: 10000, maxAmountCents: 0 },
   shifts: { required: true, minOpeningFloatCents: 0, blindClose: false, closeNeedsApproval: false, maxCashInDrawerCents: 0, oneOpenShiftPerCashier: true },
   mpesa: { watchTillPayments: true, autoComplete: true },
-  pricing: { wholesaleAtTill: false, cashierDeskAtWholesale: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
+  pricing: { wholesaleAtTill: false, cashierDeskAtWholesale: false, cashierDeskAtTill: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
   kra: { waitSeconds: 0, printUnsigned: true },
   security: { lockAfterMinutes: 0 },
   transfers: { approvalRequired: false },
@@ -165,6 +169,7 @@ export function mergeCheckoutRules(saved: unknown, legacy: { requireOpenShift?: 
       allowed: bool(s.discounts?.allowed, d.discounts.allowed),
       lineLimitBp: int(s.discounts?.lineLimitBp, legacyLimit, 10000),
       saleLimitBp: int(s.discounts?.saleLimitBp, legacyLimit, 10000),
+      universalLimitBp: int(s.discounts?.universalLimitBp, d.discounts.universalLimitBp, 10000),
       maxAmountCents: int(s.discounts?.maxAmountCents, d.discounts.maxAmountCents),
     },
     shifts: {
@@ -182,6 +187,7 @@ export function mergeCheckoutRules(saved: unknown, legacy: { requireOpenShift?: 
     pricing: {
       wholesaleAtTill: bool(s.pricing?.wholesaleAtTill, d.pricing.wholesaleAtTill),
       cashierDeskAtWholesale: bool(s.pricing?.cashierDeskAtWholesale, d.pricing.cashierDeskAtWholesale),
+      cashierDeskAtTill: bool(s.pricing?.cashierDeskAtTill, d.pricing.cashierDeskAtTill),
       wholesaleNeedsApproval: bool(s.pricing?.wholesaleNeedsApproval, d.pricing.wholesaleNeedsApproval),
       wholesaleByQuantity: bool(s.pricing?.wholesaleByQuantity, d.pricing.wholesaleByQuantity),
       roundToWholeShilling: bool(s.pricing?.roundToWholeShilling, d.pricing.roundToWholeShilling),

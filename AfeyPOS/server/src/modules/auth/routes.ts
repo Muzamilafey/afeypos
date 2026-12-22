@@ -216,7 +216,7 @@ router.get('/me', async (req, res) => {
   // Checkout rules: pages a plain cashier may open (Checkout itself always stays).
   const rules = mergeCheckoutRules(t.settings?.checkoutRules, t.settings ?? {});
   const blockedPaths = isPlainCashier(a.roles) ? CASHIER_PAGE_OPTIONS.filter((p) => !rules.cashierPages.includes(p.key)).map((p) => (p.key === 'dashboard' ? '/' : p.key === 'support' ? '/support' : NAVIGATION.find((n) => n.key === p.key)?.path)).filter((x): x is string => Boolean(x)) : [];
-  const cashierDeskEnabled = rules.pricing.wholesaleAtTill && rules.pricing.cashierDeskAtWholesale && caps.priceLists.includes('wholesale');
+  const cashierDeskEnabled = rules.pricing.cashierDeskAtTill || (rules.pricing.wholesaleAtTill && rules.pricing.cashierDeskAtWholesale && caps.priceLists.includes('wholesale'));
   res.json({
     user,
     tenant: { id: t._id, name: t.name, slug: t.slug, businessType: caps.businessType, status: t.status, settings: t.settings, checkoutRules: rules, enabledModules: t.enabledModules, disabledModules: t.disabledModules },

@@ -155,9 +155,11 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
 
   let shift = null;
   const rules = mergeCheckoutRules(settings.checkoutRules, settings);
-  const cashierOrder = input.salesDocumentId
-    ? await SalesDocument.findOne({ _id: input.salesDocumentId, type: 'sales_order', cashierDesk: true, status: 'sent' }).lean()
-    : null;
+  const linkedDocument = input.salesDocumentId ? await SalesDocument.findById(input.salesDocumentId).lean() : null;
+  const cashierOrder = linkedDocument?.type === 'sales_order' && linkedDocument.cashierDesk && linkedDocument.status === 'sent' ? linkedDocument : null;
+  if (linkedDocument?.cashierDesk && !cashierOrder) {
+    throw unprocessable('This cashier desk order has already been paid or is no longer waiting', 'CASHIER_ORDER_UNAVAILABLE');
+  }
   const cashierOrderLineForInput: any[] = [];
   const program = programOf(settings);
   if (rules.shifts.required) {
@@ -176,11 +178,14 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
   let customer = input.customerId ? await Customer.findOne({ _id: input.customerId, active: true }) : null;
   if (input.customerId && !customer) throw notFound('Customer');
   if (!customer && typedPhone && phoneRule !== 'off') customer = await customerByPhone(typedPhone, rules.customer.createFromPhone, userId);
-  const priceList = (input.priceList ?? (customer?.priceList as PriceListKey | undefined) ?? caps.checkout.defaultPriceList) as PriceListKey;
+  // A cashier-desk order keeps the price list it was submitted with, even if a saved POS cart
+  // was opened on another price list or its selector was changed before payment.
+  const priceList = (cashierOrder?.priceList as PriceListKey | undefined) ?? (input.priceList ?? (customer?.priceList as PriceListKey | undefined) ?? caps.checkout.defaultPriceList) as PriceListKey;
   if (!caps.priceLists.includes(priceList)) throw badRequest(`Price list ${priceList} is not enabled`);
   if (cashierOrder) {
-    if (!rules.pricing.wholesaleAtTill || !rules.pricing.cashierDeskAtWholesale || priceList !== 'wholesale' || cashierOrder.priceList !== 'wholesale') {
-      throw unprocessable('This wholesale cashier order is no longer available', 'CASHIER_ORDER_UNAVAILABLE');
+    const wholesaleDeskEnabled = rules.pricing.wholesaleAtTill && rules.pricing.cashierDeskAtWholesale && caps.priceLists.includes('wholesale');
+    if ((!rules.pricing.cashierDeskAtTill && !(wholesaleDeskEnabled && cashierOrder.priceList === 'wholesale')) || priceList !== cashierOrder.priceList) {
+      throw unprocessable('This cashier order is no longer available', 'CASHIER_ORDER_UNAVAILABLE');
     }
     const orderSubtotal = cashierOrder.lines.reduce((sum, line) => sum + lineAmount(line.qty ?? 0, line.unitPriceCents ?? 0) - Math.min(line.discountCents ?? 0, lineAmount(line.qty ?? 0, line.unitPriceCents ?? 0)), 0);
     const appliedCartDiscount = Math.min(input.cartDiscountCents, Math.max(0, orderSubtotal));
@@ -204,9 +209,11 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
       matched.add(i);
       cashierOrderLineForInput[lineIndex] = cashierOrder.lines[i];
     }
+  } else if (!input.onlineOrderId && (rules.pricing.cashierDeskAtTill || (priceList === 'wholesale' && rules.pricing.wholesaleAtTill && rules.pricing.cashierDeskAtWholesale))) {
+    throw unprocessable('This sale must be sent to the cashier desk before payment', 'CASHIER_DESK_REQUIRED');
   }
   // Wholesale chosen at the till (not the customer's own price list, nor a quotation/order already priced) follows the checkout rules.
-  if (input.priceList === 'wholesale' && customer?.priceList !== 'wholesale' && (!input.salesDocumentId || (cashierOrder && rules.pricing.wholesaleNeedsApproval))) {
+  if (priceList === 'wholesale' && customer?.priceList !== 'wholesale' && (!input.salesDocumentId || (cashierOrder && rules.pricing.wholesaleNeedsApproval))) {
     if (!rules.pricing.wholesaleAtTill) throw unprocessable('Wholesale sales are turned off at the till (Settings → Checkout rules)', 'WHOLESALE_OFF');
     if (rules.pricing.wholesaleNeedsApproval) await authz.require('sales.price.override', 'sell at wholesale prices');
   }
@@ -267,6 +274,16 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
   const lineDiscounts = priced.reduce((a, p) => a + p.discount, 0);
   const cartDiscount = Math.min(input.cartDiscountCents, linesGross - lineDiscounts);
   const totalDiscount = lineDiscounts + cartDiscount;
+  const universalLimitBp = rules.discounts.universalLimitBp;
+  const overHardLine = priced.find((p) => p.gross > 0 && p.discount * 10000 > p.gross * universalLimitBp);
+  if (overHardLine || (linesGross > 0 && totalDiscount * 10000 > linesGross * universalLimitBp)) {
+    throw unprocessable(`Discounts cannot exceed the universal maximum of ${universalLimitBp / 100}%`, 'UNIVERSAL_DISCOUNT_LIMIT');
+  }
+  const cartShares = allocateProportionally(cartDiscount, priced.map((p) => p.gross - p.discount));
+  const overHardCombinedLine = priced.find((p, i) => p.gross > 0 && (p.discount + cartShares[i]!) * 10000 > p.gross * universalLimitBp);
+  if (overHardCombinedLine) {
+    throw unprocessable(`Discounts on ${overHardCombinedLine.product.name} cannot exceed the universal maximum of ${universalLimitBp / 100}%`, 'UNIVERSAL_DISCOUNT_LIMIT');
+  }
   if (totalDiscount > 0) {
     await authz.require('sales.discount', 'apply a discount');
     // Checkout rules: what a cashier may give alone; anything more needs a supervisor (sales.discount.override).
@@ -278,8 +295,6 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     if (linesGross > 0 && (totalDiscount * 10000) / linesGross > d.saleLimitBp) await authz.require('sales.discount.override', `discount above ${pct(d.saleLimitBp)} of the sale`);
     if (d.maxAmountCents > 0 && totalDiscount > d.maxAmountCents) await authz.require('sales.discount.override', `discount above ${(d.maxAmountCents / 100).toFixed(2)}`);
   }
-  const cartShares = allocateProportionally(cartDiscount, priced.map((p) => p.gross - p.discount));
-
   // ---- tax & totals ----
   const lines = priced.map((p, i) => {
     const amount = p.gross - p.discount - cartShares[i];
