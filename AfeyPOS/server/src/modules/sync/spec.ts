@@ -31,6 +31,8 @@ export interface SyncSpec {
   field: 'updatedAt' | 'at';
   /** HQ accepts a record from a branch only when this returns true (default: any record of the business). */
   owner?: (doc: any, b: BranchScope) => boolean;
+  /** Branch upload filter. Some records are deliberately downloaded as shared, read-only copies. */
+  upFilter?: (b: BranchScope) => Record<string, unknown>;
   /** HQ sends a branch only records matching this filter. */
   downFilter?: (b: BranchScope) => Record<string, unknown>;
   /** Raised when downFilter starts sending older records too: branches then download this collection again from the start. */
@@ -70,6 +72,7 @@ export const SYNC_SPECS: SyncSpec[] = [
   {
     model: StockTransfer, dir: 'both', field: 'updatedAt',
     owner: (d, b) => b.warehouseIds.has(String(d.fromWarehouseId)) || b.warehouseIds.has(String(d.toWarehouseId)),
+    upFilter: (b) => ({ $or: [{ fromWarehouseId: { $in: ids(b.warehouseIds) } }, { toWarehouseId: { $in: ids(b.warehouseIds) } }] }),
     downFilter: (b) => ({ $or: [{ fromWarehouseId: { $in: ids(b.warehouseIds) } }, { toWarehouseId: { $in: ids(b.warehouseIds) } }] }),
   },
   { model: PurchaseOrder, dir: 'both', field: 'updatedAt', owner: inWarehouses, downFilter: (b) => ({ warehouseId: { $in: ids(b.warehouseIds) } }) },
@@ -90,10 +93,10 @@ export const SYNC_SPECS: SyncSpec[] = [
   { model: SaleReturn, dir: 'up', field: 'updatedAt', owner: inBranch },
   { model: SalesDocument, dir: 'up', field: 'updatedAt', owner: inBranch },
   { model: CashMovement, dir: 'up', field: 'at', owner: inTills },
-  { model: StockLevel, dir: 'up', field: 'updatedAt', owner: inWarehouses },
+  { model: StockLevel, dir: 'up', field: 'updatedAt', owner: inWarehouses, upFilter: (b) => ({ warehouseId: { $in: ids(b.warehouseIds) } }) },
   { model: StockMovement, dir: 'up', field: 'at', owner: inWarehouses },
-  { model: StockBatch, dir: 'up', field: 'updatedAt', owner: inWarehouses },
-  { model: SerialItem, dir: 'up', field: 'updatedAt', owner: inWarehouses },
+  { model: StockBatch, dir: 'up', field: 'updatedAt', owner: inWarehouses, upFilter: (b) => ({ warehouseId: { $in: ids(b.warehouseIds) } }) },
+  { model: SerialItem, dir: 'up', field: 'updatedAt', owner: inWarehouses, upFilter: (b) => ({ warehouseId: { $in: ids(b.warehouseIds) } }) },
   { model: StockAdjustment, dir: 'up', field: 'updatedAt', owner: inWarehouses },
   { model: Stocktake, dir: 'up', field: 'updatedAt', owner: inWarehouses },
   { model: GoodsReceipt, dir: 'up', field: 'updatedAt', owner: inWarehouses },
@@ -104,6 +107,9 @@ export const SYNC_SPECS: SyncSpec[] = [
   // copy to see it, and the branch whose cashier uses it claims it at HQ first (/sync/mpesa-claim), so it is used once.
   {
     model: PaymentIntent, dir: 'both', field: 'updatedAt', owner: inBranch, cursorVersion: 2,
+    // HQ shares successful, unassigned Paybill/Till payments with tills at every branch so one cashier can claim
+    // the payment. Those HQ-owned copies must never be pushed back as branch-owned records.
+    upFilter: (b) => ({ branchId: new Types.ObjectId(b.branchId) }),
     downFilter: (b) => ({ $or: [{ branchId: new Types.ObjectId(b.branchId) }, { branchId: null, provider: 'mpesa', source: 'c2b', status: 'succeeded' }] }),
   },
   { model: MpesaEvent, dir: 'up', field: 'at' },

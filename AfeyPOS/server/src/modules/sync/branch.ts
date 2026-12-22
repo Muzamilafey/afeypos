@@ -11,13 +11,13 @@
  */
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
-import { Counter, PaymentIntent, SyncCursor, Tenant } from '../../models/index.js';
+import { Counter, PaymentIntent, SyncCursor, Tenant, Till, Warehouse } from '../../models/index.js';
 import { runInTenant, runAsPlatform } from '../../lib/context.js';
 import { logger } from '../../lib/logger.js';
 import { invalidateOwnership } from './ownership.js';
 import { processRemoteStockRequests } from '../inventory/remote.js';
 import { afterTransferReplicated, applyRecord, fromWire, mergePartyBalance, toWire } from './apply.js';
-import { STOCK_REPLICA_MODELS, downSpecs, specFor, upSpecs, type SyncSpec } from './spec.js';
+import { STOCK_REPLICA_MODELS, downSpecs, specFor, upSpecs, type BranchScope, type SyncSpec } from './spec.js';
 import { keyFingerprint, SYNC_PROTOCOL } from './hq.js';
 import { presentIntent } from '../payments/intents.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -86,19 +86,40 @@ async function saveCursor(key: string, t: Date, id: Types.ObjectId | null) {
   await SyncCursor.updateOne({ key }, { $set: { t, id, updatedAt: new Date() } }, { upsert: true });
 }
 
-async function push(spec: SyncSpec, tenantId: Types.ObjectId, report: SyncRunReport) {
+async function push(spec: SyncSpec, tenantId: Types.ObjectId, branch: BranchScope, report: SyncRunReport) {
   const name = spec.model.collection.collectionName;
   const key = `up:${name}`;
   const f = spec.field;
   for (;;) {
     const c = await cursor(key);
+    const conditions: Record<string, unknown>[] = [
+      { tenantId },
+      { [f]: { $lte: new Date(Date.now() - settleMs()) } },
+      c.id ? { $or: [{ [f]: { $gt: c.t } }, { [f]: c.t, _id: { $gt: c.id } }] } : { [f]: { $gte: c.t } },
+    ];
+    if (spec.upFilter) conditions.push(spec.upFilter(branch));
     const docs = await spec.model.collection
-      .find({ $and: [{ tenantId }, { [f]: { $lte: new Date(Date.now() - settleMs()) } }, c.id ? { $or: [{ [f]: { $gt: c.t } }, { [f]: c.t, _id: { $gt: c.id } }] } : { [f]: { $gte: c.t } }] })
+      .find({ $and: conditions })
       .sort({ [f]: 1, _id: 1 })
       .limit(PAGE)
       .toArray();
     if (!docs.length) return;
-    const r = await hq<{ results: { id: string; outcome: string; reason?: string }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
+    const r = await hq<{ results: { id: string; outcome: string; reason?: string; canonicalNumber?: string; originalNumber?: string; updatedAt?: Date }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
+    if (name === 'sales' || name === 'salesdocuments') {
+      const renumbered = r.results.filter((x) => x.canonicalNumber);
+      for (const result of renumbered) {
+        await spec.model.collection.updateOne(
+          { _id: new Types.ObjectId(result.id), tenantId },
+          { $set: {
+            number: result.canonicalNumber,
+            syncOriginalNumber: result.originalNumber,
+            syncNumberAdjustedAt: result.updatedAt ?? new Date(),
+            ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
+          } },
+        );
+      }
+      if (renumbered.length) logger.warn({ collection: name, count: renumbered.length, records: renumbered.slice(0, 10).map(({ id, originalNumber, canonicalNumber }) => ({ id, originalNumber, canonicalNumber })) }, 'Assigned unique sync numbers to records with duplicate document numbers');
+    }
     logger.debug({ collection: name, sent: docs.length }, 'sync push page');
     const rejected = r.results.filter((x) => x.outcome === 'conflict' || x.outcome.startsWith('rejected'));
     if (rejected.length) {
@@ -204,11 +225,13 @@ async function runMpesaPriority() {
   });
 }
 
-async function pendingUp(tenantId: Types.ObjectId) {
+async function pendingUp(tenantId: Types.ObjectId, branch: BranchScope) {
   let n = 0;
   for (const spec of upSpecs()) {
     const c = await cursor(`up:${spec.model.collection.collectionName}`);
-    n += await spec.model.collection.countDocuments({ tenantId, [spec.field]: { $gt: c.t } });
+    const conditions: Record<string, unknown>[] = [{ tenantId }, { [spec.field]: { $gt: c.t } }];
+    if (spec.upFilter) conditions.push(spec.upFilter(branch));
+    n += await spec.model.collection.countDocuments({ $and: conditions });
   }
   return n;
 }
@@ -240,6 +263,17 @@ async function runRound(): Promise<SyncRunReport> {
     if (!local) await runAsPlatform(() => Tenant.collection.insertOne(hello.business));
     const tenantId = hello.business._id as Types.ObjectId;
     await runInTenant(tenantId, async () => {
+      const branchId = new Types.ObjectId(String(hello.branch.id));
+      const [warehouses, tills] = await Promise.all([
+        Warehouse.find({ branchId }, { _id: 1 }).lean(),
+        Till.find({ branchId }, { _id: 1 }).lean(),
+      ]);
+      const branchScope: BranchScope = {
+        branchId: String(branchId),
+        code: hello.branch.code,
+        warehouseIds: new Set(warehouses.map((x) => String(x._id))),
+        tillIds: new Set(tills.map((x) => String(x._id))),
+      };
       if (hello.sequenceHighWater?.sale) {
         const { series, sequence } = hello.sequenceHighWater.sale;
         await Counter.updateOne({ key: 'sale' }, [{ $set: {
@@ -262,7 +296,7 @@ async function runRound(): Promise<SyncRunReport> {
         for (const m of STOCK_REPLICA_MODELS) await pull(specFor(m.collection.collectionName)!, report, { key: `seed:${m.collection.collectionName}`, seed: true });
         await saveCursor('seed:own-stock', new Date(), null);
       }
-      for (const spec of upSpecs()) await push(spec, tenantId, report);
+      for (const spec of upSpecs()) await push(spec, tenantId, branchScope, report);
       for (const spec of downSpecs().filter((s) => s.dir === 'both')) await pull(spec, report);
       // Opening stock entered at head office for this branch's stores.
       await processRemoteStockRequests().catch((err) => logger.warn({ err: err?.message }, 'remote stock requests failed'));
@@ -271,7 +305,7 @@ async function runRound(): Promise<SyncRunReport> {
       await mpesaRelayOnce(tenantId);
       const failedCount = Object.values(report.failed).reduce((sum, n) => sum + n, 0);
       if (failedCount) report.error = `${failedCount} branch record${failedCount === 1 ? '' : 's'} could not be applied at head office. Review sync conflicts, fix the cause, then resend branch records.`;
-      const syncReport = await hq<{ attentionCount: number }>('/report', { method: 'POST', body: { pendingUp: (await pendingUp(tenantId)) + failedCount, lastError: report.error ?? '', version: process.env.npm_package_version ?? '' } });
+      const syncReport = await hq<{ attentionCount: number }>('/report', { method: 'POST', body: { pendingUp: (await pendingUp(tenantId, branchScope)) + failedCount, lastError: report.error ?? '', version: process.env.npm_package_version ?? '' } });
       if (!report.error && syncReport.attentionCount) report.error = `${syncReport.attentionCount} branch record${syncReport.attentionCount === 1 ? '' : 's'} still need sync attention at head office.`;
     });
     report.ok = !report.error;

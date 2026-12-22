@@ -93,7 +93,7 @@ hqSyncRoutes.post('/push', async (req, res) => {
   if (!spec || spec.dir === 'down') throw badRequest(`${body.collection} is not accepted from branches`);
   if (!Array.isArray(body.docs) || body.docs.length > 500) throw badRequest('Send 1-500 records per request');
   const tenantId = String(req.tenant!._id);
-  const results: { id: string; outcome: string; reason?: string }[] = [];
+  const results: { id: string; outcome: string; reason?: string; canonicalNumber?: string; originalNumber?: string; updatedAt?: Date }[] = [];
   const parties: { type: 'customer' | 'supplier'; id: string }[] = [];
   for (const doc of body.docs) {
     if (String(doc.tenantId) !== tenantId) {
@@ -118,7 +118,11 @@ hqSyncRoutes.post('/push', async (req, res) => {
       }
     }
     const r = await applyRecord(spec, doc, 'hq', b.code);
-    results.push({ id: String(doc._id), outcome: r.outcome, ...(r.reason ? { reason: r.reason } : {}) });
+    results.push({
+      id: String(doc._id), outcome: r.outcome,
+      ...(r.reason ? { reason: r.reason } : {}),
+      ...(r.canonicalNumber ? { canonicalNumber: r.canonicalNumber, originalNumber: r.originalNumber, updatedAt: r.updatedAt } : {}),
+    });
     if (r.outcome !== 'applied') continue;
     if (body.collection === 'stocktransfers') await afterTransferReplicated(r.previous, doc);
     if (body.collection === 'ledgerentries') parties.push({ type: doc.partyType, id: String(doc.partyId) });
@@ -251,6 +255,32 @@ hqSyncRoutes.get('/tombstones', async (req, res) => {
 hqSyncRoutes.post('/report', express.json(), async (req: Request, res) => {
   const b = req.syncBranch!;
   const body = req.body ?? {};
+  // Old branch versions uploaded read-only HQ copies (shared payments and other-branch stock). Resolve only
+  // ownership alerts for records that HQ still has and confirms belong elsewhere. Missing or branch-owned
+  // records remain visible for deliberate repair.
+  const ownershipReason = `Record is outside branch ${b.code}'s ownership; it was rejected.`;
+  const ownershipConflicts = await SyncConflict.find({
+    side: 'hq', branchCode: b.code, resolved: false, reason: ownershipReason,
+  }, { collectionName: 1, docId: 1 }).sort({ at: 1 }).limit(2000).lean();
+  const conflictsByCollection = new Map<string, Types.ObjectId[]>();
+  for (const conflict of ownershipConflicts) {
+    if (!conflict.docId) continue;
+    const ids = conflictsByCollection.get(conflict.collectionName) ?? [];
+    if (!ids.some((id) => id.equals(conflict.docId!))) ids.push(conflict.docId);
+    conflictsByCollection.set(conflict.collectionName, ids);
+  }
+  for (const [collectionName, ids] of conflictsByCollection) {
+    const spec = specFor(collectionName);
+    if (!spec?.owner) continue;
+    const docs = await spec.model.collection.find({ _id: { $in: ids }, tenantId: req.tenant!._id }).toArray();
+    const authoritativeForeignIds = docs.filter((doc) => !spec.owner!(doc, b)).map((doc) => doc._id);
+    if (authoritativeForeignIds.length) {
+      await SyncConflict.updateMany({
+        side: 'hq', branchCode: b.code, collectionName, resolved: false,
+        reason: ownershipReason, docId: { $in: authoritativeForeignIds },
+      }, { $set: { resolved: true } });
+    }
+  }
   const attentionCount = await SyncConflict.countDocuments({ side: 'hq', branchCode: b.code, resolved: false });
   const pendingUp = Math.max(Number(body.pendingUp) || 0, attentionCount);
   const lastError = body.lastError ? String(body.lastError).slice(0, 300) : attentionCount ? `${attentionCount} record${attentionCount === 1 ? '' : 's'} need sync attention.` : '';

@@ -56,7 +56,7 @@ export function SalesPage() {
         </div>
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[
-            { key: 'n', header: 'Receipt', render: (r: any) => <span className="font-medium">{receiptNumber(r.number)}</span> },
+            { key: 'n', header: 'Receipt', render: (r: any) => <div><span className="font-medium">{receiptNumber(r.number)}</span>{r.syncOriginalNumber && <div className="text-xs text-ink-500">Original: {receiptNumber(r.syncOriginalNumber)}</div>}</div> },
             { key: 'd', header: 'Date', render: (r: any) => dateTime(r.completedAt) },
             { key: 'c', header: 'Cashier', render: (r: any) => r.cashierName ?? 'Unknown cashier' },
             { key: 'i', header: 'Items', render: (r: any) => r.lines.length },
@@ -91,7 +91,7 @@ export function SaleDetailPage() {
   };
   return (
     <div>
-      <PageHeader title={`Sale ${receiptNumber(s.number)}`} subtitle={dateTime(s.completedAt)} actions={<>
+      <PageHeader title={`Sale ${receiptNumber(s.number)}`} subtitle={`${dateTime(s.completedAt)}${s.syncOriginalNumber ? ` · original receipt ${receiptNumber(s.syncOriginalNumber)}` : ''}`} actions={<>
         <Button variant="secondary" onClick={() => printReceipt(s._id, { reprint: true }).then((how) => how === 'printer' && toast.success('Receipt printed')).catch(toast.error)}>Reprint</Button>
         <PdfButton kind="invoice" id={s._id} label="Invoice PDF" size="md" />
         <EmailDocButton kind="invoice" id={s._id} defaultTo={s.customer?.email} what="Invoice" label="Email invoice" size="md" />

@@ -49,7 +49,7 @@ export function DocumentsPage() {
       <PageHeader title={TITLES[type]} actions={type !== 'delivery_note' && can('quotations.manage') && <Button onClick={() => setOpen(true)}><Icon name="plus" className="h-4 w-4" />New</Button>} />
       <div className="card">
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} columns={[
-          { key: 'n', header: 'Number', render: (r: any) => r.number },
+          { key: 'n', header: 'Number', render: (r: any) => <div>{r.number}{r.syncOriginalNumber && <div className="text-xs text-ink-500">Original: {r.syncOriginalNumber}</div>}</div> },
           { key: 'c', header: 'Customer', render: (r: any) => r.customerName ?? '—' },
           { key: 'd', header: 'Date', render: (r: any) => date(r.createdAt) },
           ...(type === 'quotation' ? [{ key: 'v', header: 'Valid until', render: (r: any) => date(r.validUntil) }] : []),

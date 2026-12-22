@@ -69,7 +69,9 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
     const displayNumber = /^\d+$/.test(q.q) ? q.q.replace(/^0+(?=\d)/, '') : '';
     filter.$or = [
       { number: new RegExp(escapeRegex(q.q), 'i') },
+      { syncOriginalNumber: new RegExp(escapeRegex(q.q), 'i') },
       ...(displayNumber ? [{ number: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
+      ...(displayNumber ? [{ syncOriginalNumber: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
       { 'payments.reference': q.q },
       { 'lines.serials': q.q },
     ];
@@ -98,13 +100,15 @@ router.get('/sales/lookup', requirePermission('sales.read'), async (req, res) =>
   const displayNumber = /^\d+$/.test(code) ? code.replace(/^0+(?=\d)/, '') : '';
   const filter: Record<string, unknown> = { $or: [
     { number: new RegExp(`^${escapeRegex(code)}$`, 'i') },
+    { syncOriginalNumber: new RegExp(`^${escapeRegex(code)}$`, 'i') },
     ...(displayNumber ? [{ number: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
+    ...(displayNumber ? [{ syncOriginalNumber: new RegExp(`(?:^|-)0*${displayNumber}$`, 'i') }] : []),
     { 'payments.reference': code.toUpperCase() },
     { 'lines.serials': code },
   ] };
   if (req.auth!.branchIds.length) filter.branchId = { $in: req.auth!.branchIds };
   if (!can(req, 'sales.read.all') && !can(req, 'sales.return')) filter.cashierId = req.auth!.userId;
-  const sales = await Sale.find(filter, { number: 1, completedAt: 1, totalCents: 1, status: 1, customerId: 1, branchId: 1 }).sort({ completedAt: -1 }).limit(10).lean();
+  const sales = await Sale.find(filter, { number: 1, syncOriginalNumber: 1, completedAt: 1, totalCents: 1, status: 1, customerId: 1, branchId: 1 }).sort({ completedAt: -1 }).limit(10).lean();
   res.json({ data: sales.map((sale) => ({ ...sale, receiptNumber: receiptDisplayNumber(sale.number) })) });
 });
 

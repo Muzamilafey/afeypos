@@ -69,7 +69,7 @@ export function ReturnsPage() {
           <ul className="mt-3 divide-y divide-ink-100 text-sm dark:divide-ink-800">
             {matches.map((m) => (
               <li key={m._id} className="flex items-center justify-between py-2">
-                <span>{m.receiptNumber ?? m.number} · {dateTime(m.completedAt)} · {money(m.totalCents)}</span>
+                <span>{m.receiptNumber ?? m.number}{m.syncOriginalNumber ? ` (original ${receiptNumber(m.syncOriginalNumber)})` : ''} · {dateTime(m.completedAt)} · {money(m.totalCents)}</span>
                 <Button size="sm" variant="secondary" onClick={() => open(m._id)}>Return items</Button>
               </li>
             ))}

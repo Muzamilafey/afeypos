@@ -146,6 +146,9 @@ const salePaymentSchema = new Schema(
 const saleSchema = new Schema(
   {
     number: { type: String, required: true },
+    /** Original receipt reference when head office had to assign a unique sync number after a collision. */
+    syncOriginalNumber: String,
+    syncNumberAdjustedAt: Date,
     clientRequestId: { type: String, required: true },
     source: { type: String, enum: ['pos', 'invoice', 'sync'], default: 'pos' },
     sourceRef: String,
@@ -242,6 +245,9 @@ const salesDocumentSchema = new Schema(
   {
     type: { type: String, enum: ['quotation', 'sales_order', 'delivery_note'], required: true },
     number: { type: String, required: true },
+    /** Original document reference when HQ assigned a unique sync number after a collision. */
+    syncOriginalNumber: String,
+    syncNumberAdjustedAt: Date,
     customerId: ObjectId,
     customerName: String,
     branchId: { type: ObjectId, required: true },

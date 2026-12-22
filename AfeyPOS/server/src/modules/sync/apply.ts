@@ -1,7 +1,7 @@
 /** Applies replicated records on either side: newest wins, plus the few side effects replication needs. */
 import { BSON } from 'mongodb';
 import { Types } from 'mongoose';
-import { Customer, LedgerEntry, Supplier, SyncConflict } from '../../models/index.js';
+import { Counter, Customer, LedgerEntry, Supplier, SyncConflict } from '../../models/index.js';
 import { adjustInTransit } from '../inventory/stock.js';
 import { ownsWarehouse } from './ownership.js';
 import type { SyncSpec } from './spec.js';
@@ -10,7 +10,7 @@ export const EJSON = BSON.EJSON;
 export const toWire = (v: unknown) => EJSON.stringify(v, { relaxed: false });
 export const fromWire = <T = any>(text: string): T => EJSON.parse(text, { relaxed: true }) as T;
 
-export type ApplyOutcome = 'applied' | 'unchanged' | 'stale' | 'conflict';
+export type ApplyOutcome = 'applied' | 'unchanged' | 'stale' | 'renumbered' | 'conflict';
 
 export async function recordSyncConflict(input: { side: 'hq' | 'branch'; branchCode?: string; collectionName: string; docId?: unknown; reason: string }) {
   await SyncConflict.updateOne(
@@ -20,11 +20,53 @@ export async function recordSyncConflict(input: { side: 'hq' | 'branch'; branchC
   );
 }
 
+/** Allocate an HQ-owned unique number for a branch document whose local number already exists at HQ. */
+async function replaceWithSyncNumber(spec: SyncSpec, doc: any, branchCode?: string) {
+  const collectionName = spec.model.collection.collectionName;
+  const kind = collectionName === 'sales' ? 'RCP' : 'DOC';
+  const branch = String(branchCode ?? 'BRANCH').toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 20);
+  const key = `sync-number:${collectionName}:${branch}`;
+
+  // Counter allocation is atomic across concurrent branch requests. Retry if an old counter value
+  // collides with a number already stored at HQ or if two first-use upserts race on the unique key.
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const counter = await Counter.findOneAndUpdate({ key }, { $inc: { seq: 1 } }, { upsert: true, new: true }).catch((err: any) => {
+      if (err?.code === 11000) return null;
+      throw err;
+    });
+    if (!counter) continue;
+    const number = `${kind}-${branch}-SYNC-${String(counter.seq).padStart(6, '0')}`;
+    if (await spec.model.collection.findOne({ tenantId: doc.tenantId, number }, { projection: { _id: 1 } })) continue;
+
+    const adjustedAt = new Date(Math.max(Date.now(), new Date(doc.updatedAt ?? 0).getTime()) + 1);
+    const repaired = {
+      ...doc,
+      number,
+      syncOriginalNumber: String(doc.syncOriginalNumber ?? doc.number),
+      syncNumberAdjustedAt: adjustedAt,
+      updatedAt: adjustedAt,
+    };
+    try {
+      await spec.model.collection.replaceOne({ _id: doc._id, tenantId: doc.tenantId }, repaired, { upsert: true });
+      return {
+        canonicalNumber: number,
+        originalNumber: repaired.syncOriginalNumber,
+        updatedAt: adjustedAt,
+      };
+    } catch (err: any) {
+      const numberConflict = err?.keyPattern?.number === 1 || err?.keyValue?.number !== undefined;
+      if (err?.code === 11000 && numberConflict) continue;
+      throw err;
+    }
+  }
+  throw new Error(`Could not allocate a unique sync number for ${collectionName} record ${String(doc._id)}`);
+}
+
 /**
  * Replaces the local copy if the incoming one is at least as new (by the spec's timestamp field).
  * Uses the native driver so the record is stored exactly as received (ids, dates, fields).
  */
-export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch', branchCode?: string): Promise<{ outcome: ApplyOutcome; previous?: any; reason?: string }> {
+export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch', branchCode?: string): Promise<{ outcome: ApplyOutcome; previous?: any; reason?: string; canonicalNumber?: string; originalNumber?: string; updatedAt?: Date }> {
   const coll = spec.model.collection;
   const t = doc[spec.field] ?? new Date(0);
   const fiscalState = side === 'hq' && coll.collectionName === 'fiscaldevicestates';
@@ -32,7 +74,12 @@ export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch
   const previous = (fiscalKey ? await coll.findOne(fiscalKey) : null) ?? await coll.findOne({ _id: doc._id });
   if (previous && previous[spec.field] && previous[spec.field] > t) {
     await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
-    return { outcome: 'stale', previous };
+    return {
+      outcome: 'stale', previous,
+      ...(side === 'hq' && ['sales', 'salesdocuments'].includes(coll.collectionName) && previous.syncOriginalNumber ? {
+        canonicalNumber: previous.number, originalNumber: previous.syncOriginalNumber, updatedAt: previous.updatedAt,
+      } : {}),
+    };
   }
   try {
     const replaceFiscalState = async (existing: any) => {
@@ -79,13 +126,21 @@ export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch
     return { outcome, previous };
   } catch (err: any) {
     let reason = String(err?.message ?? err).slice(0, 500);
-    if (side === 'hq' && coll.collectionName === 'sales' && err?.code === 11000 && doc.clientRequestId) {
+    if (side === 'hq' && ['sales', 'salesdocuments'].includes(coll.collectionName) && err?.code === 11000) {
       const duplicate = await coll.findOne({ tenantId: doc.tenantId, number: doc.number });
-      if (duplicate?.clientRequestId === doc.clientRequestId) {
+      if (duplicate && String(duplicate._id) !== String(doc._id) && coll.collectionName === 'sales' && duplicate.clientRequestId && duplicate.clientRequestId === doc.clientRequestId) {
         await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
         return { outcome: 'unchanged', previous: duplicate };
       }
-      if (duplicate) reason = `Receipt ${doc.number} is already assigned to sale ${duplicate._id} (${duplicate.totalCents ?? '?'} cents, ${duplicate.completedAt?.toISOString?.() ?? 'time unavailable'}). Incoming branch sale ${doc._id} was not applied; review both records before changing a receipt number.`;
+      if (duplicate && String(duplicate._id) !== String(doc._id)) {
+        try {
+          const repaired = await replaceWithSyncNumber(spec, doc, branchCode);
+          await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
+          return { outcome: 'renumbered', previous, ...repaired };
+        } catch (repairError: any) {
+          reason = `${coll.collectionName === 'sales' ? 'Receipt' : 'Document'} ${doc.number} conflicts with record ${duplicate._id}; automatic unique number assignment failed: ${String(repairError?.message ?? repairError).slice(0, 300)}`;
+        }
+      }
     }
     await recordSyncConflict({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, reason: reason.slice(0, 500) });
     return { outcome: 'conflict', previous, reason: reason.slice(0, 500) };
