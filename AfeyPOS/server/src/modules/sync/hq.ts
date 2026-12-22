@@ -12,6 +12,7 @@ import { matchExpectedToReceived } from '../payments/mpesa.js';
 import { AppError, badRequest, forbidden, unauthorized } from '../../lib/errors.js';
 import { safeEqual, sha256 } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
+import { logger } from '../../lib/logger.js';
 import { afterTransferReplicated, applyRecord, EJSON, recomputeBalances, recordSyncConflict, toWire } from './apply.js';
 import { STOCK_REPLICA_MODELS, specFor, type BranchScope } from './spec.js';
 
@@ -258,28 +259,32 @@ hqSyncRoutes.post('/report', express.json(), async (req: Request, res) => {
   // Old branch versions uploaded read-only HQ copies (shared payments and other-branch stock). Resolve only
   // ownership alerts for records that HQ still has and confirms belong elsewhere. Missing or branch-owned
   // records remain visible for deliberate repair.
-  const ownershipReason = `Record is outside branch ${b.code}'s ownership; it was rejected.`;
-  const ownershipConflicts = await SyncConflict.find({
-    side: 'hq', branchCode: b.code, resolved: false, reason: ownershipReason,
-  }, { collectionName: 1, docId: 1 }).sort({ at: 1 }).limit(2000).lean();
-  const conflictsByCollection = new Map<string, Types.ObjectId[]>();
-  for (const conflict of ownershipConflicts) {
-    if (!conflict.docId) continue;
-    const ids = conflictsByCollection.get(conflict.collectionName) ?? [];
-    if (!ids.some((id) => id.equals(conflict.docId!))) ids.push(conflict.docId);
-    conflictsByCollection.set(conflict.collectionName, ids);
-  }
-  for (const [collectionName, ids] of conflictsByCollection) {
-    const spec = specFor(collectionName);
-    if (!spec?.owner) continue;
-    const docs = await spec.model.collection.find({ _id: { $in: ids }, tenantId: req.tenant!._id }).toArray();
-    const authoritativeForeignIds = docs.filter((doc) => !spec.owner!(doc, b)).map((doc) => doc._id);
-    if (authoritativeForeignIds.length) {
-      await SyncConflict.updateMany({
-        side: 'hq', branchCode: b.code, collectionName, resolved: false,
-        reason: ownershipReason, docId: { $in: authoritativeForeignIds },
-      }, { $set: { resolved: true } });
+  try {
+    const ownershipReason = `Record is outside branch ${b.code}'s ownership; it was rejected.`;
+    const ownershipConflicts = await SyncConflict.find({
+      side: 'hq', branchCode: b.code, resolved: false, reason: ownershipReason,
+    }, { collectionName: 1, docId: 1 }).sort({ at: 1 }).limit(2000).lean();
+    const conflictsByCollection = new Map<string, Types.ObjectId[]>();
+    for (const conflict of ownershipConflicts) {
+      if (!conflict.docId) continue;
+      const ids = conflictsByCollection.get(conflict.collectionName) ?? [];
+      if (!ids.some((id) => id.equals(conflict.docId!))) ids.push(conflict.docId);
+      conflictsByCollection.set(conflict.collectionName, ids);
     }
+    for (const [collectionName, ids] of conflictsByCollection) {
+      const spec = specFor(collectionName);
+      if (!spec?.owner) continue;
+      const docs = await spec.model.collection.find({ _id: { $in: ids }, tenantId: req.tenant!._id }).toArray();
+      const authoritativeForeignIds = docs.filter((doc) => !spec.owner!(doc, b)).map((doc) => doc._id);
+      if (authoritativeForeignIds.length) {
+        await SyncConflict.updateMany({
+          side: 'hq', branchCode: b.code, collectionName, resolved: false,
+          reason: ownershipReason, docId: { $in: authoritativeForeignIds },
+        }, { $set: { resolved: true } });
+      }
+    }
+  } catch (err) {
+    logger.warn({ err, branchCode: b.code }, 'Could not reconcile old branch ownership alerts during sync report');
   }
   const attentionCount = await SyncConflict.countDocuments({ side: 'hq', branchCode: b.code, resolved: false });
   const pendingUp = Math.max(Number(body.pendingUp) || 0, attentionCount);
