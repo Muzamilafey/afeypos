@@ -1155,24 +1155,29 @@ function CustomerPicker({ onClose, onPick }: { onClose: () => void; onPick: (c: 
   const [error, setError] = useState<unknown>(null);
   return (
     <Modal open onClose={onClose} title="Select customer">
-      <Input autoFocus placeholder="Search name, phone or code" value={q} onChange={(e) => setQ(e.target.value)} />
-      <ul className="mt-3 max-h-72 divide-y divide-ink-100 overflow-y-auto dark:divide-ink-800">
-        <li><button className="w-full px-2 py-2 text-left text-sm hover:bg-ink-50 dark:hover:bg-ink-800" onClick={() => onPick(null)}>Walk-in customer</button></li>
-        {list.data?.filter((c) => c.kind !== 'walk_in').map((c) => (
-          <li key={c._id}><button className="flex w-full justify-between px-2 py-2 text-left text-sm hover:bg-ink-50 dark:hover:bg-ink-800" onClick={() => onPick(c)}>
-            <span><span className="font-medium">{c.name}</span> <span className="text-ink-500">{c.phone}</span></span>
-            <span className="text-xs text-ink-500">{c.balanceCents ? `owes ${money(c.balanceCents)}` : ''} {c.priceList !== 'retail' ? c.priceList : ''}</span>
-          </button></li>
-        ))}
-      </ul>
-      {creating ? (
-        <form className="mt-3 grid grid-cols-2 gap-2" onSubmit={async (e) => { e.preventDefault(); try { const r = await api<{ data: any }>('/customers', { body: { name: form.name, phone: form.phone || undefined } }); onPick(r.data); } catch (err) { setError(err); } }}>
-          <Input required placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <Input placeholder="Phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-          <div className="col-span-2"><ErrorBox error={error} /></div>
-          <Button type="submit" className="col-span-2">Add customer</Button>
-        </form>
-      ) : <Button variant="secondary" className="mt-3 w-full" onClick={() => setCreating(true)}><Icon name="plus" className="h-4 w-4" />New customer</Button>}
+      <div className="relative isolate min-h-[55vh]">
+        <ModalArtwork kind="customers" />
+        <div className="relative z-10">
+          <Input autoFocus placeholder="Search name, phone or code" value={q} onChange={(e) => setQ(e.target.value)} />
+          <ul className="mt-3 max-h-72 divide-y divide-ink-100 overflow-y-auto rounded-lg border border-ink-100 bg-white/85 backdrop-blur-sm dark:divide-ink-800 dark:border-ink-800 dark:bg-ink-900/85">
+            <li className="customer-picker-row" style={{ animationDelay: '0ms' }}><button className="w-full px-3 py-2.5 text-left text-sm transition-colors hover:bg-brand-50 dark:hover:bg-ink-800" onClick={() => onPick(null)}>Walk-in customer</button></li>
+            {list.data?.filter((c) => c.kind !== 'walk_in').map((c, i) => (
+              <li key={c._id} className="customer-picker-row" style={{ animationDelay: `${Math.min(i + 1, 10) * 45}ms` }}><button className="flex w-full justify-between px-3 py-2.5 text-left text-sm transition-colors hover:bg-brand-50 dark:hover:bg-ink-800" onClick={() => onPick(c)}>
+                <span><span className="font-medium">{c.name}</span> <span className="text-ink-500">{c.phone}</span></span>
+                <span className="text-xs text-ink-500">{c.balanceCents ? `owes ${money(c.balanceCents)}` : ''} {c.priceList !== 'retail' ? c.priceList : ''}</span>
+              </button></li>
+            ))}
+          </ul>
+          {creating ? (
+            <form className="customer-form-enter mt-3 grid grid-cols-2 gap-2" onSubmit={async (e) => { e.preventDefault(); try { const r = await api<{ data: any }>('/customers', { body: { name: form.name, phone: form.phone || undefined } }); onPick(r.data); } catch (err) { setError(err); } }}>
+              <Input required placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              <Input placeholder="Phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+              <div className="col-span-2"><ErrorBox error={error} /></div>
+              <Button type="submit" className="col-span-2">Add customer</Button>
+            </form>
+          ) : <Button variant="secondary" className="mt-3 w-full transition-transform hover:-translate-y-0.5" onClick={() => setCreating(true)}><Icon name="plus" className="h-4 w-4" />New customer</Button>}
+        </div>
+      </div>
     </Modal>
   );
 }
@@ -1239,10 +1244,26 @@ function LoyaltyCardModal({ onClose, onFound }: { onClose: () => void; onFound: 
   return (
     <Modal open onClose={onClose} title="Loyalty card" icon="star" subtitle="Scan the customer's card, or type the card code or phone number." size="sm"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={find}>Find customer</Button></>}>
-      <Field label="Card code or phone"><Input autoFocus value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } }} placeholder="Scan card" /></Field>
-      <p className="mt-2 text-xs text-ink-500">With points available, the payment opens on Points so the customer can pay with them.</p>
-      <div className="mt-2"><ErrorBox error={error} /></div>
+      <div className="relative isolate min-h-[55vh]">
+        <ModalArtwork kind="loyalty" />
+        <div className="relative z-10 max-w-2xl">
+          <Field label="Card code or phone"><Input autoFocus value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } }} placeholder="Scan card" /></Field>
+          <p className="mt-2 text-xs text-ink-500">With points available, the payment opens on Points so the customer can pay with them.</p>
+          <div className="mt-2"><ErrorBox error={error} /></div>
+        </div>
+      </div>
     </Modal>
+  );
+}
+
+function ModalArtwork({ kind }: { kind: 'customers' | 'loyalty' }) {
+  return (
+    <div className={`modal-artwork modal-artwork--${kind}`} aria-hidden="true">
+      <span className="modal-artwork__orb modal-artwork__orb--one" />
+      <span className="modal-artwork__orb modal-artwork__orb--two" />
+      <Icon name={kind === 'loyalty' ? 'star' : 'users'} className="modal-artwork__icon modal-artwork__icon--main" />
+      <Icon name={kind === 'loyalty' ? 'sparkles' : 'user'} className="modal-artwork__icon modal-artwork__icon--small" />
+    </div>
   );
 }
 

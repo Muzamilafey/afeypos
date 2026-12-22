@@ -14,6 +14,36 @@ import { ReportActions } from '../components/ReportActions';
 import { AutoChart } from '../components/AutoChart';
 import { CustomView, loadCustomView, REPORT_VIEWS } from './reports/ReportViews';
 
+interface SalesRowDetail {
+  title: string;
+  from: string;
+  to: string;
+  count: number;
+  cashierId?: string;
+  cashierUnassigned?: boolean;
+  hour?: number;
+}
+
+function isoWeekPeriod(value: string) {
+  const match = /^(\d{4})-W(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const monday = new Date(Date.UTC(year, 0, 4 - ((jan4.getUTCDay() + 6) % 7) + (week - 1) * 7));
+  const sunday = new Date(monday);
+  sunday.setUTCDate(sunday.getUTCDate() + 6);
+  return { from: monday.toISOString().slice(0, 10), to: sunday.toISOString().slice(0, 10) };
+}
+
+function monthPeriod(value: string) {
+  const match = /^(\d{4})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  return { from: `${match[1]}-${match[2]}-01`, to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+}
+
 export function Period({ from, to, setFrom, setTo }: { from: string; to: string; setFrom: (v: string) => void; setTo: (v: string) => void }) {
   return (
     <div className="flex flex-wrap items-end gap-2">
@@ -35,6 +65,7 @@ export function ReportsPage() {
   const [to, setTo] = useState(todayLocal());
   const [groupByState, setGroupBy] = useState('day');
   const groupBy = view?.groupBy ?? (view && view.tab !== 'sales' ? 'day' : groupByState);
+  const [salesRowDetail, setSalesRowDetail] = useState<SalesRowDetail | null>(null);
   const [deadDays, setDeadDays] = useState(30);
   useEffect(() => setDeadDays(view?.days ?? 30), [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [leadDays, setLeadDays] = useState(7);
@@ -75,6 +106,21 @@ export function ReportsPage() {
     ...(tab === 'dead' ? [['No sale for', `${deadDays} days`] as [string, string]] : []),
     ...(tab === 'reorder' ? [['Supplier lead time', `${leadDays} days`] as [string, string]] : []),
   ];
+  const openSalesRow = (row: any) => {
+    if (groupBy === 'cashier') {
+      setSalesRowDetail({ title: row.name ?? 'Cashier', from, to, count: row.count ?? 0, ...(row._id ? { cashierId: String(row._id) } : { cashierUnassigned: true }) });
+      return;
+    }
+    let bounds: { from: string; to: string } | null = null;
+    if (groupBy === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(String(row._id))) bounds = { from: row._id, to: row._id };
+    else if (groupBy === 'week') bounds = isoWeekPeriod(String(row._id));
+    else if (groupBy === 'month') bounds = monthPeriod(String(row._id));
+    if (!bounds && groupBy !== 'hour') return;
+    if (bounds) bounds = { from: bounds.from < from ? from : bounds.from, to: bounds.to > to ? to : bounds.to };
+    const hour = groupBy === 'hour' ? Number(/^(\d{2}):00$/.exec(String(row._id))?.[1]) : undefined;
+    if (groupBy === 'hour' && (!Number.isInteger(hour) || hour! < 0 || hour! > 23)) return;
+    setSalesRowDetail({ title: `${row._id}`, from: bounds?.from ?? from, to: bounds?.to ?? to, count: row.count ?? 0, ...(hour !== undefined ? { hour } : {}) });
+  };
   const csvTabs = ['sales', 'inventory', 'shifts', 'branches', 'losses', 'purchases', 'activity', 'daily', 'returns', 'performance', 'dead', 'reorder'];
   const csvPath: Record<string, string> = { sales: '/reports/sales', inventory: '/reports/inventory-valuation', daily: '/reports/daily-summary', performance: '/reports/product-performance', dead: '/reports/dead-stock', reorder: '/reports/reorder' };
   if (viewKey && !view) return <Navigate to="/reports" replace />;
@@ -110,6 +156,7 @@ export function ReportsPage() {
                 { key: 'g', header: 'Sales (incl. tax)', className: 'num', render: (r: any) => money(r.grossCents) },
                 ...(can('reports.financial') && d.data[0]?.grossProfitCents !== undefined ? [{ key: 'p', header: 'Gross profit', className: 'num', render: (r: any) => money(r.grossProfitCents) }] : []),
                 ...(d.data[0]?.discountCents !== undefined ? [{ key: 'd', header: 'Discounts', className: 'num', render: (r: any) => money(r.discountCents) }] : []),
+                ...(['day', 'week', 'month', 'hour', 'cashier'].includes(groupBy) ? [{ key: 'records', header: 'Records', className: 'num', render: (r: any) => <Button size="sm" variant="secondary" onClick={() => openSalesRow(r)}><Icon name="eye" className="h-4 w-4" />View</Button> }] : []),
               ]} /></div>
             </div>
           )}
@@ -146,7 +193,41 @@ export function ReportsPage() {
           </>}
         </div>
       )}
+      {salesRowDetail && <SalesRowDetailModal key={`${salesRowDetail.title}:${salesRowDetail.from}:${salesRowDetail.to}:${salesRowDetail.cashierId ?? ''}:${salesRowDetail.cashierUnassigned ? 'unassigned' : ''}:${salesRowDetail.hour ?? ''}`} detail={salesRowDetail} onClose={() => setSalesRowDetail(null)} />}
     </div>
+  );
+}
+
+function SalesRowDetailModal({ detail, onClose }: { detail: SalesRowDetail; onClose: () => void }) {
+  const [page, setPage] = useState(1);
+  const limit = 50;
+  const report = useQuery({
+    queryKey: ['report-sales-row-details', detail.from, detail.to, detail.cashierId, detail.cashierUnassigned, detail.hour, page],
+    queryFn: () => api<{ data: any[]; total: number }>('/reports/transactions', { query: { from: detail.from, to: detail.to, cashierId: detail.cashierId, unassignedCashier: detail.cashierUnassigned ? 'true' : undefined, hour: detail.hour, excludeVoided: true, page, limit } }),
+  });
+  const rows = report.data?.data ?? [];
+  const total = report.data?.total ?? detail.count;
+  return (
+    <Modal open onClose={onClose} title={`Sales records · ${detail.title}`} subtitle={`${date(detail.from)}${detail.from === detail.to ? '' : ` to ${date(detail.to)}`} · ${detail.count} sales`} size="xl">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Stat label="Sales in this row" value={String(detail.count)} />
+        {!report.isLoading && !report.error && total !== detail.count && <p className="text-xs text-amber-700">The list contains {total} sales; the report row counted {detail.count}.</p>}
+      </div>
+      <div className="card">
+        <DataTable rows={rows.map((r: any) => ({ ...r, id: r.number }))} loading={report.isLoading} error={report.error} empty="No sales in this row" columns={[
+          { key: 'receipt', header: 'Receipt', render: (r: any) => r.number },
+          { key: 'time', header: 'Time', render: (r: any) => dateTime(r.completedAt) },
+          { key: 'cashier', header: 'Cashier', render: (r: any) => r.cashier || '—' },
+          { key: 'till', header: 'Till', render: (r: any) => r.till || '—' },
+          { key: 'customer', header: 'Customer', render: (r: any) => r.customer || 'Walk-in' },
+          { key: 'items', header: 'Items', className: 'num', render: (r: any) => qty(r.items) },
+          { key: 'paid', header: 'Paid with', render: (r: any) => r.paidWith },
+          { key: 'discount', header: 'Discount', className: 'num', render: (r: any) => r.discountCents ? money(r.discountCents) : '—' },
+          { key: 'total', header: 'Total', className: 'num font-semibold', render: (r: any) => money(r.totalCents) },
+          { key: 'status', header: 'Status', render: (r: any) => r.status === 'completed' ? 'completed' : <StatusBadge status={r.status} /> },
+        ]} page={page} total={total} limit={limit} onPage={setPage} />
+      </div>
+    </Modal>
   );
 }
 

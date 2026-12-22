@@ -423,8 +423,22 @@ router.get('/reports/shifts', requirePermission('reports.read'), async (req, res
 /** Every sale in the period: number, time, cashier, till, customer, how it was paid, total and status. */
 router.get('/reports/transactions', requirePermission('reports.read'), async (req, res) => {
   const p = period(req);
-  const sales = await Sale.find({ completedAt: { $gte: p.start, $lt: p.end }, ...(p.branchIds ? { branchId: { $in: p.branchIds } } : {}) }, { number: 1, completedAt: 1, cashierId: 1, tillId: 1, branchId: 1, customerId: 1, payments: 1, totalCents: 1, taxCents: 1, discountCents: 1, status: 1, lines: 1 })
-    .sort({ completedAt: -1 }).limit(5000).lean();
+  const cashierId = p.query.cashierId ? parse(objectId, p.query.cashierId) : undefined;
+  const unassignedCashier = p.query.unassignedCashier === 'true';
+  const hour = p.query.hour !== undefined ? parse(z.coerce.number().int().min(0).max(23), p.query.hour) : undefined;
+  const excludeVoided = p.query.excludeVoided === 'true';
+  const page = p.query.page !== undefined ? parse(z.coerce.number().int().min(1).max(1_000_000), p.query.page) : undefined;
+  const limit = p.query.limit !== undefined ? parse(z.coerce.number().int().min(1).max(500), p.query.limit) : 50;
+  const filter = {
+    completedAt: { $gte: p.start, $lt: p.end },
+    ...(p.branchIds ? { branchId: { $in: p.branchIds } } : {}),
+    ...(cashierId ? { cashierId } : unassignedCashier ? { cashierId: { $in: [null] } } : {}),
+    ...(hour !== undefined ? { $expr: { $eq: [{ $hour: { date: '$completedAt', timezone: p.tz } }, hour] } } : {}),
+    ...(excludeVoided ? { status: { $ne: 'voided' } } : {}),
+  };
+  const total = page !== undefined ? await Sale.countDocuments(filter) : undefined;
+  const salesQuery = Sale.find(filter, { number: 1, completedAt: 1, cashierId: 1, tillId: 1, branchId: 1, customerId: 1, payments: 1, totalCents: 1, taxCents: 1, discountCents: 1, status: 1, lines: 1 }).sort({ completedAt: -1 });
+  const sales = await (page !== undefined ? salesQuery.skip((page - 1) * limit).limit(limit) : salesQuery.limit(5000)).lean();
   const ids = (k: string) => [...new Set(sales.map((x: any) => String(x[k] ?? '')).filter(Boolean))];
   const [users, tills, branches, customers] = await Promise.all([
     User.find({ _id: { $in: ids('cashierId') } }, { name: 1 }).lean(), Till.find({ _id: { $in: ids('tillId') } }, { name: 1 }).lean(),
@@ -436,7 +450,7 @@ router.get('/reports/transactions', requirePermission('reports.read'), async (re
     number: x.number, completedAt: x.completedAt, cashier: u.get(String(x.cashierId)) ?? '', till: t.get(String(x.tillId)) ?? '', branch: b.get(String(x.branchId)) ?? '',
     customer: x.customerId ? c.get(String(x.customerId)) ?? '' : '', items: (x.lines ?? []).reduce((n: number, l: any) => n + (l.qty ?? 0), 0),
     paidWith: [...new Set((x.payments ?? []).map((pm: any) => pm.method))].join(', '), discountCents: x.discountCents ?? 0, taxCents: x.taxCents ?? 0, totalCents: x.totalCents, status: x.status,
-  })));
+  })), page === undefined ? {} : { total, page, limit });
 });
 
 /** Stock transfers created in the period, with where from and to, quantities and where they stand. */
