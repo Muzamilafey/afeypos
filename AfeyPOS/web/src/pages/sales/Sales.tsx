@@ -21,16 +21,27 @@ export function SalesPage() {
   const [q, setQ] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [rangeMode, setRangeMode] = useState<'all' | 'today' | 'yesterday' | 'custom'>('all');
+  const [rangeMode, setRangeMode] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom'>('all');
   const [cashierId, setCashierId] = useState('');
   const cashiers = useQuery({ queryKey: ['sales-cashiers'], queryFn: () => api<{ data: { id: string; name: string }[] }>('/sales/cashiers').then((r) => r.data), enabled: can('sales.read.all') });
   const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, to: to || undefined, cashierId: cashierId || undefined, limit: 25 });
-  const selectDay = (day: string, mode: 'today' | 'yesterday') => { setRangeMode(mode); setFrom(day); setTo(day); setPage(1); };
-  const previousDay = () => {
-    const previous = new Date(`${todayLocal()}T00:00:00.000Z`);
-    previous.setUTCDate(previous.getUTCDate() - 1);
-    return previous.toISOString().slice(0, 10);
+  const today = todayLocal();
+  const setPeriod = (mode: 'today' | 'yesterday' | 'week' | 'month' | 'year') => {
+    const asDate = (day: string) => new Date(`${day}T00:00:00.000Z`);
+    const asDay = (date: Date) => date.toISOString().slice(0, 10);
+    const move = (day: string, days: number) => { const date = asDate(day); date.setUTCDate(date.getUTCDate() + days); return asDay(date); };
+    let start = today;
+    let end = today;
+    if (mode === 'yesterday') start = end = move(today, -1);
+    if (mode === 'week') start = move(today, -((asDate(today).getUTCDay() + 6) % 7));
+    if (mode === 'month') start = `${today.slice(0, 7)}-01`;
+    if (mode === 'year') start = `${today.slice(0, 4)}-01-01`;
+    setRangeMode(mode);
+    setFrom(start);
+    setTo(end);
+    setPage(1);
   };
+  const summary = (list.data as typeof list.data & { summary?: { receiptCount: number; totalCents: number; cashCents: number; mpesaCents: number; otherCents: number } } | undefined)?.summary;
   return (
     <div>
       <PageHeader title="Sales history" subtitle="Search by receipt number, M-Pesa reference or serial number" />
@@ -39,20 +50,28 @@ export function SalesPage() {
           <Input className="max-w-xs" placeholder="Search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
           <div className="flex flex-wrap gap-1" role="group" aria-label="Sales date range">
             <Button size="sm" variant={rangeMode === 'all' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'all'} onClick={() => { setRangeMode('all'); setFrom(''); setTo(''); setPage(1); }}>All dates</Button>
-            <Button size="sm" variant={rangeMode === 'today' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'today'} onClick={() => selectDay(todayLocal(), 'today')}>Today</Button>
-            <Button size="sm" variant={rangeMode === 'yesterday' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'yesterday'} onClick={() => selectDay(previousDay(), 'yesterday')}>Yesterday</Button>
+            <Button size="sm" variant={rangeMode === 'today' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'today'} onClick={() => setPeriod('today')}>Today</Button>
+            <Button size="sm" variant={rangeMode === 'yesterday' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'yesterday'} onClick={() => setPeriod('yesterday')}>Yesterday</Button>
+            <Button size="sm" variant={rangeMode === 'week' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'week'} onClick={() => setPeriod('week')}>This week</Button>
+            <Button size="sm" variant={rangeMode === 'month' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'month'} onClick={() => setPeriod('month')}>This month</Button>
+            <Button size="sm" variant={rangeMode === 'year' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'year'} onClick={() => setPeriod('year')}>This year</Button>
             <Button size="sm" variant={rangeMode === 'custom' ? 'primary' : 'ghost'} aria-pressed={rangeMode === 'custom'} onClick={() => { setRangeMode('custom'); setFrom(from || todayLocal()); setTo(to || from || todayLocal()); setPage(1); }}>Choose dates</Button>
           </div>
-          {rangeMode === 'custom' && <div className="flex flex-wrap items-center gap-2">
-            <Input type="date" className="max-w-[180px]" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); if (e.target.value && to && e.target.value > to) setTo(e.target.value); setPage(1); }} aria-label="From date" />
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-sm text-ink-500">From <Input type="date" className="max-w-[180px]" value={from} max={to || undefined} onChange={(e) => { setRangeMode('custom'); setFrom(e.target.value); if (e.target.value && to && e.target.value > to) setTo(e.target.value); setPage(1); }} aria-label="From date" /></label>
             <span className="text-sm text-ink-500">to</span>
-            <Input type="date" className="max-w-[180px]" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); if (e.target.value && from && e.target.value < from) setFrom(e.target.value); setPage(1); }} aria-label="To date" />
-          </div>}
+            <label className="flex items-center gap-2 text-sm text-ink-500">To <Input type="date" className="max-w-[180px]" value={to} min={from || undefined} onChange={(e) => { setRangeMode('custom'); setTo(e.target.value); if (e.target.value && from && e.target.value < from) setFrom(e.target.value); setPage(1); }} aria-label="To date" /></label>
+          </div>
           {can('sales.read.all') && <Select className="min-w-48" aria-label="Filter by cashier" value={cashierId} onChange={(e) => { setCashierId(e.target.value); setPage(1); }} options={[{ value: '', label: 'All cashiers' }, ...(cashiers.data ?? []).map((cashier) => ({ value: cashier.id, label: cashier.name }))]} />}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink-100 bg-ink-50/60 px-4 py-3 dark:border-ink-800 dark:bg-ink-900/30" aria-live="polite">
           <div className="text-xs text-ink-500">{rangeMode === 'all' ? 'All dates' : rangeMode === 'today' ? `Today · ${from}` : rangeMode === 'yesterday' ? `Yesterday · ${from}` : `${from || 'Choose start'} to ${to || 'Choose end'}`}</div>
           <div className="flex items-baseline gap-5 text-sm"><span><span className="text-ink-500">Receipts </span><strong>{list.isLoading ? '—' : (list.data as any)?.summary?.receiptCount ?? 0}</strong></span><span><span className="text-ink-500">Sales total </span><strong className="text-base">{list.isLoading ? '—' : money((list.data as any)?.summary?.totalCents ?? 0)}</strong></span></div>
+        </div>
+        <div className="grid grid-cols-1 gap-2 border-b border-ink-100 bg-ink-50/60 px-4 pb-3 dark:border-ink-800 dark:bg-ink-900/30 sm:grid-cols-3" aria-live="polite">
+          <div className="rounded-md border border-ink-100 bg-white px-3 py-2 dark:border-ink-800 dark:bg-ink-950"><div className="text-xs text-ink-500">Cash</div><strong>{list.isLoading ? '—' : money(summary?.cashCents ?? 0)}</strong></div>
+          <div className="rounded-md border border-ink-100 bg-white px-3 py-2 dark:border-ink-800 dark:bg-ink-950"><div className="text-xs text-ink-500">M-Pesa</div><strong>{list.isLoading ? '—' : money(summary?.mpesaCents ?? 0)}</strong></div>
+          <div className="rounded-md border border-ink-100 bg-white px-3 py-2 dark:border-ink-800 dark:bg-ink-950"><div className="text-xs text-ink-500">Other payments</div><strong>{list.isLoading ? '—' : money(summary?.otherCents ?? 0)}</strong></div>
         </div>
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[

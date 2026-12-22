@@ -76,13 +76,33 @@ router.get('/sales', requirePermission('sales.read'), async (req, res) => {
       { 'lines.serials': q.q },
     ];
   }
-  const [data, total, [summary]] = await Promise.all([
+  const [data, total, [summary], paymentBreakdown] = await Promise.all([
     Sale.find(filter).sort({ completedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     Sale.countDocuments(filter),
     Sale.aggregate([{ $match: filter }, { $group: { _id: null, receiptCount: { $sum: { $cond: [{ $ne: ['$status', 'voided'] }, 1, 0] } }, totalCents: { $sum: { $cond: [{ $ne: ['$status', 'voided'] }, '$totalCents', 0] } } } }]),
+    Sale.aggregate([
+      { $match: { $and: [filter, { status: { $ne: 'voided' } }] } },
+      { $unwind: '$payments' },
+      { $group: {
+        _id: { $switch: {
+          branches: [
+            { case: { $eq: ['$payments.method', 'cash'] }, then: 'cash' },
+            { case: { $eq: ['$payments.method', 'mpesa'] }, then: 'mpesa' },
+          ],
+          default: 'other',
+        } },
+        totalCents: { $sum: { $ifNull: ['$payments.amountCents', 0] } },
+      } },
+    ]),
   ]);
+  const payments = { cashCents: 0, mpesaCents: 0, otherCents: 0 };
+  for (const row of paymentBreakdown) {
+    if (row._id === 'cash') payments.cashCents = row.totalCents ?? 0;
+    else if (row._id === 'mpesa') payments.mpesaCents = row.totalCents ?? 0;
+    else payments.otherCents = row.totalCents ?? 0;
+  }
   const cashiers = new Map((await User.find({ _id: { $in: data.map((sale) => sale.cashierId).filter(Boolean) } }, { name: 1 }).lean()).map((user) => [String(user._id), user.name]));
-  res.json({ data: data.map((sale) => ({ ...sale, cashierName: cashiers.get(String(sale.cashierId)) ?? 'Unknown cashier' })), total, page: q.page, limit: q.limit, summary: { receiptCount: summary?.receiptCount ?? 0, totalCents: summary?.totalCents ?? 0 } });
+  res.json({ data: data.map((sale) => ({ ...sale, cashierName: cashiers.get(String(sale.cashierId)) ?? 'Unknown cashier' })), total, page: q.page, limit: q.limit, summary: { receiptCount: summary?.receiptCount ?? 0, totalCents: summary?.totalCents ?? 0, ...payments } });
 });
 
 router.get('/sales/cashiers', requirePermission('sales.read'), async (req, res) => {
