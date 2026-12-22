@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Types } from 'mongoose';
 import { CASHIER_PAGE_OPTIONS, PAYMENT_METHOD_OPTIONS, MODULES, PAYMENT_PROVIDER_INFO, RECEIPT_TEMPLATES, mergeCheckoutRules, mergeReceipt, PAYMENT_PROVIDERS, PERMISSIONS, TENANT_ROLES, type ModuleKey, type PaymentProviderKey } from '@afeypos/shared';
 import {
-  AuditLog, Branch, IntegrationConfig, NotificationLog, NotificationTemplate, Tenant, Till, User, Warehouse, RepairTicket, Shift,
+  AuditLog, Branch, Counter, IntegrationConfig, NotificationLog, NotificationTemplate, Tenant, Till, User, Warehouse, RepairTicket, Shift,
 } from '../../models/index.js';
 import { idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission, signedIn } from '../../http/auth.js';
@@ -124,6 +124,14 @@ router.put('/settings/receipt', requirePermission('settings.manage'), async (req
   const t = await runAsPlatform(() => Tenant.findByIdAndUpdate(req.tenant!._id, { $set: set }, { new: true }).lean());
   await audit(req, { action: 'settings.receipt_updated', entity: 'Tenant', entityId: req.tenant!._id, details: { template: receipt.template, paper: receipt.paper } });
   res.json({ data: { receipt: mergeReceipt(t!.settings?.receipt), receiptHeader: t!.settings?.receiptHeader ?? '', receiptFooter: t!.settings?.receiptFooter ?? '' } });
+});
+
+/** Start a new, collision-safe receipt series. The first receipt in the new series is numbered 1. */
+router.post('/settings/receipt-numbering/reset', requirePermission('settings.manage'), async (req, res) => {
+  if (!req.auth!.roles.includes('tenant_owner') && !req.auth!.roles.includes('business_admin')) throw forbidden('Only owners and administrators can reset receipt numbering');
+  const counter = await Counter.findOneAndUpdate({ key: 'sale' }, { $inc: { generation: 1 }, $set: { seq: 0 } }, { upsert: true, new: true });
+  await audit(req, { action: 'settings.receipt_numbering_reset', entity: 'Counter', entityId: counter!._id, details: { series: counter!.generation, nextReceipt: 1 } });
+  res.json({ data: { series: counter!.generation, nextReceipt: 1 } });
 });
 
 /** Renders unsaved receipt settings on a sample sale (or a real one), exactly as it will print. */

@@ -24,7 +24,7 @@ export async function recordSyncConflict(input: { side: 'hq' | 'branch'; branchC
  * Replaces the local copy if the incoming one is at least as new (by the spec's timestamp field).
  * Uses the native driver so the record is stored exactly as received (ids, dates, fields).
  */
-export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch', branchCode?: string): Promise<{ outcome: ApplyOutcome; previous?: any }> {
+export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch', branchCode?: string): Promise<{ outcome: ApplyOutcome; previous?: any; reason?: string }> {
   const coll = spec.model.collection;
   const t = doc[spec.field] ?? new Date(0);
   const fiscalState = side === 'hq' && coll.collectionName === 'fiscaldevicestates';
@@ -88,7 +88,7 @@ export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch
       if (duplicate) reason = `Receipt ${doc.number} is already assigned to sale ${duplicate._id} (${duplicate.totalCents ?? '?'} cents, ${duplicate.completedAt?.toISOString?.() ?? 'time unavailable'}). Incoming branch sale ${doc._id} was not applied; review both records before changing a receipt number.`;
     }
     await recordSyncConflict({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, reason: reason.slice(0, 500) });
-    return { outcome: 'conflict', previous };
+    return { outcome: 'conflict', previous, reason: reason.slice(0, 500) };
   }
 }
 

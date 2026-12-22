@@ -53,12 +53,17 @@ async function hq<T>(path: string, init: { method?: string; body?: unknown } = {
   const text = await res.text();
   if (!res.ok) {
     let msg = `HQ answered ${res.status}`;
+    let code = '';
+    let requestId = '';
     try {
-      msg = JSON.parse(text)?.error?.message ?? msg;
+      const error = JSON.parse(text)?.error;
+      msg = error?.message ?? msg;
+      code = error?.code ?? '';
+      requestId = error?.requestId ?? '';
     } catch {
       /* not JSON */
     }
-    throw new Error(msg);
+    throw new Error(`HQ ${init.method ?? 'GET'} ${path} returned ${res.status}${code ? ` ${code}` : ''}${requestId ? ` (request ${requestId})` : ''}: ${msg}`);
   }
   return fromWire<T>(text);
 }
@@ -93,11 +98,11 @@ async function push(spec: SyncSpec, tenantId: Types.ObjectId, report: SyncRunRep
       .limit(PAGE)
       .toArray();
     if (!docs.length) return;
-    const r = await hq<{ results: { id: string; outcome: string }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
+    const r = await hq<{ results: { id: string; outcome: string; reason?: string }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
     logger.debug({ collection: name, sent: docs.length }, 'sync push page');
     const rejected = r.results.filter((x) => x.outcome === 'conflict' || x.outcome.startsWith('rejected'));
     if (rejected.length) {
-      logger.warn({ collection: name, rejected: rejected.length }, 'HQ could not apply records from this branch');
+      logger.warn({ collection: name, rejected: rejected.length, failures: rejected.slice(0, 10).map(({ id, outcome, reason }) => ({ id, outcome, reason })) }, 'HQ could not apply records from this branch');
       report.failed[name] = (report.failed[name] ?? 0) + rejected.length;
     }
     report.pushed[name] = (report.pushed[name] ?? 0) + r.results.length - rejected.length;
@@ -225,7 +230,7 @@ async function runRound(): Promise<SyncRunReport> {
   state.running = true;
   const report: SyncRunReport = { startedAt: new Date(), ok: false, pushed: {}, pulled: {}, failed: {} };
   try {
-    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; sequenceHighWater?: { sale?: number }; keyFingerprint: string }>('/hello');
+    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; sequenceHighWater?: { sale?: { series: number; sequence: number } }; keyFingerprint: string }>('/hello');
     state.online = true;
     if (hello.protocol !== SYNC_PROTOCOL) throw new Error(`HQ uses sync protocol ${hello.protocol}; update this server`);
     if (hello.keyFingerprint !== keyFingerprint()) throw new Error('ENCRYPTION_KEY differs from head office; copy HQ’s ENCRYPTION_KEY into this server’s .env');
@@ -236,7 +241,19 @@ async function runRound(): Promise<SyncRunReport> {
     const tenantId = hello.business._id as Types.ObjectId;
     await runInTenant(tenantId, async () => {
       if (hello.sequenceHighWater?.sale) {
-        await Counter.updateOne({ key: 'sale' }, { $max: { seq: hello.sequenceHighWater.sale } }, { upsert: true });
+        const { series, sequence } = hello.sequenceHighWater.sale;
+        await Counter.updateOne({ key: 'sale' }, [{ $set: {
+          generation: { $max: [{ $ifNull: ['$generation', 0] }, series] },
+          seq: { $cond: [
+            { $lt: [{ $ifNull: ['$generation', 0] }, series] },
+            sequence,
+            { $cond: [
+              { $gt: [{ $ifNull: ['$generation', 0] }, series] },
+              { $ifNull: ['$seq', 0] },
+              { $max: [{ $ifNull: ['$seq', 0] }, sequence] },
+            ] },
+          ] },
+        } }], { upsert: true });
       }
       for (const spec of downSpecs().filter((s) => s.dir === 'down')) await pull(spec, report);
       invalidateOwnership();

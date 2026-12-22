@@ -64,17 +64,25 @@ hqSyncRoutes.use((req, res, next) => {
 hqSyncRoutes.get('/hello', async (req, res) => {
   const b = req.syncBranch!;
   const business = await runAsPlatform(() => Tenant.collection.findOne({ _id: req.tenant!._id }));
-  // The branch's Counter collection is local. Seed its sale sequence from sales already received by HQ so a
-  // rebuilt branch database cannot start issuing old RCP-<branch>-NNNNNN receipt numbers again.
+  // The branch's Counter collection is local. Seed its active receipt series from sales already received by HQ.
   const escapedCode = b.code.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const prefix = `RCP-${b.code.toUpperCase()}-`;
-  const latestSale = await Sale.collection.find({
+  const [latestSeriesSale, latestLegacySale] = await Promise.all([
+    Sale.collection.find({
+      tenantId: req.tenant!._id,
+      branchId: new Types.ObjectId(b.branchId),
+      number: { $regex: `^RCP-${escapedCode}-S[0-9]{6}-[0-9]+$` },
+    }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next(),
+    Sale.collection.find({
     tenantId: req.tenant!._id,
     branchId: new Types.ObjectId(b.branchId),
     number: { $regex: `^RCP-${escapedCode}-[0-9]+$` },
-  }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next();
-  const saleSequence = Number(String(latestSale?.number ?? '').slice(prefix.length)) || 0;
-  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, sequenceHighWater: { sale: saleSequence }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
+    }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next(),
+  ]);
+  const seriesMatch = /-S([0-9]{6})-([0-9]+)$/.exec(latestSeriesSale?.number ?? '');
+  const saleSeries = seriesMatch ? Number(seriesMatch[1]) : 0;
+  const saleSequence = seriesMatch ? Number(seriesMatch[2]) : Number(String(latestLegacySale?.number ?? '').slice(prefix.length)) || 0;
+  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, sequenceHighWater: { sale: { series: saleSeries, sequence: saleSequence } }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
 });
 
 /** Branch -> HQ: a page of one collection. */
@@ -85,17 +93,19 @@ hqSyncRoutes.post('/push', async (req, res) => {
   if (!spec || spec.dir === 'down') throw badRequest(`${body.collection} is not accepted from branches`);
   if (!Array.isArray(body.docs) || body.docs.length > 500) throw badRequest('Send 1-500 records per request');
   const tenantId = String(req.tenant!._id);
-  const results: { id: string; outcome: string }[] = [];
+  const results: { id: string; outcome: string; reason?: string }[] = [];
   const parties: { type: 'customer' | 'supplier'; id: string }[] = [];
   for (const doc of body.docs) {
     if (String(doc.tenantId) !== tenantId) {
-      results.push({ id: String(doc._id), outcome: 'rejected_business' });
-      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason: 'Record belongs to a different business; it was rejected.' });
+      const reason = 'Record belongs to a different business; it was rejected.';
+      results.push({ id: String(doc._id), outcome: 'rejected_business', reason });
+      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason });
       continue;
     }
     if (spec.owner && !spec.owner(doc, b)) {
-      results.push({ id: String(doc._id), outcome: 'rejected_not_owner' });
-      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason: `Record is outside branch ${b.code}'s ownership; it was rejected.` });
+      const reason = `Record is outside branch ${b.code}'s ownership; it was rejected.`;
+      results.push({ id: String(doc._id), outcome: 'rejected_not_owner', reason });
+      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason });
       continue;
     }
     if (body.collection === 'paymentintents' && doc.status !== 'succeeded') {
@@ -108,7 +118,7 @@ hqSyncRoutes.post('/push', async (req, res) => {
       }
     }
     const r = await applyRecord(spec, doc, 'hq', b.code);
-    results.push({ id: String(doc._id), outcome: r.outcome });
+    results.push({ id: String(doc._id), outcome: r.outcome, ...(r.reason ? { reason: r.reason } : {}) });
     if (r.outcome !== 'applied') continue;
     if (body.collection === 'stocktransfers') await afterTransferReplicated(r.previous, doc);
     if (body.collection === 'ledgerentries') parties.push({ type: doc.partyType, id: String(doc.partyId) });

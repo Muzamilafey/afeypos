@@ -21,6 +21,7 @@ export function BusinessSettingsPage() {
   const { me, reload } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
+  const [resettingReceipts, setResettingReceipts] = useState(false);
   const q = useQuery({ queryKey: ['business-settings'], queryFn: () => api<{ data: any }>('/settings/business').then((r) => r.data) });
   const [f, setF] = useState<any>(null);
   const [tab, setTab] = useState('general');
@@ -39,6 +40,19 @@ export function BusinessSettingsPage() {
     } catch (e) { toast.error(e); }
   };
   const enabled = new Set<ModuleKey>(me!.capabilities.modules);
+  const isAdmin = me!.user.roles.some((r) => r === 'tenant_owner' || r === 'business_admin');
+  const resetReceiptNumbering = async () => {
+    if (!(await confirm({ title: 'Start a new receipt series?', message: 'The next receipt will be number 1 in a new series. Existing receipt numbers stay unchanged, and the new series marker prevents duplicates.', confirmLabel: 'Start new series', danger: true }))) return;
+    setResettingReceipts(true);
+    try {
+      const result = await api<{ data: { series: number; nextReceipt: number } }>('/settings/receipt-numbering/reset', { method: 'POST', body: {} });
+      toast.success(`New receipt series ${result.data.series} is ready. The next receipt will be 1.`);
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setResettingReceipts(false);
+    }
+  };
   const toggleModule = async (m: ModuleKey, on: boolean) => {
     if (!on && !(await confirm({ title: `Hide ${MODULE_INFO[m].label}?`, message: 'The module is hidden from menus and its API is disabled. Existing data is kept and returns when you enable it again.', confirmLabel: 'Hide module' }))) return;
     const en = new Set<ModuleKey>((q.data.enabledModules ?? []) as ModuleKey[]);
@@ -65,7 +79,7 @@ export function BusinessSettingsPage() {
         </div></Card>
       )}
       {tab === 'sales' && (
-        <Card><div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-4"><Card><div className="grid gap-4 sm:grid-cols-2">
           <Field label="Default tax rate %"><Input inputMode="decimal" value={s.defaultTaxRateBp / 100} onChange={(e) => setS('defaultTaxRateBp', Math.round(Number(e.target.value) * 100))} /></Field>
           <div className="text-sm text-ink-600 dark:text-ink-300">Discount limits, item removal and shift control: <Link className="font-semibold text-brand-600 hover:underline" to="/settings/checkout-rules">Checkout rules</Link></div>
           <Checkbox label="Prices include tax" checked={s.pricesIncludeTax} onChange={(v) => setS('pricesIncludeTax', v)} />
@@ -111,6 +125,10 @@ export function BusinessSettingsPage() {
             </div>
           )}
         </div></Card>
+        {isAdmin && <Card title="Receipt numbering" actions={<Button variant="secondary" loading={resettingReceipts} onClick={resetReceiptNumbering}>Start at 1 in a new series</Button>}>
+          <p className="text-sm text-ink-600 dark:text-ink-300">Starts future receipt numbers at 1 while keeping earlier receipts unchanged. The system tracks the new series separately for safe syncing and records the reset in the audit trail.</p>
+        </Card>}
+        </div>
       )}
       {tab === 'modules' && (
         <Card>
