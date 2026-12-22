@@ -50,6 +50,8 @@ const productSchema = new Schema(
     baseUnit: { type: String, required: true, default: 'pc' },
     units: { type: [productUnitSchema], default: [] },
     barcodes: { type: [{ code: { type: String, required: true }, unitCode: { type: String, required: true }, _id: false }], default: [] },
+    /** Short Code 128 codes printed as linked aliases when an existing barcode cannot fit a label safely. */
+    barcodeAliases: { type: [{ code: { type: String, required: true }, sourceCode: { type: String, required: true }, unitCode: { type: String, required: true }, _id: false }], default: [] },
     costCents: { type: Number, default: 0 },
     prices: { type: priceMapSchema, default: () => ({}) },
     priceTiers: { type: [{ priceList: String, minQty: Number, priceCents: Number, _id: false }], default: [] },
@@ -125,6 +127,10 @@ productSchema.index({ tenantId: 1, sku: 1 }, { unique: true });
 productSchema.index(
   { tenantId: 1, 'barcodes.code': 1 },
   { unique: true, partialFilterExpression: { 'barcodes.code': { $exists: true } } },
+);
+productSchema.index(
+  { tenantId: 1, 'barcodeAliases.code': 1 },
+  { unique: true, partialFilterExpression: { 'barcodeAliases.code': { $exists: true } } },
 );
 productSchema.index({ tenantId: 1, plu: 1 }, { unique: true, partialFilterExpression: { plu: { $type: 'string' } } });
 productSchema.index({ tenantId: 1, name: 'text', sku: 'text' });

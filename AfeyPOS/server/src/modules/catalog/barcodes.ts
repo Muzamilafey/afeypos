@@ -98,7 +98,7 @@ router.put('/settings/scale-barcodes', requirePermission('settings.manage'), asy
 
 /** Codes already on a product (or another spelling of them). */
 async function barcodeTaken(code: string) {
-  return Boolean(await Product.exists({ $or: [{ 'barcodes.code': code }, { sku: code }] }));
+  return Boolean(await Product.exists({ $or: [{ 'barcodes.code': code }, { 'barcodeAliases.code': code }, { sku: code }, { plu: code }] }));
 }
 
 /**
@@ -158,7 +158,7 @@ router.get('/catalog/similar', requirePermission('products.read'), async (req, r
   const q = parse(z.object({ name: z.string().trim().max(200).optional(), barcode: z.string().trim().max(64).optional(), sku: z.string().trim().max(64).optional(), excludeId: objectId.optional() }), req.query);
   const not = q.excludeId ? { _id: { $ne: q.excludeId } } : {};
   const exact = (q.barcode || q.sku)
-    ? await Product.find({ ...not, $or: [...(q.barcode ? [{ 'barcodes.code': q.barcode }] : []), ...(q.sku ? [{ sku: q.sku }] : [])] }, { name: 1, sku: 1, barcodes: 1, categoryId: 1, active: 1 }).limit(5).lean()
+    ? await Product.find({ ...not, $or: [...(q.barcode ? [{ 'barcodes.code': q.barcode }, { 'barcodeAliases.code': q.barcode }] : []), ...(q.sku ? [{ sku: q.sku }] : [])] }, { name: 1, sku: 1, barcodes: 1, barcodeAliases: 1, categoryId: 1, active: 1 }).limit(5).lean()
     : [];
   const terms = words(q.name ?? '').slice(0, 6);
   const near = terms.length

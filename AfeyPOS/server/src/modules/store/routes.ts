@@ -131,7 +131,7 @@ storefrontRoutes.get('/products', async (req, res) => {
   if (q.categoryId) filter.categoryId = q.categoryId;
   if (q.featured) filter['online.featured'] = true;
   if (q.deals) filter.$expr = { $gt: [{ $ifNull: ['$online.compareAtCents', 0] }, { $ifNull: ['$prices.retail', 0] }] };
-  if (q.q) filter.$or = [{ name: new RegExp(escapeRegex(q.q), 'i') }, { 'barcodes.code': q.q }, { sku: q.q }];
+  if (q.q) filter.$or = [{ name: new RegExp(escapeRegex(q.q), 'i') }, { 'barcodes.code': q.q }, { 'barcodeAliases.code': q.q }, { sku: q.q }];
   let rows: any[];
   const total = await Product.countDocuments(filter);
   if (q.sort === 'best') {

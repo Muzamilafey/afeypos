@@ -380,7 +380,7 @@ function templateLabelsHtml(rows: LabelRow[], template: SavedLabelTemplate, prev
   const color = colors[template.color] ?? colors.blue!;
   const itemTags = rows.flatMap((r) => Array.from({ length: preview ? 1 : r.copies }, () => {
     const salePrice = offerPercent > 0 ? Math.round(r.priceCents * (1 - offerPercent / 100)) : r.priceCents;
-    const barcode = fields.barcode && r.code && /^[\x20-\x7e]+$/.test(r.code) ? labelBarcodeSvg(r.code, { heightMm: Math.min(10, template.heightMm / 3), maxWidthMm: template.widthMm - 8 }) : '';
+    const barcode = fields.barcode && r.code && /^[\x20-\x7e]+$/.test(r.code) ? labelBarcodeSvg(r.code, { heightMm: Math.min(10, template.heightMm / 3), maxWidthMm: template.widthMm - 4 }) : '';
     const batch = fields.batchExpiry ? [r.batchNo, r.expiry ? `EXP ${r.expiry}` : ''].filter(Boolean).join(' · ') : '';
     const packInfo = r.factor > 1 ? `${r.factor} ${r.p.baseUnit} per ${r.unitName}` : '';
     const info = [fields.sku ? r.p.sku : '', fields.caseQty ? packInfo : '', batch].filter(Boolean).join(' · ');
@@ -391,7 +391,7 @@ function templateLabelsHtml(rows: LabelRow[], template: SavedLabelTemplate, prev
     return `<article class="tag">${heading ? `<header><strong>${escHtml(heading)}</strong>${offerPercent > 0 ? '<span>SALE</span>' : ''}</header>` : ''}<main>${fields.name ? `<strong class="name">${escHtml(r.p.name)}</strong>` : ''}${description}${unit ? `<small class="unit">${escHtml(unit)}</small>` : ''}${info ? `<small class="info">${escHtml(info)}</small>` : ''}${price ? `<div class="priceRow">${price}</div>` : ''}${barcode ? `<div class="barcode">${barcode}<small>${escHtml(r.code!)}</small></div>` : ''}</main></article>`;
   }));
   const items = itemTags.join('');
-  const baseStyle = `*{box-sizing:border-box}html,body{margin:0;padding:0}body{font:10px Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}header{flex:none;padding:1mm 1.5mm;background:${template.design === 'clean' ? '#fff' : color};color:${template.design === 'clean' ? color : '#fff'};font-size:8px;line-height:1.1;border-bottom:.25mm solid ${color};white-space:nowrap;overflow:hidden;display:flex;justify-content:space-between;gap:1mm}header span{background:#dc2626;color:#fff;padding:0 .8mm}.tag main{flex:1;min-height:0;padding:1.2mm 1.5mm;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:.7mm;text-align:left}.name{font-size:11px;font-weight:700;line-height:1.05;max-height:2.1em;overflow:hidden}.description{font-size:7px;line-height:1.1;color:#555;max-height:2.2em;overflow:hidden}.unit{font-size:7px;font-weight:600;line-height:1.05;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.info{font-size:6px;line-height:1.05;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.priceRow{display:flex;align-items:baseline;justify-content:flex-end;gap:1.5mm;margin-top:auto;line-height:1}.price{font-size:19px;color:${offerPercent > 0 ? '#dc2626' : color};line-height:1}.priceRow del{font-size:8px;color:#555}.barcode{align-self:flex-start;text-align:left;line-height:1;margin-top:.8mm}.barcode svg{display:block;height:auto;max-height:${Math.min(10, template.heightMm / 3)}mm;max-width:${template.widthMm - 8}mm;width:auto}.barcode small{display:block;margin-top:.2mm;font:6px monospace;white-space:nowrap}.tag{overflow:hidden;background:#fff;color:#111;display:flex;flex-direction:column;border:.35mm solid ${template.design === 'clean' ? color : '#64748b'};border-radius:${template.design === 'clean' ? '0' : '1mm'}}`;
+  const baseStyle = `*{box-sizing:border-box}html,body{margin:0;padding:0}body{font:10px Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}header{flex:none;padding:1mm 1.5mm;background:${template.design === 'clean' ? '#fff' : color};color:${template.design === 'clean' ? color : '#fff'};font-size:8px;line-height:1.1;border-bottom:.25mm solid ${color};white-space:nowrap;overflow:hidden;display:flex;justify-content:space-between;gap:1mm}header span{background:#dc2626;color:#fff;padding:0 .8mm}.tag main{flex:1;min-height:0;padding:1.2mm 1.5mm;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:.7mm;text-align:left}.name{font-size:11px;font-weight:700;line-height:1.05;max-height:2.1em;overflow:hidden}.description{font-size:7px;line-height:1.1;color:#555;max-height:2.2em;overflow:hidden}.unit{font-size:7px;font-weight:600;line-height:1.05;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.info{font-size:6px;line-height:1.05;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.priceRow{display:flex;align-items:baseline;justify-content:flex-end;gap:1.5mm;margin-top:auto;line-height:1}.price{font-size:19px;color:${offerPercent > 0 ? '#dc2626' : color};line-height:1}.priceRow del{font-size:8px;color:#555}.barcode{align-self:flex-start;text-align:left;line-height:1;margin-top:.8mm}.barcode svg{display:block;height:auto;max-height:${Math.min(10, template.heightMm / 3)}mm;max-width:${template.widthMm - 4}mm;width:auto}.barcode small{display:block;margin-top:.2mm;font:6px monospace;white-space:nowrap}.tag{overflow:hidden;background:#fff;color:#111;display:flex;flex-direction:column;border:.35mm solid ${template.design === 'clean' ? color : '#64748b'};border-radius:${template.design === 'clean' ? '0' : '1mm'}}`;
   if (template.mediaType === 'sheet') {
     const page = sheetDimensions(template), positions = sheetPositionsOf(template);
     const pages: string[] = [];
@@ -412,7 +412,7 @@ type PrinterChoice = { id: string; label: string; group: string; via: 'browser' 
  * Side panel to choose the printer and print the labels there: the print window on this PC, a printer through the
  * device bridge on this PC, a printer installed on the Afey POS computer, or a network label printer.
  */
-function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean; template?: SavedLabelTemplate; initialSize?: LabelSize }) {
+function PrintLabelsPanel({ rows, onClose, canApplyOffer, canManageProducts, onBarcodeAlias, template, initialSize }: { rows: LabelRow[]; onClose: () => void; canApplyOffer: boolean; canManageProducts: boolean; onBarcodeAlias: (key: string, code: string) => void; template?: SavedLabelTemplate; initialSize?: LabelSize }) {
   const toast = useToast();
   const choices = useQuery({
     queryKey: ['label-printers'],
@@ -444,6 +444,9 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
   const [offerEndsAt, setOfferEndsAt] = useState(() => new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16));
   const [promotionApplied, setPromotionApplied] = useState(false);
   const [applyingOffer, setApplyingOffer] = useState(false);
+  const [creatingShortCodes, setCreatingShortCodes] = useState(false);
+  const [shortCodeError, setShortCodeError] = useState(false);
+  const shortCodeAttempts = useRef(new Set<string>());
   const [state, setState] = useState<{ state: 'printing' | 'done' | 'browser' | 'failed'; message?: string } | null>(null);
   const list = choices.data ?? [];
   const choice = list.find((c) => c.id === choiceId) ?? list[0];
@@ -461,10 +464,22 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
   const unsupportedBarcodes = fields.barcode ? rows.filter((r) => !/^[\x20-\x7e]+$/.test(r.code ?? '')) : [];
   const tooWideBarcodes = fields.barcode ? rows.filter((r) => {
     if (!r.code || !/^[\x20-\x7e]+$/.test(r.code)) return false;
-    const maxWidthMm = printTemplate ? printTemplate.widthMm - 8 : output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
+    const maxWidthMm = printTemplate ? printTemplate.widthMm - 4 : output === 'shelf' ? paperWidth - 8 : size === 'compact' ? 28.7 : 46;
     const svg = labelBarcodeSvg(r.code, { heightMm: size === 'half' ? 5 : 9, maxWidthMm });
     return Number(/width="([0-9.]+)mm"/.exec(svg)?.[1] ?? 0) > maxWidthMm;
   }) : [];
+  useEffect(() => {
+    if (!canManageProducts || !tooWideBarcodes.length) return;
+    const pending = tooWideBarcodes.filter((r) => !shortCodeAttempts.current.has(r.key));
+    if (!pending.length) return;
+    pending.forEach((r) => shortCodeAttempts.current.add(r.key));
+    setCreatingShortCodes(true);
+    setShortCodeError(false);
+    void Promise.all(pending.map(async (r) => {
+      const result = await api<{ data: { code: string } }>(`/products/${r.p._id}/print-barcode-alias`, { body: { unitCode: r.unitCode, sourceCode: r.code } });
+      onBarcodeAlias(r.key, result.data.code);
+    })).catch(() => setShortCodeError(true)).finally(() => setCreatingShortCodes(false));
+  }, [tooWideBarcodes, canManageProducts, onBarcodeAlias]);
   const applyOfferNow = async () => {
     const ends = new Date(offerEndsAt);
     if (!canApplyOffer) { toast.error('Applying an offer needs prices.manage and the Promotions module'); return; }
@@ -518,7 +533,7 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
   const printDescription = output === 'shelf' ? `${paperWidth} mm roll shelf tags` : output === 'sheet' ? 'A4 shelf price tags' : `${sizeLabel} labels`;
   return (
     <Modal open onClose={onClose} title="Print labels" subtitle={`${total} ${output === 'shelf' || output === 'sheet' ? 'shelf tag' : 'label'}${total === 1 ? '' : 's'} · ${printDescription}`} icon="printer" size="lg"
-      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing'} disabled={total > 10000 || !choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || (offer && !promotionApplied) || ((output === 'shelf' || output === 'sheet') && choice.via !== 'browser') || (templateBrowserOnly && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />Print {total} labels</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={state?.state === 'printing' || creatingShortCodes} disabled={total > 10000 || !choice || unsupportedBarcodes.length > 0 || tooWideBarcodes.length > 0 || creatingShortCodes || (offer && !promotionApplied) || ((output === 'shelf' || output === 'sheet') && choice.via !== 'browser') || (templateBrowserOnly && choice.via !== 'browser')} onClick={print}><Icon name="printer" className="h-4 w-4" />{creatingShortCodes ? 'Making short barcodes…' : `Print ${total} labels`}</Button></>}>
       <div className="space-y-4" data-testid="print-labels-panel">
         <div className="grid gap-3 sm:grid-cols-2">
           {template ? <Field label="Label type"><Input readOnly value={template.mediaType === 'sheet' ? 'A4 shelf price tags' : template.mediaType === 'thermal_roll' ? 'Shelf tag on thermal roll' : template.category === 'promo' ? 'Promotional tag' : template.category === 'wholesale' ? 'Wholesale tag' : 'Barcode sticker'} /></Field>
@@ -564,7 +579,10 @@ function PrintLabelsPanel({ rows, onClose, canApplyOffer, template, initialSize 
           <div className="label">Preview (one of each)</div>
           <iframe title="Label preview" srcDoc={printTemplate ? templateLabelsHtml(rows, printTemplate, true, offer && promotionApplied ? pct : 0) : labelsHtml(rows, { preview: true, size, output, design, color, paperWidth, offerPercent: offer ? pct : 0, offerName })} sandbox="" className={`w-full rounded-md border border-ink-100 dark:border-ink-800 ${output === 'sheet' ? 'h-[560px]' : 'h-64'}`} />
           {unsupportedBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{unsupportedBarcodes.length} barcode{unsupportedBarcodes.length === 1 ? '' : 's'} contain unsupported characters and cannot be printed.</p>}
-          {tooWideBarcodes.length > 0 && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} still cannot fit at the minimum scan-safe bar width. Choose a larger tag or a shorter code.</p>}
+          {tooWideBarcodes.length > 0 && creatingShortCodes && <p className="mt-2 text-xs text-blue-700">Creating linked short barcodes. The original product barcodes will remain unchanged.</p>}
+          {tooWideBarcodes.length > 0 && !creatingShortCodes && !canManageProducts && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} need shorter print codes. Product management permission is needed to create linked codes.</p>}
+          {tooWideBarcodes.length > 0 && !creatingShortCodes && canManageProducts && shortCodeError && <p className="mt-2 text-xs text-red-700">A linked short barcode could not be created. Close and reopen this print panel to retry.</p>}
+          {tooWideBarcodes.length > 0 && !creatingShortCodes && canManageProducts && !shortCodeError && <p className="mt-2 text-xs text-red-700">{tooWideBarcodes.length} barcode{tooWideBarcodes.length === 1 ? '' : 's'} still cannot fit at the minimum scan-safe bar width. Choose a larger tag or a shorter code.</p>}
         </div>
       </div>
     </Modal>
@@ -753,7 +771,7 @@ function LabelBatchQueue({ template }: { template?: SavedLabelTemplate }) {
       <PageHeader title="Batch print queue" subtitle="Search products, import quantities and print a reviewed batch."
         actions={<><Button variant="secondary" disabled={importing} onClick={() => csvInput.current?.click()}>Import CSV</Button>{can('purchasing.read') && <Button variant="secondary" disabled={importing} onClick={() => setImportPo(true)}>Import PO</Button>}<Button onClick={() => setPanel(true)} disabled={!printable.length || totalLabels > 10000 || importing}><Icon name="printer" className="h-4 w-4" />Print {totalLabels || ''} labels</Button></>} />
       {workingTemplate && <div className="mb-3 flex items-center justify-between rounded border border-blue-200 bg-blue-50 p-2 text-sm text-blue-900"><span>Using <strong>{workingTemplate.name}</strong> · {workingTemplate.widthMm} × {workingTemplate.heightMm} mm</span><Button size="sm" variant="ghost" onClick={() => { setWorkingTemplate(undefined); try { localStorage.removeItem('afey.labelTemplate'); } catch { /* storage unavailable */ } }}>Clear template</Button></div>}
-      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} template={workingTemplate} initialSize={layout} />}
+      {panel && <PrintLabelsPanel rows={printable} onClose={() => setPanel(false)} canApplyOffer={can('prices.manage') && has('promotions')} canManageProducts={can('products.manage')} onBarcodeAlias={(key, code) => setRows((all) => all.map((r) => r.key === key ? { ...r, code } : r))} template={workingTemplate} initialSize={layout} />}
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(300px,1fr)]">
       <Card>
         <div className="mb-3 grid gap-2 md:grid-cols-[minmax(220px,1fr)_180px_minmax(170px,220px)]"><ProductPicker onPick={add} categoryId={categoryId} placeholder="Scan barcode or search SKU / product..." /><Select aria-label="Filter category" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} options={(categories.data ?? []).map((c: any) => ({ value: c._id, label: c.name }))} placeholder="All categories" /><Input value={queueSearch} onChange={(e) => setQueueSearch(e.target.value)} placeholder="Filter queued products" aria-label="Filter queued products" /></div>

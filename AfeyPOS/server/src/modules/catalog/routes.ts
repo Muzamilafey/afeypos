@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Types } from 'mongoose';
 import { decodeScaleBarcode, detectBarcode, gtinAliases, mergeCheckoutRules, normalizeIsbn, PRICE_LISTS, PRODUCT_FIELDS } from '@afeypos/shared';
 import { deleteProductsPermanently, scaleFormatsFor } from './barcodes.js';
-import { Brand, Category, CustomerPrice, IntegrationConfig, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
+import { Brand, Category, Counter, CustomerPrice, IntegrationConfig, Product, Promotion, RemoteStockRequest, StockLevel, UnitOfMeasure, Warehouse } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
 import { withTransaction } from '../../db/connection.js';
@@ -128,8 +128,9 @@ async function assertUnique(p: { plu?: string | null; barcodes: { code: string }
   }
   if (p.barcodes.length) {
     const codes = p.barcodes.map((b) => b.code);
-    const other = await Product.findOne({ ...not, 'barcodes.code': { $in: codes } }, { name: 1, barcodes: 1 }).lean();
-    if (other) throw new AppError(409, 'DUPLICATE_BARCODE', `Barcode ${other.barcodes.find((b) => codes.includes(b.code))?.code} is already on ${other.name}`);
+    const other = await Product.findOne({ ...not, $or: [{ 'barcodes.code': { $in: codes } }, { 'barcodeAliases.code': { $in: codes } }] }, { name: 1, barcodes: 1, barcodeAliases: 1 }).lean();
+    const existingCode = other?.barcodes.find((b) => codes.includes(b.code))?.code ?? other?.barcodeAliases?.find((b) => codes.includes(b.code))?.code;
+    if (other) throw new AppError(409, 'DUPLICATE_BARCODE', `Barcode ${existingCode} is already on ${other.name}`);
   }
 }
 
@@ -254,13 +255,13 @@ router.get('/barcodes/verify', requirePermission('products.read'), async (req, r
   const isbn = info.isbn ?? normalizeIsbn(code);
   const scale = decodeScaleBarcode(code, scaleFormatsFor(req));
   const aliases = gtinAliases(code);
-  const matches = await Product.find({ $or: [{ 'barcodes.code': { $in: [code, ...aliases] } }, { sku: code }, { plu: code }, ...(isbn && isbn !== code ? [{ 'barcodes.code': isbn }] : [])] }, { name: 1, sku: 1, barcodes: 1, baseUnit: 1, prices: 1, active: 1 }).limit(5).lean();
+  const matches = await Product.find({ $or: [{ 'barcodes.code': { $in: [code, ...aliases] } }, { 'barcodeAliases.code': code }, { sku: code }, { plu: code }, ...(isbn && isbn !== code ? [{ 'barcodes.code': isbn }] : [])] }, { name: 1, sku: 1, barcodes: 1, barcodeAliases: 1, baseUnit: 1, prices: 1, active: 1 }).limit(5).lean();
   const scaleProduct = !matches.length && scale ? await Product.findOne({ plu: { $in: [scale.itemCode, String(Number(scale.itemCode))] } }, { name: 1, sku: 1, baseUnit: 1, prices: 1, active: 1 }).lean() : null;
   res.json({ data: {
     code, format: info.format, checkDigitValid: info.checkDigitValid, restricted: info.restricted, warnings: info.warnings, gtin13: info.gtin13,
     isbn: isbn && isbn !== code ? isbn : null, scale: scale ? { ...scale, product: scaleProduct } : null,
-    products: matches.map((p) => ({ ...p, unitCode: p.barcodes?.find((b) => b.code === code || aliases.includes(b.code))?.unitCode ?? p.baseUnit })),
-    duplicate: matches.filter((p) => p.barcodes?.some((b) => b.code === code || aliases.includes(b.code))).length > 1,
+    products: matches.map((p) => ({ ...p, unitCode: p.barcodes?.find((b) => b.code === code || aliases.includes(b.code))?.unitCode ?? p.barcodeAliases?.find((b) => b.code === code)?.unitCode ?? p.baseUnit })),
+    duplicate: matches.filter((p) => p.barcodes?.some((b) => b.code === code || aliases.includes(b.code)) || p.barcodeAliases?.some((b) => b.code === code)).length > 1,
   } });
 });
 
@@ -275,7 +276,7 @@ router.get('/products', requirePermission('products.read'), async (req, res) => 
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
     const isbn = normalizeIsbn(q.q);
-    filter.$or = [{ name: rx }, { sku: rx }, { 'barcodes.code': q.q }, { plu: q.q }, { 'attributes.department': rx }, ...(isbn ? [{ 'barcodes.code': isbn }] : [])];
+    filter.$or = [{ name: rx }, { sku: rx }, { 'barcodes.code': q.q }, { 'barcodeAliases.code': q.q }, { plu: q.q }, { 'attributes.department': rx }, ...(isbn ? [{ 'barcodes.code': isbn }] : [])];
   }
   const [rows, total] = await Promise.all([
     Product.find(filter).sort({ name: 1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
@@ -309,6 +310,10 @@ router.get('/products/lookup', requirePermission('products.read'), async (req, r
       unitCode = product?.barcodes.find((b) => aliases.includes(b.code))?.unitCode;
     }
   }
+  if (!product) {
+    product = await Product.findOne({ 'barcodeAliases.code': code, active: true }).lean();
+    unitCode = product?.barcodeAliases.find((b) => b.code === code)?.unitCode;
+  }
   let weighed: { qty?: number; priceCents?: number; format?: string } | undefined;
   if (!product) {
     const parsed = decodeScaleBarcode(code, scaleFormatsFor(req));
@@ -332,6 +337,43 @@ router.get('/products/lookup', requirePermission('products.read'), async (req, r
   if (!product) throw notFound('Product');
   const stock = warehouseId ? await StockLevel.findOne({ productId: product._id, warehouseId }).lean() : null;
   res.json({ data: { product, unitCode: unitCode ?? product.baseUnit, weighed, stock: stock ? { qty: stock.qty, reserved: stock.reserved } : null } });
+});
+
+/** A compact Code 128 print alias resolves to the same product/unit while preserving its original barcode. */
+router.post('/products/:id/print-barcode-alias', requirePermission('products.manage'), async (req, res) => {
+  const id = idParam(req.params.id);
+  const body = parse(z.object({ unitCode: z.string().trim().min(1).max(20), sourceCode: z.string().trim().min(1).max(64) }), req.body);
+  const product = await Product.findById(id);
+  if (!product) throw notFound('Product');
+  const validSource = product.barcodes.some((b) => b.code === body.sourceCode && b.unitCode === body.unitCode)
+    || (product.sku === body.sourceCode && body.unitCode === product.baseUnit);
+  if (!validSource) throw badRequest('The original barcode or SKU does not belong to this product unit');
+  const existing = product.barcodeAliases.find((b) => b.sourceCode === body.sourceCode && b.unitCode === body.unitCode);
+  if (existing) return void res.json({ data: { code: existing.code, sourceCode: existing.sourceCode, unitCode: existing.unitCode, existing: true } });
+
+  // Four Code 128 characters fit in 25.2 mm. Start with a letter so the alias cannot be read as a numeric PLU.
+  let alias: { code: string; sourceCode: string; unitCode: string } | undefined;
+  for (let guard = 0; guard < 1_213_056; guard++) {
+    const counter = await Counter.findOneAndUpdate({ key: 'print-barcode-alias' }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+    if (counter!.seq > 26 * 36 ** 3) throw new AppError(422, 'SHORT_BARCODE_LIMIT', 'No more short print barcodes are available for this business');
+    const sequence = counter!.seq - 1;
+    const code = `${String.fromCharCode(65 + Math.floor(sequence / (36 ** 3)))}${(sequence % (36 ** 3)).toString(36).toUpperCase().padStart(3, '0')}`;
+    const used = await Product.exists({ $or: [{ 'barcodes.code': code }, { 'barcodeAliases.code': code }, { sku: code }, { plu: code }] });
+    if (!used) { alias = { code, sourceCode: body.sourceCode, unitCode: body.unitCode }; break; }
+  }
+  if (!alias) throw new AppError(422, 'SHORT_BARCODE_LIMIT', 'Could not find an unused short print barcode');
+
+  const write = await Product.updateOne(
+    { _id: id, barcodeAliases: { $not: { $elemMatch: { sourceCode: body.sourceCode, unitCode: body.unitCode } } } },
+    { $push: { barcodeAliases: alias } },
+  );
+  if (!write.modifiedCount) {
+    const current = (await Product.findById(id, { barcodeAliases: 1 }).lean())?.barcodeAliases?.find((b) => b.sourceCode === body.sourceCode && b.unitCode === body.unitCode);
+    if (current) return void res.json({ data: { code: current.code, sourceCode: current.sourceCode, unitCode: current.unitCode, existing: true } });
+    throw notFound('Product');
+  }
+  await audit(req, { action: 'product.print_barcode_alias_created', entity: 'Product', entityId: id, details: { sourceCode: body.sourceCode, code: alias.code, unitCode: body.unitCode } });
+  res.status(201).json({ data: { ...alias, existing: false } });
 });
 
 router.get('/products/:id', requirePermission('products.read'), async (req, res) => {
@@ -543,11 +585,14 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const barcodeSet = new Set(barcodeInputs);
   const [existingProducts, barcodeProducts] = await Promise.all([
     skuInputs.length ? Product.find({ sku: { $in: skuInputs } }, { _id: 1, sku: 1, allowFractional: 1 }).lean() : [],
-    barcodeInputs.length ? Product.find({ 'barcodes.code': { $in: barcodeInputs } }, { _id: 1, sku: 1, name: 1, barcodes: 1 }).lean() : [],
+    barcodeInputs.length ? Product.find({ $or: [{ 'barcodes.code': { $in: barcodeInputs } }, { 'barcodeAliases.code': { $in: barcodeInputs } }] }, { _id: 1, sku: 1, name: 1, barcodes: 1, barcodeAliases: 1 }).lean() : [],
   ]);
   const existingBySku = new Map(existingProducts.map((p) => [p.sku, p]));
   const barcodeOwner = new Map<string, typeof barcodeProducts[number]>();
-  for (const product of barcodeProducts) for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
+  for (const product of barcodeProducts) {
+    for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
+    for (const barcode of product.barcodeAliases ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
+  }
   const results: { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }[] = [];
   const etimsDefaults = {
     ...(body.classification?.itemClsCd ? { itemClsCd: body.classification.itemClsCd } : {}),
