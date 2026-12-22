@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { bridgeConfigured, fingerprint } from '../lib/bridge';
 import { useAuth } from '../lib/auth';
-import { Button, ErrorBox, Field, Input, Card, Modal, cx, Spinner } from '../components/ui';
+import { Button, ErrorBox, Field, Input, Card, cx, Spinner } from '../components/ui';
 import { Icon } from '../components/icons';
 
 interface PublicConfig {
@@ -110,7 +110,6 @@ export function LoginPage() {
   const [show, setShow] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const [clock, setClock] = useState(false);
   const pinRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
 
@@ -135,6 +134,7 @@ export function LoginPage() {
       setBusy(false);
     }
   }, []);
+  const chooseMode = (method: 'pin' | 'password') => { setMode(method); setSecret(''); setEmail(''); setError(null); };
 
   // Keyboard-wedge staff cards are recognised by their fixed AFE + 13 character format, even while PIN is focused.
   useEffect(() => {
@@ -143,7 +143,7 @@ export function LoginPage() {
     let swallowEnter = false;
     let swallowTimer: ReturnType<typeof setTimeout> | undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (mfa || clock) { buffer = ''; return; }
+      if (mfa) { buffer = ''; return; }
       if (event.key === 'Enter') {
         if (swallowEnter) {
           event.preventDefault();
@@ -177,11 +177,11 @@ export function LoginPage() {
       clearTimeout(swallowTimer);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [mfa, clock, run, cardLogin, nav]);
+  }, [mfa, run, cardLogin, nav]);
 
   // When this computer has a paired reader, keep its identify request running while PIN/password stays on screen.
   useEffect(() => {
-    if (mfa || clock || !bridgeConfigured()) return;
+    if (mfa || !bridgeConfigured()) return;
     const controller = new AbortController();
     let active = true;
     const pause = (ms: number) => new Promise<void>((resolve) => {
@@ -208,7 +208,7 @@ export function LoginPage() {
       }
     })();
     return () => { active = false; controller.abort(); };
-  }, [mfa, clock, run, fingerprintLogin, nav]);
+  }, [mfa, run, fingerprintLogin, nav]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -255,19 +255,37 @@ export function LoginPage() {
           </>
         ) : (
           <>
-            {mode === 'password' && (
-              <>
-                <IconInput icon="mail" aria-label="Email or username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or username" />
-                {secretInput}
-              </>
-            )}
-            {mode === 'pin' && (
-              <>
-                <p className="text-sm text-ink-500">Enter your staff PIN to sign in.</p>
-                {secretInput}
-                <p className="text-xs text-ink-400">A connected staff card scanner and fingerprint reader are also listening.</p>
-              </>
-            )}
+            <div role="tablist" aria-label="Sign-in method" className="flex gap-6 border-b border-ink-200 dark:border-ink-700">
+              {(['pin', 'password'] as const).map((method) => (
+                <button key={method} id={`login-tab-${method}`} type="button" role="tab" aria-selected={mode === method} aria-controls="login-method-panel" tabIndex={mode === method ? 0 : -1}
+                  onClick={() => chooseMode(method)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    const next = mode === 'pin' ? 'password' : 'pin';
+                    chooseMode(next);
+                    document.getElementById(`login-tab-${next}`)?.focus();
+                  }}
+                  className={cx('border-b-2 pb-2 text-sm font-semibold capitalize transition', mode === method ? 'border-brand-600 text-brand-700 dark:border-brand-200 dark:text-brand-100' : 'border-transparent text-ink-400 hover:text-ink-700 dark:hover:text-ink-200')}>
+                  {method === 'pin' ? 'PIN' : 'Password'}
+                </button>
+              ))}
+            </div>
+            <div id="login-method-panel" role="tabpanel" aria-labelledby={`login-tab-${mode}`} className="space-y-5">
+              {mode === 'password' && (
+                <>
+                  <IconInput icon="mail" aria-label="Email or username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or username" />
+                  {secretInput}
+                </>
+              )}
+              {mode === 'pin' && (
+                <>
+                  <p className="text-sm text-ink-500">Enter your staff PIN to sign in.</p>
+                  {secretInput}
+                  <p className="text-xs text-ink-400">A connected staff card scanner and fingerprint reader are also listening.</p>
+                </>
+              )}
+            </div>
           </>
         )}
         <ErrorBox error={error} />
@@ -277,50 +295,12 @@ export function LoginPage() {
           ) : (
             <div className="flex gap-4 text-sm">
               <Link to="/forgot-password" className="text-brand-700 hover:underline dark:text-brand-200">Forgot your password?</Link>
-              <button type="button" className="text-brand-700 hover:underline dark:text-brand-200" onClick={() => setClock(true)}>Clock in / out</button>
-              <button type="button" className="text-brand-700 hover:underline dark:text-brand-200" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setSecret(''); setEmail(''); setError(null); }}>{mode === 'pin' ? 'Use email and password' : 'Use PIN'}</button>
             </div>
           )}
           <Button type="submit" loading={busy} size="lg" className="rounded-full px-10">{mfa ? 'Verify' : 'Sign in'}</Button>
         </div>
       </form>
-      {clock && <ClockModal onClose={() => setClock(false)} />}
     </Shell>
-  );
-}
-
-/** Attendance from the sign-in screen: staff card (+PIN) or fingerprint; nobody needs to be signed in. */
-function ClockModal({ onClose }: { onClose: () => void }) {
-  const [card, setCard] = useState('');
-  const [error, setError] = useState<unknown>(null);
-  const [done, setDone] = useState<{ name: string; kind: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const go = async (fn: () => Promise<{ name: string; kind: string }>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setDone(await fn());
-      setCard('');
-    } catch (e) {
-      setError(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const byCard = () => go(async () => (await api<{ data: { name: string; kind: string } }>('/auth/clock', { body: { code: card.trim() } })).data);
-  const byFinger = () => go(async () => {
-    const r = await fingerprint<{ attendance: { kind: string }; user: { name: string } }>('attendance');
-    return { name: r.user.name, kind: r.attendance.kind };
-  });
-  return (
-    <Modal open onClose={onClose} title="Clock in / out" size="sm" footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button loading={busy} disabled={!card} onClick={byCard}>Clock with card</Button></>}>
-      {done && <p className="mb-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200" role="status">{done.name}: {done.kind === 'clock_in' ? 'clocked in' : 'clocked out'} at {new Date().toLocaleTimeString()}</p>}
-      <div className="space-y-3">
-        <Field label="Staff card" hint="Scan your card: it clocks you in or out straight away."><Input autoFocus type="password" autoComplete="off" value={card} onChange={(e) => setCard(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && card.trim()) { e.preventDefault(); byCard(); } }} placeholder="Scan your card" /></Field>
-        {bridgeConfigured() && <Button variant="secondary" className="w-full" loading={busy} onClick={byFinger}><Icon name="finger" className="h-4 w-4" />Use fingerprint</Button>}
-        <ErrorBox error={error} />
-      </div>
-    </Modal>
   );
 }
 
