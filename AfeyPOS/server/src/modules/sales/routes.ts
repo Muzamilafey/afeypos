@@ -30,7 +30,7 @@ router.post('/sales', requirePermission('sales.create'), idempotent('sale'), asy
 
 router.get('/sales', requirePermission('sales.read'), async (req, res) => {
   const q = parse(
-    pagination.extend({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), status: z.string().optional(), customerId: objectId.optional(), branchId: objectId.optional(), tillId: objectId.optional(), shiftId: objectId.optional(), cashierId: objectId.optional() }),
+    pagination.extend({ limit: z.coerce.number().int().min(1).max(250).default(25), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), status: z.string().optional(), customerId: objectId.optional(), branchId: objectId.optional(), tillId: objectId.optional(), shiftId: objectId.optional(), cashierId: objectId.optional() }),
     req.query,
   );
   const timezone = req.tenant!.settings?.timezone ?? 'Africa/Nairobi';

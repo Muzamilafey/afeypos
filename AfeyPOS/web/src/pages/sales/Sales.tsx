@@ -18,13 +18,14 @@ export function SalesPage() {
   const nav = useNavigate();
   const { can } = useAuth();
   const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
   const [q, setQ] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [rangeMode, setRangeMode] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom'>('all');
   const [cashierId, setCashierId] = useState('');
   const cashiers = useQuery({ queryKey: ['sales-cashiers'], queryFn: () => api<{ data: { id: string; name: string }[] }>('/sales/cashiers').then((r) => r.data), enabled: can('sales.read.all') });
-  const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, to: to || undefined, cashierId: cashierId || undefined, limit: 25 });
+  const list = useList(['sales', cashierId], '/sales', { page, q: q || undefined, from: from || undefined, to: to || undefined, cashierId: cashierId || undefined, limit });
   const today = todayLocal();
   const setPeriod = (mode: 'today' | 'yesterday' | 'week' | 'month' | 'year') => {
     const asDate = (day: string) => new Date(`${day}T00:00:00.000Z`);
@@ -63,6 +64,7 @@ export function SalesPage() {
             <label className="flex items-center gap-2 text-sm text-ink-500">To <Input type="date" className="max-w-[180px]" value={to} min={from || undefined} onChange={(e) => { setRangeMode('custom'); setTo(e.target.value); if (e.target.value && from && e.target.value < from) setFrom(e.target.value); setPage(1); }} aria-label="To date" /></label>
           </div>
           {can('sales.read.all') && <Select className="min-w-48" aria-label="Filter by cashier" value={cashierId} onChange={(e) => { setCashierId(e.target.value); setPage(1); }} options={[{ value: '', label: 'All cashiers' }, ...(cashiers.data ?? []).map((cashier) => ({ value: cashier.id, label: cashier.name }))]} />}
+          <Select className="w-36" aria-label="Records per page" value={String(limit)} onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }} options={[25, 50, 100, 250].map((n) => ({ value: String(n), label: `${n} per page` }))} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink-100 bg-ink-50/60 px-4 py-3 dark:border-ink-800 dark:bg-ink-900/30" aria-live="polite">
           <div className="text-xs text-ink-500">{rangeMode === 'all' ? 'All dates' : rangeMode === 'today' ? `Today · ${from}` : rangeMode === 'yesterday' ? `Yesterday · ${from}` : `${from || 'Choose start'} to ${to || 'Choose end'}`}</div>
@@ -73,7 +75,7 @@ export function SalesPage() {
           <div className="rounded-md border border-ink-100 bg-white px-3 py-2 dark:border-ink-800 dark:bg-ink-950"><div className="text-xs text-ink-500">M-Pesa</div><strong>{list.isLoading ? '—' : money(summary?.mpesaCents ?? 0)}</strong></div>
           <div className="rounded-md border border-ink-100 bg-white px-3 py-2 dark:border-ink-800 dark:bg-ink-950"><div className="text-xs text-ink-500">Other payments</div><strong>{list.isLoading ? '—' : money(summary?.otherCents ?? 0)}</strong></div>
         </div>
-        <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={25} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
+        <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} page={page} total={list.data?.total} limit={limit} onPage={setPage} onRowClick={(r: any) => nav(`/sales/${r._id}`)}
           columns={[
             { key: 'n', header: 'Receipt', render: (r: any) => <div><span className="font-medium">{receiptNumber(r.number)}</span>{r.syncOriginalNumber && <div className="text-xs text-ink-500">Original: {receiptNumber(r.syncOriginalNumber)}</div>}</div> },
             { key: 'd', header: 'Date', render: (r: any) => dateTime(r.completedAt) },
