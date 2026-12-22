@@ -34,7 +34,7 @@ const docSchema = z.object({
 router.get('/documents', requirePermission('sales.read'), async (req, res) => {
   const q = parse(pagination.extend({ type: z.enum(['quotation', 'sales_order', 'delivery_note']), status: z.string().optional(), customerId: objectId.optional() }), req.query);
   if (!req.capabilities!.modules.includes(MODULE_FOR[q.type])) throw unprocessable(`${q.type} module is not enabled`, 'MODULE_DISABLED');
-  const filter: Record<string, unknown> = { type: q.type };
+  const filter: Record<string, unknown> = { type: q.type, cashierDesk: { $ne: true } };
   if (q.status) filter.status = q.status;
   if (q.customerId) filter.customerId = q.customerId;
   if (q.q) filter.number = new RegExp(q.q.replace(/[^\w-]/g, ''), 'i');

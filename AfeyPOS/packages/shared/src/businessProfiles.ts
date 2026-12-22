@@ -319,6 +319,7 @@ export const NAVIGATION: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', path: '/', icon: 'home', group: 'sell' },
   { key: 'pos', label: 'Checkout', path: '/pos', icon: 'cart', module: 'pos', permission: 'sales.create', group: 'sell' },
   { key: 'sales', label: 'Sales history', path: '/sales', icon: 'receipt', module: 'pos', permission: 'sales.read', group: 'sell' },
+  { key: 'cashierDesk', label: 'Cashier desk', path: '/cashier-desk', icon: 'wallet', module: 'pos', permission: 'sales.cashier', group: 'sell' },
   { key: 'quotations', label: 'Quotations', path: '/documents/quotation', icon: 'doc', module: 'quotations', permission: 'quotations.manage', group: 'sell' },
   { key: 'salesOrders', label: 'Sales orders', path: '/documents/sales_order', icon: 'doc', module: 'salesOrders', permission: 'quotations.manage', group: 'sell' },
   { key: 'deliveryNotes', label: 'Delivery notes', path: '/documents/delivery_note', icon: 'truck', module: 'deliveryNotes', permission: 'sales.read', group: 'sell' },

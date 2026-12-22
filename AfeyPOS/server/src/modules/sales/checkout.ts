@@ -155,6 +155,10 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
 
   let shift = null;
   const rules = mergeCheckoutRules(settings.checkoutRules, settings);
+  const cashierOrder = input.salesDocumentId
+    ? await SalesDocument.findOne({ _id: input.salesDocumentId, type: 'sales_order', cashierDesk: true, status: 'sent' }).lean()
+    : null;
+  const cashierOrderLineForInput: any[] = [];
   const program = programOf(settings);
   if (rules.shifts.required) {
     shift = await Shift.findOne({ tillId: till._id, status: 'open' });
@@ -174,8 +178,35 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
   if (!customer && typedPhone && phoneRule !== 'off') customer = await customerByPhone(typedPhone, rules.customer.createFromPhone, userId);
   const priceList = (input.priceList ?? (customer?.priceList as PriceListKey | undefined) ?? caps.checkout.defaultPriceList) as PriceListKey;
   if (!caps.priceLists.includes(priceList)) throw badRequest(`Price list ${priceList} is not enabled`);
+  if (cashierOrder) {
+    if (!rules.pricing.wholesaleAtTill || !rules.pricing.cashierDeskAtWholesale || priceList !== 'wholesale' || cashierOrder.priceList !== 'wholesale') {
+      throw unprocessable('This wholesale cashier order is no longer available', 'CASHIER_ORDER_UNAVAILABLE');
+    }
+    const orderSubtotal = cashierOrder.lines.reduce((sum, line) => sum + lineAmount(line.qty ?? 0, line.unitPriceCents ?? 0) - Math.min(line.discountCents ?? 0, lineAmount(line.qty ?? 0, line.unitPriceCents ?? 0)), 0);
+    const appliedCartDiscount = Math.min(input.cartDiscountCents, Math.max(0, orderSubtotal));
+    if (String(cashierOrder.customerId ?? '') !== String(customer?._id ?? '')
+      || appliedCartDiscount !== (cashierOrder.cartDiscountCents ?? 0)
+      || (input.couponCode ?? '') !== (cashierOrder.couponCode ?? '')
+      || input.lines.length !== cashierOrder.lines.length) {
+      throw unprocessable('The cashier order no longer matches this POS cart', 'CASHIER_ORDER_MISMATCH');
+    }
+    const matched = new Set<number>();
+    for (const [lineIndex, line] of input.lines.entries()) {
+      const i = cashierOrder.lines.findIndex((saved, index) => !matched.has(index)
+        && String(saved.productId) === String(line.productId)
+        && (saved.unitCode ?? '') === (line.unitCode ?? '')
+        && roundQty(saved.qty ?? 0) === roundQty(line.qty));
+      const saved = i >= 0 ? cashierOrder.lines[i]! : null;
+      const appliedDiscount = saved ? Math.min(line.discountCents ?? 0, lineAmount(saved.qty ?? 0, saved.unitPriceCents ?? 0)) : 0;
+      if (!saved || (saved.discountCents ?? 0) !== appliedDiscount) {
+        throw unprocessable('The cashier order no longer matches this POS cart', 'CASHIER_ORDER_MISMATCH');
+      }
+      matched.add(i);
+      cashierOrderLineForInput[lineIndex] = cashierOrder.lines[i];
+    }
+  }
   // Wholesale chosen at the till (not the customer's own price list, nor a quotation/order already priced) follows the checkout rules.
-  if (input.priceList === 'wholesale' && customer?.priceList !== 'wholesale' && !input.salesDocumentId) {
+  if (input.priceList === 'wholesale' && customer?.priceList !== 'wholesale' && (!input.salesDocumentId || (cashierOrder && rules.pricing.wholesaleNeedsApproval))) {
     if (!rules.pricing.wholesaleAtTill) throw unprocessable('Wholesale sales are turned off at the till (Settings → Checkout rules)', 'WHOLESALE_OFF');
     if (rules.pricing.wholesaleNeedsApproval) await authz.require('sales.price.override', 'sell at wholesale prices');
   }
@@ -183,7 +214,7 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
   // ---- price every line ----
   const priced = [];
   let ageVerifiedBy: Types.ObjectId | undefined;
-  for (const l of input.lines) {
+  for (const [lineIndex, l] of input.lines.entries()) {
     const product = await Product.findOne({ _id: l.productId, active: true });
     if (!product) throw notFound('Product');
     const unit = resolveUnit(product, l.unitCode);
@@ -206,7 +237,18 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     if (rules.items.maxQtyPerLine > 0 && lineQty > rules.items.maxQtyPerLine) await authz.require('sales.qty.override', `${lineQty} × ${product.name} (limit ${rules.items.maxQtyPerLine} per line)`);
     const quote = await quotePrice({ product, unitCode: unit.code, qty: lineQty, priceList, customerId: customer?._id, branchId: till.branchId, couponCode: input.couponCode, wholesaleByQty: rules.pricing.wholesaleByQuantity });
     let unitPrice = quote.unitPriceCents;
-    if (l.unitPriceCents !== undefined && l.unitPriceCents !== unitPrice && promised.get(String(product._id)) === l.unitPriceCents) {
+    const savedOrderLine = cashierOrderLineForInput[lineIndex];
+    if (savedOrderLine) {
+      if (l.unitPriceCents !== undefined && l.unitPriceCents !== savedOrderLine.unitPriceCents) {
+        throw unprocessable('The cashier order price was changed in the POS cart', 'CASHIER_ORDER_MISMATCH');
+      }
+      if (savedOrderLine.unitPriceCents !== quote.unitPriceCents) {
+        const min = product.minPriceCents ? Math.round(product.minPriceCents * unit.factor) : 0;
+        if (min && savedOrderLine.unitPriceCents! < min) await authz.require('prices.manage', `selling ${product.name} below its minimum price`);
+        else await authz.require('sales.price.override', `price change on ${product.name}`);
+      }
+      unitPrice = savedOrderLine.unitPriceCents ?? unitPrice;
+    } else if (l.unitPriceCents !== undefined && l.unitPriceCents !== unitPrice && promised.get(String(product._id)) === l.unitPriceCents) {
       unitPrice = l.unitPriceCents;
     } else if (l.unitPriceCents !== undefined && l.unitPriceCents !== unitPrice) {
       // Below the product's minimum price needs someone who sets prices (one approval covers it).

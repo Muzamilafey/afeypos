@@ -16,6 +16,7 @@ const CommunicationsPage = lazyNamed(() => import('./pages/Communications'), 'Co
 const POSPage = lazyNamed(() => import('./pages/POS'), 'POSPage');
 const SaleDetailPage = lazyNamed(() => import('./pages/sales/Sales'), 'SaleDetailPage');
 const SalesPage = lazyNamed(() => import('./pages/sales/Sales'), 'SalesPage');
+const CashierDeskPage = lazyNamed(() => import('./pages/sales/CashierDesk'), 'CashierDeskPage');
 const ShiftsPage = lazyNamed(() => import('./pages/sales/Sales'), 'ShiftsPage');
 const ReturnsPage = lazyNamed(() => import('./pages/sales/Returns'), 'ReturnsPage');
 const AttendancePage = lazyNamed(() => import('./pages/hr/HR'), 'AttendancePage');
@@ -119,6 +120,7 @@ export function App() {
         <Route index element={<DashboardPage />} />
         <Route path="pos" element={<Gate perm="sales.create" module="pos"><POSPage /></Gate>} />
         <Route path="sales" element={<Gate perm="sales.read"><SalesPage /></Gate>} />
+        <Route path="cashier-desk" element={<Gate perm="sales.cashier" module="pos"><CashierDeskPage /></Gate>} />
         <Route path="sales/:id" element={<Gate perm="sales.read"><SaleDetailPage /></Gate>} />
         <Route path="returns" element={<Gate perm="sales.read" module="pos"><ReturnsPage /></Gate>} />
         <Route path="shifts" element={<Gate perm="shifts.open"><ShiftsPage /></Gate>} />

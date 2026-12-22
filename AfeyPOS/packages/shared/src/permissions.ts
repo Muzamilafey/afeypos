@@ -32,6 +32,7 @@ export const PERMISSIONS = [
   'purchasing.manage',
   // sales
   'sales.create',
+  'sales.cashier',
   'sales.read',
   'sales.read.all',
   'sales.discount',
@@ -106,7 +107,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'inventory.read', 'inventory.adjust', 'inventory.adjust.approve', 'inventory.transfer', 'inventory.stocktake', 'inventory.receive',
     'customers.read', 'customers.manage', 'suppliers.read', 'credit.approve', 'customers.payments',
     'purchasing.read',
-    'sales.create', 'sales.read', 'sales.read.all', 'sales.discount', 'sales.discount.override', 'sales.price.override', 'sales.void', 'sales.items.remove', 'sales.qty.override', 'vouchers.manage', 'loyalty.manage', 'sales.return', 'returns.approve', 'sales.credit',
+    'sales.create', 'sales.cashier', 'sales.read', 'sales.read.all', 'sales.discount', 'sales.discount.override', 'sales.price.override', 'sales.void', 'sales.items.remove', 'sales.qty.override', 'vouchers.manage', 'loyalty.manage', 'sales.return', 'returns.approve', 'sales.credit',
     'quotations.manage', 'shifts.open', 'shifts.manage', 'cash.movement', 'payments.reconcile', 'terminals.refund', 'terminals.reconcile', 'expenses.manage',
     'reports.read', 'assistant.use', 'commissions.read', 'biometrics.enroll', 'hardware.manage', 'hr.manage', 'crm.manage', 'comms.send', 'orders.manage',
   ],
@@ -117,7 +118,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   procurement_officer: [
     'products.read', 'products.cost', 'inventory.read', 'inventory.receive', 'suppliers.read', 'suppliers.manage', 'purchasing.read', 'purchasing.manage', 'reports.read',
   ],
-  cashier: ['products.read', 'inventory.read', 'customers.read', 'sales.create', 'sales.read', 'sales.discount', 'shifts.open', 'cash.movement', 'customers.payments', 'orders.manage'],
+  cashier: ['products.read', 'inventory.read', 'customers.read', 'sales.create', 'sales.cashier', 'sales.discount', 'shifts.open', 'cash.movement', 'customers.payments', 'orders.manage'],
   accountant: [
     'products.read', 'products.cost', 'inventory.read', 'customers.read', 'suppliers.read', 'suppliers.pay', 'purchasing.read', 'sales.read', 'sales.read.all',
     'payments.reconcile', 'terminals.reconcile', 'payouts.request', 'expenses.manage', 'expenses.approve', 'customers.payments', 'reports.read', 'reports.financial', 'commissions.read', 'audit.read',
@@ -190,6 +191,7 @@ export const PERMISSION_INFO: Record<Permission, { label: string; group: (typeof
   'purchasing.read': { label: 'See quotations, orders and deliveries', group: 'Purchasing' },
   'purchasing.manage': { label: 'Request quotes and place purchase orders', group: 'Purchasing' },
   'sales.create': { label: 'Sell at the till', group: 'Selling' },
+  'sales.cashier': { label: 'Take payment for wholesale orders at the cashier desk', group: 'Selling' },
   'sales.read': { label: 'See own sales', group: 'Selling' },
   'sales.read.all': { label: 'See everyone’s sales', group: 'Selling' },
   'sales.discount': { label: 'Give discounts (within the limit)', group: 'Selling' },

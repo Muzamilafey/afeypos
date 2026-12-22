@@ -18,6 +18,7 @@ import { findTenantForRequest } from './http/tenant.js';
 import { authRoutes, recoveryRoutes } from './modules/auth/routes.js';
 import { salesRoutes } from './modules/sales/routes.js';
 import { documentRoutes } from './modules/sales/documents.js';
+import { cashierDeskRoutes } from './modules/sales/cashierDesk.js';
 import { documentPdfRoutes } from './modules/documents/routes.js';
 import { hideCostsUnlessPermitted } from './http/costVisibility.js';
 import { catalogRoutes } from './modules/catalog/routes.js';
@@ -171,7 +172,7 @@ export function createApp() {
   // After sign-in: the rule depends on who is asking (owners and administrators are not restricted).
   tenant.use(branchReadOnly);
   tenant.use(hideCostsUnlessPermitted);
-  for (const r of [dashboardRoutes, communicationsRoutes, salesRoutes, documentRoutes, barcodeRoutes, scaleRoutes, assistantRoutes, catalogRoutes, inventoryRoutes, partyRoutes, purchasingRoutes, mpesaRoutes, payoutRoutes, gatewayRoutes, etimsRoutes, timsRoutes, settingsRoutes, softwareUpdatesRoutes, syncSettingsRoutes, expenseRoutes, reportRoutes, hardwareRoutes, biometricRoutes, staffCardRoutes, hrRoutes, accountingRoutes, crmRoutes, loyaltyRoutes, onlineOrderRoutes, terminalRoutes, locationDeleteRoutes, ledgerRoutes, backupRoutes, fileRoutes, documentPdfRoutes]) {
+  for (const r of [dashboardRoutes, communicationsRoutes, salesRoutes, documentRoutes, cashierDeskRoutes, barcodeRoutes, scaleRoutes, assistantRoutes, catalogRoutes, inventoryRoutes, partyRoutes, purchasingRoutes, mpesaRoutes, payoutRoutes, gatewayRoutes, etimsRoutes, timsRoutes, settingsRoutes, softwareUpdatesRoutes, syncSettingsRoutes, expenseRoutes, reportRoutes, hardwareRoutes, biometricRoutes, staffCardRoutes, hrRoutes, accountingRoutes, crmRoutes, loyaltyRoutes, onlineOrderRoutes, terminalRoutes, locationDeleteRoutes, ledgerRoutes, backupRoutes, fileRoutes, documentPdfRoutes]) {
     tenant.use(r);
   }
   v1.use(tenant);

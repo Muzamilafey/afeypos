@@ -329,6 +329,9 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const [endingShift, setEndingShift] = useState(false);
   const [startingShift, setStartingShift] = useState(false);
   const [customerOpen, setCustomerOpen] = useState(false);
+  const [cashierOrderOpen, setCashierOrderOpen] = useState(false);
+  const [cashierCustomerName, setCashierCustomerName] = useState('');
+  const [sendingCashierOrder, setSendingCashierOrder] = useState(false);
   const [lastSale, setLastSale] = useState<any>(null);
   const [error, setError] = useState<unknown>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -368,6 +371,8 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const [weighing, setWeighing] = useState<Product | null>(null);
   // Retail / Wholesale switch at the till, when the checkout rules allow it.
   const showWholesale = rules.pricing.wholesaleAtTill && caps.priceLists.includes('wholesale');
+  const cashierDeskEnabled = showWholesale && rules.pricing.cashierDeskAtWholesale;
+  const cashierOrderOnly = cashierDeskEnabled && cart.priceList === 'wholesale';
   // Supermarket-style product grid in the checkout page (Checkout rules > Show products as a grid).
   const gridMode = Boolean(rules.display?.productGrid);
   const logoFileId = me?.tenant.settings?.logoFileId as string | undefined;
@@ -541,7 +546,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   };
 
   // Keyboard: the till works without a mouse. Shortcuts act only when no window (payment, customer...) is open.
-  const anyOpen = Boolean(paying || panel || customerOpen || lastSale || removal || loyaltyOpen || voucherOpen || endingShift);
+  const anyOpen = Boolean(paying || panel || customerOpen || cashierOrderOpen || lastSale || removal || loyaltyOpen || voucherOpen || endingShift);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (anyOpen) return;
@@ -565,7 +570,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       if (key === 'F4') { e.preventDefault(); setCustomerOpen(true); return; }
       if (key === 'F5') { e.preventDefault(); openBrowse(); return; }
       if (key === 'F6') { e.preventDefault(); if (allowed('card')) pay('card'); return; }
-      if (key === 'F7') { e.preventDefault(); if (!cantPay && allowed('voucher')) setVoucherOpen(true); return; }
+      if (key === 'F7') { e.preventDefault(); if (!cashierOrderOnly && !cantPay && allowed('voucher')) setVoucherOpen(true); return; }
       if (key === 'F8') { e.preventDefault(); suspend(); return; }
       if (key === 'F9' || key === 'F12') { e.preventDefault(); pay('cash'); return; }
       if (key === 'F10') { e.preventDefault(); setPanel({ kind: 'more' }); return; }
@@ -614,8 +619,31 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
     };
   }, [cart.lines, totals, paying, lastSale]);
   useCustomerDisplayFeed(displayState);
-  const pay = (method: string) => cart.lines.length && !(needsAge && !cart.ageVerified) && setPaying(allowed(method) ? method : rules.paymentMethods[0]);
+  const pay = (method: string) => !cashierOrderOnly && cart.lines.length && !(needsAge && !cart.ageVerified) && setPaying(allowed(method) ? method : rules.paymentMethods[0]);
   const cantPay = !cart.lines.length || (needsAge && !cart.ageVerified);
+  const sendCashierOrder = async () => {
+    const name = cashierCustomerName.trim();
+    if (!name || sendingCashierOrder || !cart.lines.length) return;
+    setSendingCashierOrder(true);
+    try {
+      const r = await api<{ data: { number: string } }>('/cashier-orders', { body: {
+        tillId: till._id,
+        customerId: cart.customer?._id,
+        customerName: name,
+        priceList: 'wholesale',
+        couponCode: cart.couponCode || undefined,
+        cartDiscountCents: cart.cartDiscountCents,
+        lines: cart.lines.map((line) => ({ productId: line.product._id, unitCode: line.unitCode, qty: line.qty,
+          unitPriceCents: line.unitPriceCents !== line.quotedCents ? line.unitPriceCents : undefined,
+          discountCents: line.discountCents, serials: line.serials.length ? line.serials : undefined, prescriptionRef: line.prescriptionRef })),
+      } });
+      setCashierOrderOpen(false);
+      removeCart(active);
+      toast.success(`${r.data.number} sent to the cashier desk for ${name}`);
+      qc.invalidateQueries({ queryKey: ['cashier-orders'] });
+      searchRef.current?.focus();
+    } catch (e) { toast.error(e); } finally { setSendingCashierOrder(false); }
+  };
   // Main tiles: ways to pay and the sale's customer. Editing the sale is under More.
   const allTiles: { kind: PosTileKind; label: string; onClick: () => void; disabled?: boolean; hint?: string; title?: string; badge?: string }[] = [
     { kind: 'mpesa', label: 'M-Pesa payment', hint: 'F3', onClick: () => pay('mpesa'), disabled: cantPay || !has('mpesa'), title: has('mpesa') ? undefined : 'Turn on M-Pesa in Settings > Integrations' },
@@ -626,7 +654,10 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
     ...(rules.customer.phone !== 'off' ? [{ kind: 'customer' as const, label: cart.customer ? `Customer: ${cart.customer.name}` : 'Customer', onClick: () => setCustomerOpen(true), hint: 'F4', badge: cart.customer ? '✓' : undefined }] : []),
     { kind: 'hold', label: 'Hold sale', onClick: suspend, disabled: !cart.lines.length || !rules.items.holdAllowed, hint: 'F8', title: rules.items.holdAllowed ? undefined : 'Holding sales is turned off in Checkout rules' },
   ];
-  const tiles = allTiles.filter((t) => !['mpesa', 'cash', 'card', 'voucher'].includes(t.kind) || allowed(t.kind));
+  const tiles = allTiles.filter((t) => {
+    if (cashierOrderOnly && ['mpesa', 'cash', 'card', 'voucher', 'loyalty'].includes(t.kind)) return false;
+    return !['mpesa', 'cash', 'card', 'voucher'].includes(t.kind) || allowed(t.kind);
+  });
   // The owner's own icons, pictures, wording and colours (Settings > Till buttons).
   const buttonLooks = tillButtons;
   const more: { key: string; label: string; icon: string; tone: string; onClick: () => void; disabled?: boolean; count?: number; lock?: boolean }[] = [
@@ -826,7 +857,12 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
           </button>
         </div>
         {needsAge && <div className="card p-3 text-sm"><Checkbox label={`Customer is ${Math.max(...cart.lines.map((l) => l.product.minAge ?? 18))}+ (ID checked)`} checked={cart.ageVerified} onChange={(v) => update((c) => ({ ...c, ageVerified: v }))} /></div>}
+        {cashierDeskEnabled && cart.priceList === 'wholesale' && <button type="button" disabled={!cart.lines.length} onClick={() => { setCashierCustomerName(cart.customer?.name ?? ''); setCashierOrderOpen(true); }}
+          className="flex shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 font-bold text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+          <Icon name="doc" className="h-4 w-4" />Send order to cashier desk
+        </button>}
         <button type="button" aria-label={`Pay ${money(totals.total)}`} disabled={cantPay} onClick={() => setPaying('cash')}
+          style={cashierOrderOnly ? { display: 'none' } : undefined}
           className="group flex shrink-0 flex-col items-center justify-center gap-1.5 rounded-lg bg-brand-500 px-6 py-5 text-white shadow-lg shadow-brand-500/25 ring-4 ring-brand-500/20 transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:bg-brand-300 disabled:shadow-none disabled:ring-0 dark:disabled:bg-brand-800">
           <span className="text-2xl font-black uppercase tracking-wide 2xl:text-3xl">Finalize &amp; Pay</span>
           <span className="rounded-full bg-white/20 px-3 py-1 text-sm font-bold">F9 · {money(totals.total)}</span>
@@ -982,6 +1018,13 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
         else toast.info(`${c.name} added to the sale${c.loyaltyPoints ? '' : ': no points to spend yet'}`);
       }} />}
       {customerOpen && <CustomerPicker onClose={() => setCustomerOpen(false)} onPick={(c) => { setCustomerOpen(false); const next = { ...cart, customer: c, priceList: (c?.priceList as PriceListKey) && caps.priceLists.includes(c?.priceList as PriceListKey) ? (c!.priceList as PriceListKey) : cart.priceList }; requoteAll(next); }} />}
+      {cashierOrderOpen && <Modal open onClose={() => setCashierOrderOpen(false)} title="Send wholesale order to cashier desk" icon="doc" size="sm"
+        subtitle={`The cashier will see the customer name and collect ${money(totals.total)} at the cashier desk.`}
+        footer={<><Button variant="secondary" onClick={() => setCashierOrderOpen(false)}>Back</Button><Button loading={sendingCashierOrder} disabled={!cashierCustomerName.trim()} onClick={() => void sendCashierOrder()}>Send order</Button></>}>
+        <Field label="Customer name" hint="Enter the name the cashier should call when this order is ready for payment.">
+          <Input autoFocus value={cashierCustomerName} onChange={(e) => setCashierCustomerName(e.target.value)} maxLength={160} onKeyDown={(e) => { if (e.key === 'Enter' && cashierCustomerName.trim()) { e.preventDefault(); void sendCashierOrder(); } }} />
+        </Field>
+      </Modal>}
       {paying && (
         <PaymentModal cart={cart} total={totals.total} till={till} shift={shift} initialMethod={paying} initialVoucher={paying === 'voucher' ? voucherCode : undefined} onClose={() => setPaying(false)}
           onKeep={(checkout) => { const id = cart.id; setCarts((cs) => cs.map((c) => (c.id === id ? { ...c, checkout } : c))); }}

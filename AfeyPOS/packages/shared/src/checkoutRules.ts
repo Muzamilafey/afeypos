@@ -51,6 +51,8 @@ export interface CheckoutRules {
   pricing: {
     /** Show a Retail / Wholesale switch at checkout. Off: every sale is retail (or the customer's own price list). */
     wholesaleAtTill: boolean;
+    /** Allow wholesale orders to be sent to a separate cashier desk for payment. */
+    cashierDeskAtWholesale: boolean;
     /** Switching a sale to wholesale needs a supervisor's approval (sales.price.override). */
     wholesaleNeedsApproval: boolean;
     /** Products with a "wholesale from quantity" get the wholesale price on a line reaching that quantity. Off: retail only. */
@@ -118,6 +120,7 @@ export const PAYMENT_METHOD_OPTIONS: { key: string; label: string; hint?: string
 export const CASHIER_PAGE_OPTIONS: { key: string; label: string }[] = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'sales', label: 'Sales history' },
+  { key: 'cashierDesk', label: 'Cashier desk' },
   { key: 'returns', label: 'Returns' },
   { key: 'shifts', label: 'Shifts & cash' },
   { key: 'products', label: 'Products (view)' },
@@ -132,13 +135,13 @@ export const CHECKOUT_RULE_DEFAULTS: CheckoutRules = {
   discounts: { allowed: true, lineLimitBp: 1000, saleLimitBp: 1000, maxAmountCents: 0 },
   shifts: { required: true, minOpeningFloatCents: 0, blindClose: false, closeNeedsApproval: false, maxCashInDrawerCents: 0, oneOpenShiftPerCashier: true },
   mpesa: { watchTillPayments: true, autoComplete: true },
-  pricing: { wholesaleAtTill: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
+  pricing: { wholesaleAtTill: false, cashierDeskAtWholesale: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
   kra: { waitSeconds: 0, printUnsigned: true },
   security: { lockAfterMinutes: 0 },
   transfers: { approvalRequired: false },
   display: { productGrid: false },
   customer: { phone: 'both', createFromPhone: true, awardLoyalty: true, required: false },
-  cashierPages: CASHIER_PAGE_OPTIONS.map((p) => p.key),
+  cashierPages: CASHIER_PAGE_OPTIONS.filter((p) => p.key === 'cashierDesk').map((p) => p.key),
   paymentMethods: PAYMENT_METHOD_OPTIONS.map((p) => p.key),
 };
 
@@ -178,6 +181,7 @@ export function mergeCheckoutRules(saved: unknown, legacy: { requireOpenShift?: 
     },
     pricing: {
       wholesaleAtTill: bool(s.pricing?.wholesaleAtTill, d.pricing.wholesaleAtTill),
+      cashierDeskAtWholesale: bool(s.pricing?.cashierDeskAtWholesale, d.pricing.cashierDeskAtWholesale),
       wholesaleNeedsApproval: bool(s.pricing?.wholesaleNeedsApproval, d.pricing.wholesaleNeedsApproval),
       wholesaleByQuantity: bool(s.pricing?.wholesaleByQuantity, d.pricing.wholesaleByQuantity),
       roundToWholeShilling: bool(s.pricing?.roundToWholeShilling, d.pricing.roundToWholeShilling),

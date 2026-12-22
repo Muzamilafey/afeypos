@@ -130,6 +130,7 @@ export function CheckoutRulesPage() {
         <Card title={<span className="flex items-center gap-2"><Icon name="tag" className="h-4 w-4 text-amber-500" />Retail or wholesale</span>}>
           <div className="divide-y divide-ink-100 dark:divide-ink-800">
             <Toggle label="Enable wholesale mode at checkout" help="On: cashiers can switch a sale between retail and wholesale prices, and Stocktaking shows a wholesale price column that staff with price permission can update. Products without a wholesale price stay at retail. Customers assigned to wholesale pricing keep their prices either way." checked={rules.pricing.wholesaleAtTill} onChange={(v) => set('pricing', { wholesaleAtTill: v })} />
+            {rules.pricing.wholesaleAtTill && <Toggle label="Take wholesale payment at the cashier desk" help="On: the person placing a wholesale order sends it to the cashier desk, where the cashier collects payment. Off: the person placing the order pays in POS." checked={rules.pricing.cashierDeskAtWholesale} onChange={(v) => set('pricing', { cashierDeskAtWholesale: v })} />}
             <Toggle label="Wholesale price from a quantity" help="Products with a 'wholesale from quantity' get their wholesale price by themselves when one line reaches it (e.g. 12 or more). Off: retail price whatever the quantity." checked={rules.pricing.wholesaleByQuantity} onChange={(v) => set('pricing', { wholesaleByQuantity: v })} />
             {rules.pricing.wholesaleAtTill && <Toggle label="Wholesale needs a supervisor" help="A supervisor approves wholesale sales on the till (staff card + PIN, fingerprint or email + PIN)." checked={rules.pricing.wholesaleNeedsApproval} onChange={(v) => set('pricing', { wholesaleNeedsApproval: v })} />}
             <Toggle label="Round the total to the nearest whole shilling" help="The payable is rounded to the nearest 1 shilling (e.g. 99.90 becomes 100.00, 100.30 becomes 100.00). The difference is recorded as rounding. Useful where cents are not used and for M-Pesa, which takes whole shillings." checked={rules.pricing.roundToWholeShilling ?? false} onChange={(v) => set('pricing', { roundToWholeShilling: v })} />
@@ -161,7 +162,7 @@ export function CheckoutRulesPage() {
         </Card>
 
         <Card title={<span className="flex items-center gap-2"><Icon name="lock" className="h-4 w-4 text-sky-500" />Pages cashiers can open</span>}>
-          <p className="mb-2 text-xs text-ink-500">For users whose only role is <b>Cashier</b>. Checkout always stays. Their permissions still decide what they can change on each page.</p>
+          <p className="mb-2 text-xs text-ink-500">For users whose only role is <b>Cashier</b>. Checkout always stays. Sales history is off by default; turn it on here and assign <b>See own sales</b> under Roles &amp; permissions if a cashier needs it.</p>
           <div className="grid gap-1.5 sm:grid-cols-2">
             {CASHIER_PAGE_OPTIONS.map((p) => (
               <label key={p.key} className={cx('flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition', pageOn(p.key) ? 'border-brand-300 bg-brand-50/60 dark:border-brand-500/40 dark:bg-brand-500/10' : 'border-ink-200 dark:border-ink-700')}>
