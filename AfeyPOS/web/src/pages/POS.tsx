@@ -30,17 +30,17 @@ const fiscalStatusOf = (sale: any) => sale?.tims?.status ? `tims:${sale.tims.sta
 const fiscalWaitingOnSale = (sale: any) => FISCAL_WAITING.includes(sale?.tims?.status) || FISCAL_WAITING.includes(sale?.etims?.status);
 import { openCustomerDisplay, useCustomerDisplayFeed, type DisplayState } from './CustomerDisplay';
 
-interface Product {
+export interface Product {
   _id: string; name: string; sku: string; baseUnit: string; units: { code: string; name: string; factor: number }[]; prices: Record<string, number | undefined>;
   type?: 'stock' | 'service' | 'non_stock'; trackStock?: boolean;
   taxRateBp: number | null; soldByWeight?: boolean; trackSerials: boolean; trackBatches: boolean; allowFractional: boolean; requiresPrescription: boolean; ageRestricted: boolean; minAge?: number; categoryId?: string; stock?: { qty: number }; attributes?: Record<string, string | undefined>; images?: string[];
 }
-interface Line { __approved?: boolean; key: string; product: Product; unitCode: string; qty: number; unitPriceCents: number; quotedCents: number; discountCents: number; serials: string[]; prescriptionRef?: string; promotion?: boolean; wholesaleQty?: boolean }
-interface Cart { id: string; label: string; lines: Line[]; customer: { _id: string; name: string; priceList?: string; balanceCents?: number; creditLimitCents?: number; loyaltyPoints?: number; kind?: string } | null; priceList: PriceListKey; cartDiscountCents: number; couponCode: string; ageVerified: boolean; salesDocumentId?: string;
+export interface Line { __approved?: boolean; key: string; product: Product; unitCode: string; qty: number; unitPriceCents: number; quotedCents: number; discountCents: number; serials: string[]; prescriptionRef?: string; promotion?: boolean; wholesaleQty?: boolean }
+export interface Cart { id: string; label: string; lines: Line[]; customer: { _id: string; name: string; priceList?: string; balanceCents?: number; creditLimitCents?: number; loyaltyPoints?: number; kind?: string } | null; priceList: PriceListKey; cartDiscountCents: number; couponCode: string; ageVerified: boolean; salesDocumentId?: string;
   cashierDeskOrder?: boolean;
   /** Payments taken for this sale that was not completed (e.g. Back pressed after M-Pesa confirmed), and an M-Pesa prompt still waiting. */
   checkout?: { payments: Payment[]; pendingIntentId?: string } }
-interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
+export interface Payment { method: string; amountCents: number; tenderedCents?: number; reference?: string; paymentIntentId?: string; terminalTransactionId?: string; label?: string }
 interface EtimsSigningDevice { id: string; name: string; system: 'tims' | 'etims'; mode: string; environment: string; serial?: string; isDefault: boolean; initialised: boolean }
 
 function etimsDevicesQuery(tillId: string) {
@@ -1246,7 +1246,7 @@ function LoyaltyCardModal({ onClose, onFound }: { onClose: () => void; onFound: 
   );
 }
 
-function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher, onClose, onDone, onKeep }: { cart: Cart; total: number; till: { _id: string }; shift: any; initialMethod?: string; initialVoucher?: string; onClose: () => void; onDone: (sale: any) => void; onKeep: (checkout: Cart['checkout']) => void }) {
+export function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher, onClose, onDone, onKeep }: { cart: Cart; total: number; till: { _id: string }; shift: any; initialMethod?: string; initialVoucher?: string; onClose: () => void; onDone: (sale: any) => void; onKeep: (checkout: Cart['checkout']) => void }) {
   const { has, can, me } = useAuth();
   const terminals: { name: string; bank: string; terminalId: string }[] = me?.tenant.settings?.cardTerminals ?? [];
   const [voucher, setVoucher] = useState<{ code: string; info: any | null }>({ code: initialVoucher ?? '', info: null });
@@ -1318,9 +1318,21 @@ function PaymentModal({ cart, total, till, shift, initialMethod, initialVoucher,
   useRealtime('payment.updated', (p) => { if (stk && p.id === stk.id) setStk(p); }, [stk?.id]);
   useEffect(() => {
     if (!stk || stk.status !== 'pending') return;
-    const t = setInterval(async () => { try { setStk((await api<{ data: any }>(`/payments/intents/${stk.id}`)).data); } catch { /* keep waiting */ } }, 3000);
-    return () => clearInterval(t);
-  }, [stk]);
+    const id = stk.id;
+    const delay = (stk.provider ?? 'mpesa') === 'mpesa' ? 1000 : 3000;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const latest = (await api<{ data: any }>(`/payments/intents/${id}`)).data;
+        if (active) setStk((current: any) => current?.id === id && current.status !== 'pending' ? current : latest);
+      } catch { /* realtime and the next poll can still confirm it */ }
+      if (active) timer = setTimeout(poll, delay);
+    };
+    // Check immediately, then poll without overlapping requests while realtime delivers confirmations instantly.
+    void poll();
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [stk?.id, stk?.status, stk?.provider]);
   // A Till payment matched by amount waits for the cashier's "Continue" (it may be another customer's).
   const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
   const confirmedNow = useRef<string | null>(null);

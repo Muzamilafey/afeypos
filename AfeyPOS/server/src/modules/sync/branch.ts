@@ -19,6 +19,8 @@ import { processRemoteStockRequests } from '../inventory/remote.js';
 import { afterTransferReplicated, applyRecord, fromWire, mergePartyBalance, toWire } from './apply.js';
 import { STOCK_REPLICA_MODELS, downSpecs, specFor, upSpecs, type SyncSpec } from './spec.js';
 import { keyFingerprint, SYNC_PROTOCOL } from './hq.js';
+import { presentIntent } from '../payments/intents.js';
+import { emitToTenant } from '../../realtime/socket.js';
 
 const PAGE = 200;
 const settleMs = () => Number(process.env.SYNC_SETTLE_MS ?? 5000);
@@ -149,6 +151,50 @@ async function mpesaRelay(tenantId: Types.ObjectId) {
   if (r.next) await saveCursor('down:mpesa-relay', r.next, null);
 }
 
+// The scheduled full sync and the M-Pesa fast path share this cursor. Serialize relay handling so a callback
+// cannot be applied twice when a payment arrives during a longer full sync round.
+let relayCurrent: Promise<void> | null = null;
+function mpesaRelayOnce(tenantId: Types.ObjectId) {
+  relayCurrent ??= mpesaRelay(tenantId).finally(() => { relayCurrent = null; });
+  return relayCurrent;
+}
+
+let priorityCurrent: Promise<void> | null = null;
+/** Push and pull only active M-Pesa payments; this never waits for a full catalog or inventory sync. */
+export function syncMpesaPriority(): Promise<void> {
+  if (env().DEPLOYMENT_MODE !== 'branch' || !env().SYNC_ENABLED || !hqUrl() || !env().SYNC_TOKEN) return Promise.resolve();
+  priorityCurrent ??= runMpesaPriority().finally(() => { priorityCurrent = null; });
+  return priorityCurrent;
+}
+
+async function runMpesaPriority() {
+  const active = await PaymentIntent.collection.find({
+    status: 'pending', source: { $in: ['c2b', 'stk'] }, createdAt: { $gt: new Date(Date.now() - 30 * 60_000) },
+  }).sort({ updatedAt: 1 }).limit(100).toArray();
+  if (!active.length) return;
+
+  const tenantId = active[0]!.tenantId as Types.ObjectId;
+  const r = await hq<{ docs: any[] }>('/mpesa-priority', { method: 'POST', body: { intents: active } });
+  await runInTenant(tenantId, async () => {
+    const spec = specFor('paymentintents')!;
+    for (const doc of r.docs) {
+      const current = await PaymentIntent.collection.findOne({ _id: doc._id }, { projection: { status: 1, updatedAt: 1 } });
+      let incoming = doc;
+      let applied: { outcome: string };
+      if (current?.status === 'pending' && doc.status !== 'pending' && new Date(doc.updatedAt).getTime() < new Date(current.updatedAt).getTime()) {
+        // A terminal HQ result wins even if the two server clocks differ; make it newer locally for normal sync too.
+        incoming = { ...doc, updatedAt: new Date(Math.max(Date.now(), new Date(current.updatedAt).getTime() + 1)) };
+        const result = await PaymentIntent.collection.replaceOne({ _id: doc._id, status: 'pending' }, incoming);
+        applied = { outcome: result.modifiedCount ? 'applied' : 'unchanged' };
+      } else {
+        applied = await applyRecord(spec, incoming, 'branch', env().BRANCH_CODE);
+      }
+      if (applied.outcome === 'applied') emitToTenant(tenantId, 'payment.updated', presentIntent(incoming));
+    }
+    await mpesaRelayOnce(tenantId);
+  });
+}
+
 async function pendingUp(tenantId: Types.ObjectId) {
   let n = 0;
   for (const spec of upSpecs()) {
@@ -198,7 +244,7 @@ async function runRound(): Promise<SyncRunReport> {
       await processRemoteStockRequests().catch((err) => logger.warn({ err: err?.message }, 'remote stock requests failed'));
       for (const m of STOCK_REPLICA_MODELS) await pull(specFor(m.collection.collectionName)!, report, { key: `replica:${m.collection.collectionName}` });
       await tombstones();
-      await mpesaRelay(tenantId);
+      await mpesaRelayOnce(tenantId);
       await hq('/report', { method: 'POST', body: { pendingUp: await pendingUp(tenantId), lastError: '', version: process.env.npm_package_version ?? '' } }).catch(() => undefined);
     });
     report.ok = true;
@@ -229,14 +275,11 @@ export function startBranchSync() {
   const tick = () => void syncOnce().catch(() => undefined);
   setTimeout(tick, 2000);
   timer = setInterval(tick, every);
-  // While a till waits for an M-Pesa payment (Paybill/Till or a prompt), sync every few seconds: Safaricom
-  // confirms at head office, and the till should see it quickly. Ends by itself when nothing is waiting.
+  // M-Pesa gets a dedicated one-second push/pull path while a payment is pending. It does not wait for
+  // product, stock, or other collections in the full sync round.
   fastTimer = setInterval(() => {
-    if (current) return;
-    void PaymentIntent.collection.countDocuments({ status: 'pending', source: { $in: ['c2b', 'stk'] } }, { limit: 1 })
-      .then((n) => (n ? syncOnce() : undefined))
-      .catch(() => undefined);
-  }, 5000);
+    void syncMpesaPriority().catch((err) => logger.debug({ err }, 'priority M-Pesa sync failed'));
+  }, 1000);
 }
 let fastTimer: NodeJS.Timeout | null = null;
 export function stopBranchSync() {

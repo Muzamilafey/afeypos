@@ -55,7 +55,7 @@ export const hqSyncRoutes = Router();
 // other /sync routes (such as the cashier's status indicator) must continue to
 // the authenticated sync settings router instead of failing with NOT_HQ.
 hqSyncRoutes.use((req, res, next) => {
-  const protocolRoutes = new Set(['GET /hello', 'POST /push', 'GET /pull', 'POST /mpesa-claim']);
+  const protocolRoutes = new Set(['GET /hello', 'POST /push', 'GET /pull', 'POST /mpesa-claim', 'POST /mpesa-priority']);
   if (!protocolRoutes.has(`${req.method} ${req.path}`)) return next();
   return syncAuth(req, res, next);
 });
@@ -109,6 +109,47 @@ hqSyncRoutes.post('/push', async (req, res) => {
   if (parties.length) await recomputeBalances(parties);
   await Branch.updateOne({ _id: b.branchId }, { $set: { 'sync.lastPushAt': new Date() } }, { timestamps: false });
   send(res, { results });
+});
+
+/**
+ * Fast path for an active M-Pesa checkout. It copies only the branch's pending M-Pesa intents to HQ,
+ * immediately matches any payment HQ has already received, then returns the latest state of those intents.
+ * The regular sync round still handles the rest of the branch data on its normal schedule.
+ */
+hqSyncRoutes.post('/mpesa-priority', express.json(), async (req: Request, res) => {
+  const b = req.syncBranch!;
+  const body = readWire<{ intents?: any[] }>(req.body);
+  const intents = Array.isArray(body.intents) ? body.intents : [];
+  if (intents.length > 100) throw badRequest('Send no more than 100 active M-Pesa payments');
+  const spec = specFor('paymentintents')!;
+  const ids: Types.ObjectId[] = [];
+
+  for (const doc of intents) {
+    if (!doc?._id || !Types.ObjectId.isValid(doc._id)) throw badRequest('Invalid M-Pesa payment id');
+    if (String(doc.tenantId) !== String(req.tenant!._id)) throw forbidden('Payment belongs to another business');
+    if (!['stk', 'c2b'].includes(doc.source) || doc.status !== 'pending') throw badRequest('Only pending M-Pesa payments can use the priority sync');
+    if (spec.owner && !spec.owner(doc, b)) throw forbidden('Payment belongs to another branch');
+    const id = new Types.ObjectId(doc._id);
+    ids.push(id);
+
+    const here = await PaymentIntent.collection.findOne({ _id: id }, { projection: { status: 1 } });
+    if (here?.status === 'succeeded') {
+      // Do not let a pending branch copy replace a payment that HQ has already confirmed.
+      await PaymentIntent.collection.updateOne({ _id: id }, { $set: { updatedAt: new Date() } });
+      continue;
+    }
+    await applyRecord(spec, doc, 'hq', b.code);
+    if (doc.awaiting === 'expected') {
+      const expected = await PaymentIntent.findById(id);
+      if (expected) await matchExpectedToReceived(expected).catch(() => false);
+    }
+  }
+
+  const scope = spec.downFilter?.(b) ?? { branchId: new Types.ObjectId(b.branchId) };
+  const docs = ids.length
+    ? await PaymentIntent.collection.find({ $and: [{ _id: { $in: ids } }, { tenantId: req.tenant!._id }, scope] }).toArray()
+    : [];
+  send(res, { docs });
 });
 
 /** HQ -> branch: the next page of one collection after the branch's cursor. */

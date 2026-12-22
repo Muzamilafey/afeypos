@@ -1,6 +1,6 @@
 import { type PriceListKey } from '@afeypos/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useState } from 'react';
 import { api, newRequestId } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useLocations } from '../../lib/hooks';
@@ -8,6 +8,7 @@ import { dateTime, money } from '../../lib/format';
 import { getWorkstation } from '../../lib/workstation';
 import { Button, EmptyState, Loading, PageHeader, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
+import { PaymentModal, type Cart } from '../POS';
 
 interface CashierOrder {
   _id: string;
@@ -27,9 +28,12 @@ interface CashierOrder {
 export function CashierDeskPage() {
   const { me } = useAuth();
   const locations = useLocations();
-  const nav = useNavigate();
   const toast = useToast();
   const qc = useQueryClient();
+  const tillId = getWorkstation().tillId;
+  const shift = useQuery({ queryKey: ['shift', tillId], queryFn: () => api<{ data: any }>('/shifts/current', { query: { tillId } }).then((r) => r.data), enabled: Boolean(tillId) });
+  const [paymentCart, setPaymentCart] = useState<Cart | null>(null);
+  const [paymentTotal, setPaymentTotal] = useState(0);
   const pricingRules = me?.tenant.checkoutRules?.pricing;
   const enabled = Boolean(pricingRules?.cashierDeskAtTill || (pricingRules?.wholesaleAtTill && pricingRules.cashierDeskAtWholesale && me?.capabilities.priceLists.includes('wholesale')));
   const orders = useQuery({
@@ -40,25 +44,22 @@ export function CashierDeskPage() {
   });
 
   const takePayment = (order: CashierOrder) => {
-    const tillId = getWorkstation().tillId;
     const till = locations.data?.tills.find((t) => t._id === tillId && t.active);
     if (!till) {
-      toast.info('Open Checkout on this computer and choose an active till first');
-      nav('/pos');
+      toast.info('Choose an active till on this computer before taking payment');
       return;
     }
     if (till.branchId !== order.branchId || till.warehouseId !== order.warehouseId) {
-      toast.info('Choose a till in the same branch and stock location as this order');
-      nav('/pos');
+      toast.info('This order must be paid at a till in the same branch and stock location');
       return;
     }
     try {
       const key = `afey.carts.${till._id}`;
       const carts = JSON.parse(localStorage.getItem(key) ?? '[]');
       if (!Array.isArray(carts)) throw new Error('The saved checkout carts could not be read');
-      const cartId = newRequestId();
-      carts.push({
-        id: cartId, label: order.number,
+      const saved = carts.find((c: any) => c?.cashierDeskOrder && c.salesDocumentId === order._id);
+      const cart: Cart = {
+        id: saved?.id ?? newRequestId(), label: order.number,
         lines: order.lines.map((line) => ({
           key: newRequestId(),
           product: {
@@ -71,22 +72,49 @@ export function CashierDeskPage() {
           unitCode: line.unitCode, qty: line.qty, unitPriceCents: line.unitPriceCents, quotedCents: line.unitPriceCents,
           discountCents: line.discountCents ?? 0, serials: line.serials ?? [], prescriptionRef: line.prescriptionRef,
         })),
-        customer: order.customerId ? { _id: order.customerId, name: order.customerName } : null,
+        customer: order.customerId ? { _id: order.customerId, name: order.customerName ?? 'Customer' } : null,
         priceList: order.priceList, cartDiscountCents: order.cartDiscountCents ?? 0, couponCode: order.couponCode ?? '', ageVerified: false,
-        salesDocumentId: order._id, cashierDeskOrder: true,
-      });
-      localStorage.setItem(key, JSON.stringify(carts));
-      nav(`/pos?takePayment=${encodeURIComponent(cartId)}`);
+        salesDocumentId: order._id, cashierDeskOrder: true, checkout: saved?.checkout,
+      };
+      localStorage.setItem(key, JSON.stringify(saved ? carts.map((c: any) => c?.id === saved.id ? cart : c) : [...carts, cart]));
+      setPaymentCart(cart);
+      setPaymentTotal(order.totalCents);
     } catch (error) {
       toast.error(error);
     }
+  };
+
+  const keepPayment = (checkout: Cart['checkout']) => {
+    setPaymentCart((cart) => cart ? { ...cart, checkout } : cart);
+    const till = locations.data?.tills.find((t) => t._id === tillId);
+    if (!till || !paymentCart) return;
+    try {
+      const key = `afey.carts.${till._id}`;
+      const carts = JSON.parse(localStorage.getItem(key) ?? '[]');
+      if (Array.isArray(carts)) localStorage.setItem(key, JSON.stringify(carts.map((c: any) => c?.id === paymentCart.id ? { ...c, checkout } : c)));
+    } catch { /* the current payment remains available in this panel */ }
+  };
+
+  const paymentDone = (sale: any) => {
+    const till = locations.data?.tills.find((t) => t._id === tillId);
+    if (till && paymentCart) {
+      try {
+        const key = `afey.carts.${till._id}`;
+        const carts = JSON.parse(localStorage.getItem(key) ?? '[]');
+        if (Array.isArray(carts)) localStorage.setItem(key, JSON.stringify(carts.filter((c: any) => c?.id !== paymentCart.id)));
+      } catch { /* completed order is already recorded by the server */ }
+    }
+    setPaymentCart(null);
+    toast.success(`${sale.number} paid successfully`);
+    void qc.invalidateQueries({ queryKey: ['cashier-orders'] });
+    void qc.invalidateQueries({ queryKey: ['shift', tillId] });
   };
 
   if (!enabled) return <EmptyState title="Cashier desk is turned off" icon="lock">Enable the cashier desk in Settings → Checkout rules.</EmptyState>;
   if (orders.isLoading || locations.isLoading) return <Loading />;
 
   return <div>
-    <PageHeader title="Cashier desk" subtitle="Orders waiting for payment. Select an order to collect payment in Checkout."
+    <PageHeader title="Cashier desk" subtitle="Orders waiting for payment. Take payment here at the cashier desk."
       actions={<Button variant="secondary" loading={orders.isFetching} onClick={() => void qc.invalidateQueries({ queryKey: ['cashier-orders'] })}><Icon name="refresh" className="h-4 w-4" />Refresh</Button>} />
     {orders.error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">Could not load cashier orders. Refresh the page to try again.</div>}
     {!orders.data?.length ? <EmptyState title="No orders waiting" icon="check">Orders sent to the cashier desk will appear here.</EmptyState> :
@@ -103,5 +131,6 @@ export function CashierDeskPage() {
           </div>
         </article>)}
       </div>}
+    {paymentCart && tillId && <PaymentModal cart={paymentCart} total={paymentTotal} till={{ _id: tillId }} shift={shift.data} onClose={() => setPaymentCart(null)} onDone={paymentDone} onKeep={keepPayment} />}
   </div>;
 }
