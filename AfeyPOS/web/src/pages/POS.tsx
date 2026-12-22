@@ -1857,7 +1857,7 @@ function TillLock({ name, onUnlocked }: { name: string; onUnlocked: () => void }
   );
 }
 
-function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: string; onClose: () => void }) {
+export function ReceiptModal({ sale: initial, tillId, onClose }: { sale: any; tillId: string; onClose: () => void }) {
   const toast = useToast();
   const { has } = useAuth();
   const [to, setTo] = useState('');

@@ -8,7 +8,7 @@ import { dateTime, money } from '../../lib/format';
 import { getWorkstation } from '../../lib/workstation';
 import { Button, EmptyState, Loading, PageHeader, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
-import { PaymentModal, type Cart } from '../POS';
+import { PaymentModal, ReceiptModal, type Cart } from '../POS';
 
 interface CashierOrder {
   _id: string;
@@ -34,6 +34,7 @@ export function CashierDeskPage() {
   const shift = useQuery({ queryKey: ['shift', tillId], queryFn: () => api<{ data: any }>('/shifts/current', { query: { tillId } }).then((r) => r.data), enabled: Boolean(tillId) });
   const [paymentCart, setPaymentCart] = useState<Cart | null>(null);
   const [paymentTotal, setPaymentTotal] = useState(0);
+  const [receiptSale, setReceiptSale] = useState<any>(null);
   const pricingRules = me?.tenant.checkoutRules?.pricing;
   const enabled = Boolean(pricingRules?.cashierDeskAtTill || (pricingRules?.wholesaleAtTill && pricingRules.cashierDeskAtWholesale && me?.capabilities.priceLists.includes('wholesale')));
   const orders = useQuery({
@@ -105,7 +106,7 @@ export function CashierDeskPage() {
       } catch { /* completed order is already recorded by the server */ }
     }
     setPaymentCart(null);
-    toast.success(`${sale.number} paid successfully`);
+    setReceiptSale(sale);
     void qc.invalidateQueries({ queryKey: ['cashier-orders'] });
     void qc.invalidateQueries({ queryKey: ['shift', tillId] });
   };
@@ -132,5 +133,6 @@ export function CashierDeskPage() {
         </article>)}
       </div>}
     {paymentCart && tillId && <PaymentModal cart={paymentCart} total={paymentTotal} till={{ _id: tillId }} shift={shift.data} onClose={() => setPaymentCart(null)} onDone={paymentDone} onKeep={keepPayment} />}
+    {receiptSale && tillId && <ReceiptModal sale={receiptSale} tillId={tillId} onClose={() => setReceiptSale(null)} />}
   </div>;
 }
