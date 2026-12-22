@@ -12,6 +12,14 @@ export const fromWire = <T = any>(text: string): T => EJSON.parse(text, { relaxe
 
 export type ApplyOutcome = 'applied' | 'unchanged' | 'stale' | 'conflict';
 
+export async function recordSyncConflict(input: { side: 'hq' | 'branch'; branchCode?: string; collectionName: string; docId?: unknown; reason: string }) {
+  await SyncConflict.updateOne(
+    { side: input.side, branchCode: input.branchCode, collectionName: input.collectionName, docId: input.docId, resolved: false },
+    { $setOnInsert: { ...input, at: new Date() } },
+    { upsert: true },
+  );
+}
+
 /**
  * Replaces the local copy if the incoming one is at least as new (by the spec's timestamp field).
  * Uses the native driver so the record is stored exactly as received (ids, dates, fields).
@@ -19,19 +27,67 @@ export type ApplyOutcome = 'applied' | 'unchanged' | 'stale' | 'conflict';
 export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch', branchCode?: string): Promise<{ outcome: ApplyOutcome; previous?: any }> {
   const coll = spec.model.collection;
   const t = doc[spec.field] ?? new Date(0);
-  const previous = await coll.findOne({ _id: doc._id });
-  if (previous && previous[spec.field] && previous[spec.field] > t) return { outcome: 'stale', previous };
+  const fiscalState = side === 'hq' && coll.collectionName === 'fiscaldevicestates';
+  const fiscalKey = fiscalState ? { tenantId: doc.tenantId, configId: doc.configId, origin: doc.origin } : undefined;
+  const previous = (fiscalKey ? await coll.findOne(fiscalKey) : null) ?? await coll.findOne({ _id: doc._id });
+  if (previous && previous[spec.field] && previous[spec.field] > t) {
+    await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
+    return { outcome: 'stale', previous };
+  }
   try {
-    const r = await coll.replaceOne({ _id: doc._id }, doc, { upsert: true }).catch(async (err: any) => {
+    const replaceFiscalState = async (existing: any) => {
+      const next = { ...doc, _id: existing?._id ?? doc._id };
+      // A fiscal device lease belongs to the server that currently owns the device. Do not replicate a
+      // branch worker's lock into HQ while syncing its health state.
+      if (existing) {
+        for (const key of ['lockUntil', 'lockHolder']) {
+          if (existing[key] === undefined) delete next[key];
+          else next[key] = existing[key];
+        }
+      } else {
+        delete next.lockUntil;
+        delete next.lockHolder;
+      }
+      return coll.replaceOne({ _id: next._id }, next, { upsert: true });
+    };
+    let r;
+    if (fiscalKey) {
+      try {
+        r = await replaceFiscalState(previous);
+      } catch (err: any) {
+        if (err?.code !== 11000) throw err;
+        // Two initial health reports can race to create the same (config, origin) row.
+        const raced = await coll.findOne(fiscalKey);
+        if (!raced) throw err;
+        if (raced[spec.field] && raced[spec.field] > t) {
+          await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
+          return { outcome: 'stale', previous: raced };
+        }
+        r = await replaceFiscalState(raced);
+      }
+    } else {
+      r = await coll.replaceOne({ _id: doc._id }, doc, { upsert: true }).catch(async (err: any) => {
       // Head-office data (e.g. units "pc", "kg") also created locally before the first download: same code, other id.
       // On a branch, head office's record is the real one, so the local copy gives way.
       if (side !== 'branch' || err?.code !== 11000 || !err.keyValue) throw err;
       await coll.deleteMany({ ...err.keyValue, _id: { $ne: doc._id } });
       return coll.replaceOne({ _id: doc._id }, doc, { upsert: true });
-    });
-    return { outcome: r.upsertedCount || r.modifiedCount ? 'applied' : 'unchanged', previous };
+      });
+    }
+    const outcome = r.upsertedCount || r.modifiedCount ? 'applied' : 'unchanged';
+    await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
+    return { outcome, previous };
   } catch (err: any) {
-    await SyncConflict.create({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, reason: String(err?.message ?? err).slice(0, 500) });
+    let reason = String(err?.message ?? err).slice(0, 500);
+    if (side === 'hq' && coll.collectionName === 'sales' && err?.code === 11000 && doc.clientRequestId) {
+      const duplicate = await coll.findOne({ tenantId: doc.tenantId, number: doc.number });
+      if (duplicate?.clientRequestId === doc.clientRequestId) {
+        await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });
+        return { outcome: 'unchanged', previous: duplicate };
+      }
+      if (duplicate) reason = `Receipt ${doc.number} is already assigned to sale ${duplicate._id} (${duplicate.totalCents ?? '?'} cents, ${duplicate.completedAt?.toISOString?.() ?? 'time unavailable'}). Incoming branch sale ${doc._id} was not applied; review both records before changing a receipt number.`;
+    }
+    await recordSyncConflict({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, reason: reason.slice(0, 500) });
     return { outcome: 'conflict', previous };
   }
 }

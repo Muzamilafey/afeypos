@@ -11,7 +11,7 @@
  */
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
-import { PaymentIntent, SyncCursor, Tenant } from '../../models/index.js';
+import { Counter, PaymentIntent, SyncCursor, Tenant } from '../../models/index.js';
 import { runInTenant, runAsPlatform } from '../../lib/context.js';
 import { logger } from '../../lib/logger.js';
 import { invalidateOwnership } from './ownership.js';
@@ -31,6 +31,7 @@ export interface SyncRunReport {
   ok: boolean;
   pushed: Record<string, number>;
   pulled: Record<string, number>;
+  failed: Record<string, number>;
   error?: string;
 }
 
@@ -94,9 +95,12 @@ async function push(spec: SyncSpec, tenantId: Types.ObjectId, report: SyncRunRep
     if (!docs.length) return;
     const r = await hq<{ results: { id: string; outcome: string }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
     logger.debug({ collection: name, sent: docs.length }, 'sync push page');
-    const rejected = r.results.filter((x) => x.outcome.startsWith('rejected'));
-    if (rejected.length) logger.warn({ collection: name, rejected: rejected.length }, 'HQ rejected records from this branch');
-    report.pushed[name] = (report.pushed[name] ?? 0) + docs.length;
+    const rejected = r.results.filter((x) => x.outcome === 'conflict' || x.outcome.startsWith('rejected'));
+    if (rejected.length) {
+      logger.warn({ collection: name, rejected: rejected.length }, 'HQ could not apply records from this branch');
+      report.failed[name] = (report.failed[name] ?? 0) + rejected.length;
+    }
+    report.pushed[name] = (report.pushed[name] ?? 0) + r.results.length - rejected.length;
     const last = docs.at(-1)!;
     await saveCursor(key, last[f], last._id);
     if (docs.length < PAGE) return;
@@ -219,9 +223,9 @@ async function runRound(): Promise<SyncRunReport> {
   if (e.DEPLOYMENT_MODE !== 'branch') throw new Error('Only branch servers sync with head office');
   if (!hqUrl() || !e.SYNC_TOKEN) throw new Error('Set SYNC_HQ_URL and SYNC_TOKEN in server/.env');
   state.running = true;
-  const report: SyncRunReport = { startedAt: new Date(), ok: false, pushed: {}, pulled: {} };
+  const report: SyncRunReport = { startedAt: new Date(), ok: false, pushed: {}, pulled: {}, failed: {} };
   try {
-    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; keyFingerprint: string }>('/hello');
+    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; sequenceHighWater?: { sale?: number }; keyFingerprint: string }>('/hello');
     state.online = true;
     if (hello.protocol !== SYNC_PROTOCOL) throw new Error(`HQ uses sync protocol ${hello.protocol}; update this server`);
     if (hello.keyFingerprint !== keyFingerprint()) throw new Error('ENCRYPTION_KEY differs from head office; copy HQ’s ENCRYPTION_KEY into this server’s .env');
@@ -231,6 +235,9 @@ async function runRound(): Promise<SyncRunReport> {
     if (!local) await runAsPlatform(() => Tenant.collection.insertOne(hello.business));
     const tenantId = hello.business._id as Types.ObjectId;
     await runInTenant(tenantId, async () => {
+      if (hello.sequenceHighWater?.sale) {
+        await Counter.updateOne({ key: 'sale' }, { $max: { seq: hello.sequenceHighWater.sale } }, { upsert: true });
+      }
       for (const spec of downSpecs().filter((s) => s.dir === 'down')) await pull(spec, report);
       invalidateOwnership();
       const seeded = await SyncCursor.exists({ key: 'seed:own-stock' });
@@ -245,10 +252,13 @@ async function runRound(): Promise<SyncRunReport> {
       for (const m of STOCK_REPLICA_MODELS) await pull(specFor(m.collection.collectionName)!, report, { key: `replica:${m.collection.collectionName}` });
       await tombstones();
       await mpesaRelayOnce(tenantId);
-      await hq('/report', { method: 'POST', body: { pendingUp: await pendingUp(tenantId), lastError: '', version: process.env.npm_package_version ?? '' } }).catch(() => undefined);
+      const failedCount = Object.values(report.failed).reduce((sum, n) => sum + n, 0);
+      if (failedCount) report.error = `${failedCount} branch record${failedCount === 1 ? '' : 's'} could not be applied at head office. Review sync conflicts, fix the cause, then resend branch records.`;
+      const syncReport = await hq<{ attentionCount: number }>('/report', { method: 'POST', body: { pendingUp: (await pendingUp(tenantId)) + failedCount, lastError: report.error ?? '', version: process.env.npm_package_version ?? '' } });
+      if (!report.error && syncReport.attentionCount) report.error = `${syncReport.attentionCount} branch record${syncReport.attentionCount === 1 ? '' : 's'} still need sync attention at head office.`;
     });
-    report.ok = true;
-    state.lastSuccessAt = new Date();
+    report.ok = !report.error;
+    if (report.ok) state.lastSuccessAt = new Date();
   } catch (err: any) {
     const cause = err?.cause ? ` ${err.cause.code ?? ''} ${err.cause.message ?? ''}`.trimEnd() : '';
     report.error = /fetch failed|timeout|ECONN|ENOTFOUND|EAI_AGAIN/i.test(`${err?.message}${cause}`) ? `Head office unreachable at ${hqUrl()} (${err?.message}${cause})` : String(err?.message ?? err);

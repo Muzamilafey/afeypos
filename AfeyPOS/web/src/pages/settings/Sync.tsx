@@ -34,11 +34,12 @@ export function SyncPage() {
   const q = useQuery({ queryKey: ['sync-status'], queryFn: () => api<{ data: HqStatus | BranchStatus | { role: 'standalone' } }>('/settings/sync/status').then((r) => r.data), refetchInterval: 10_000 });
   if (!q.data) return <Loading />;
   const d = q.data;
+  const canResend = me!.user.roles.some((r) => r === 'tenant_owner' || r === 'business_admin');
   return (
     <div className="max-w-5xl">
       <PageHeader title="Branch sync" subtitle={d.role === 'hq' ? 'Head office: branches with their own servers sync here' : d.role === 'branch' ? `This is the server of branch ${d.branchCode}` : 'This installation runs a single shop'} />
       {d.role === 'hq' && <HqSync data={d} onChange={() => q.refetch()} />}
-      {d.role === 'branch' && <BranchSync data={d} onChange={() => q.refetch()} />}
+      {d.role === 'branch' && <BranchSync data={d} canResend={canResend} onChange={() => q.refetch()} />}
       {d.role === 'standalone' && (
         <Card>
           <p className="text-sm text-ink-600 dark:text-ink-300">
@@ -56,13 +57,13 @@ function Conflicts({ rows, onChange }: { rows: Conflict[]; onChange: () => void 
   if (!rows.length) return null;
   return (
     <Card title="Records that need attention" className="mt-4">
-      <p className="mb-2 text-sm text-ink-500">These records could not be applied (for example a duplicate code). Fix the cause, then mark them resolved.</p>
+      <p className="mb-2 text-sm text-ink-500">These records failed to sync. Dismissing an alert only hides it; it does not resend or repair the record. After fixing the cause, resend branch records for upload failures or download again for pull failures.</p>
       <DataTable rows={rows} columns={[
         { key: 'a', header: 'When', render: (r: Conflict) => dateTime(r.at) },
         { key: 'b', header: 'Branch', render: (r: Conflict) => r.branchCode ?? '' },
         { key: 'c', header: 'Records', render: (r: Conflict) => r.collectionName },
         { key: 'd', header: 'Reason', render: (r: Conflict) => <span className="text-xs">{r.reason}</span> },
-        { key: 'e', header: '', render: (r: Conflict) => <Button size="sm" variant="secondary" onClick={() => api(`/settings/sync/conflicts/${r._id}/resolve`, { body: {} }).then(onChange).catch(toast.error)}>Resolved</Button> },
+        { key: 'e', header: '', render: (r: Conflict) => <Button size="sm" variant="secondary" onClick={() => api(`/settings/sync/conflicts/${r._id}/resolve`, { body: {} }).then(onChange).catch(toast.error)}>Dismiss</Button> },
       ]} />
     </Card>
   );
@@ -132,7 +133,7 @@ function HqSync({ data, onChange }: { data: HqStatus; onChange: () => void }) {
   );
 }
 
-function BranchSync({ data, onChange }: { data: BranchStatus; onChange: () => void }) {
+function BranchSync({ data, canResend, onChange }: { data: BranchStatus; canResend: boolean; onChange: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const run = async () => {
@@ -148,11 +149,25 @@ function BranchSync({ data, onChange }: { data: BranchStatus; onChange: () => vo
       setBusy(false);
     }
   };
+  const resend = async () => {
+    setBusy(true);
+    try {
+      await api('/settings/sync/resync', { body: { scope: 'up' } });
+      const r = await api<{ data: BranchStatus['last'] }>('/settings/sync/run', { body: {} });
+      if (r.data?.ok) toast.success('Re-sent branch records to head office');
+      else toast.error(r.data?.error ?? 'Resend failed');
+      onChange();
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   const last = data.last;
   const total = (m?: Record<string, number>) => Object.values(m ?? {}).reduce((a, b) => a + b, 0);
   return (
     <>
-      <Card actions={<Button loading={busy || data.running} onClick={run}>Sync now</Button>}>
+      <Card actions={<div className="flex flex-wrap gap-2">{canResend && <Button variant="secondary" loading={busy || data.running} onClick={resend}>Resend branch records</Button>}<Button loading={busy || data.running} onClick={run}>Sync now</Button></div>}>
         <div className="grid gap-4 sm:grid-cols-3">
           <div><div className="label">Head office</div><div className="break-all text-sm">{data.hqUrl || 'not configured'}</div></div>
           <div><div className="label">Connection</div>{data.online ? <Badge tone="green">online</Badge> : <Badge tone="amber">offline: selling continues</Badge>}</div>
@@ -164,6 +179,7 @@ function BranchSync({ data, onChange }: { data: BranchStatus; onChange: () => vo
           </div>
         )}
         {!data.enabled && <p className="mt-3 text-sm text-amber-700">Automatic sync is off (SYNC_ENABLED=false in server/.env).</p>}
+        {canResend && <p className="mt-3 text-xs text-ink-500">Resend replays all records owned by this branch. Use it after a sync conflict has been fixed; duplicate records with the same ID are safe to apply again.</p>}
       </Card>
       {data.check && <BranchCheck code={data.branchCode} check={data.check} onChange={onChange} />}
       <Conflicts rows={data.conflicts} onChange={onChange} />

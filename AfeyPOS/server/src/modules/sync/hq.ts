@@ -7,12 +7,12 @@ import crypto from 'node:crypto';
 import express, { Router, type Request, type RequestHandler } from 'express';
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
-import { Branch, MpesaEvent, PaymentIntent, SyncTombstone, Tenant, Till, Warehouse } from '../../models/index.js';
+import { Branch, MpesaEvent, PaymentIntent, Sale, SyncConflict, SyncTombstone, Tenant, Till, Warehouse } from '../../models/index.js';
 import { matchExpectedToReceived } from '../payments/mpesa.js';
 import { AppError, badRequest, forbidden, unauthorized } from '../../lib/errors.js';
 import { safeEqual, sha256 } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
-import { afterTransferReplicated, applyRecord, EJSON, recomputeBalances, toWire } from './apply.js';
+import { afterTransferReplicated, applyRecord, EJSON, recomputeBalances, recordSyncConflict, toWire } from './apply.js';
 import { STOCK_REPLICA_MODELS, specFor, type BranchScope } from './spec.js';
 
 export const SYNC_PROTOCOL = 1;
@@ -55,7 +55,7 @@ export const hqSyncRoutes = Router();
 // other /sync routes (such as the cashier's status indicator) must continue to
 // the authenticated sync settings router instead of failing with NOT_HQ.
 hqSyncRoutes.use((req, res, next) => {
-  const protocolRoutes = new Set(['GET /hello', 'POST /push', 'GET /pull', 'POST /mpesa-claim', 'POST /mpesa-priority']);
+  const protocolRoutes = new Set(['GET /hello', 'POST /push', 'GET /pull', 'GET /mpesa-relay', 'GET /tombstones', 'POST /report', 'POST /mpesa-claim', 'POST /mpesa-priority']);
   if (!protocolRoutes.has(`${req.method} ${req.path}`)) return next();
   return syncAuth(req, res, next);
 });
@@ -64,7 +64,17 @@ hqSyncRoutes.use((req, res, next) => {
 hqSyncRoutes.get('/hello', async (req, res) => {
   const b = req.syncBranch!;
   const business = await runAsPlatform(() => Tenant.collection.findOne({ _id: req.tenant!._id }));
-  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
+  // The branch's Counter collection is local. Seed its sale sequence from sales already received by HQ so a
+  // rebuilt branch database cannot start issuing old RCP-<branch>-NNNNNN receipt numbers again.
+  const escapedCode = b.code.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefix = `RCP-${b.code.toUpperCase()}-`;
+  const latestSale = await Sale.collection.find({
+    tenantId: req.tenant!._id,
+    branchId: new Types.ObjectId(b.branchId),
+    number: { $regex: `^RCP-${escapedCode}-[0-9]+$` },
+  }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next();
+  const saleSequence = Number(String(latestSale?.number ?? '').slice(prefix.length)) || 0;
+  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, sequenceHighWater: { sale: saleSequence }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
 });
 
 /** Branch -> HQ: a page of one collection. */
@@ -80,10 +90,12 @@ hqSyncRoutes.post('/push', async (req, res) => {
   for (const doc of body.docs) {
     if (String(doc.tenantId) !== tenantId) {
       results.push({ id: String(doc._id), outcome: 'rejected_business' });
+      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason: 'Record belongs to a different business; it was rejected.' });
       continue;
     }
     if (spec.owner && !spec.owner(doc, b)) {
       results.push({ id: String(doc._id), outcome: 'rejected_not_owner' });
+      await recordSyncConflict({ side: 'hq', branchCode: b.code, collectionName: body.collection, docId: doc._id, reason: `Record is outside branch ${b.code}'s ownership; it was rejected.` });
       continue;
     }
     if (body.collection === 'paymentintents' && doc.status !== 'succeeded') {
@@ -229,8 +241,11 @@ hqSyncRoutes.get('/tombstones', async (req, res) => {
 hqSyncRoutes.post('/report', express.json(), async (req: Request, res) => {
   const b = req.syncBranch!;
   const body = req.body ?? {};
-  await Branch.updateOne({ _id: b.branchId }, { $set: { 'sync.pendingUp': Number(body.pendingUp) || 0, 'sync.lastError': body.lastError ? String(body.lastError).slice(0, 300) : '', 'sync.serverVersion': String(body.version ?? '').slice(0, 40) } }, { timestamps: false });
-  res.json({ ok: true });
+  const attentionCount = await SyncConflict.countDocuments({ side: 'hq', branchCode: b.code, resolved: false });
+  const pendingUp = Math.max(Number(body.pendingUp) || 0, attentionCount);
+  const lastError = body.lastError ? String(body.lastError).slice(0, 300) : attentionCount ? `${attentionCount} record${attentionCount === 1 ? '' : 's'} need sync attention.` : '';
+  await Branch.updateOne({ _id: b.branchId }, { $set: { 'sync.pendingUp': pendingUp, 'sync.lastError': lastError, 'sync.serverVersion': String(body.version ?? '').slice(0, 40) } }, { timestamps: false });
+  send(res, { ok: true, attentionCount, pendingUp });
 });
 
 /** Records a deletion of a replicated record so branches remove it too. */
