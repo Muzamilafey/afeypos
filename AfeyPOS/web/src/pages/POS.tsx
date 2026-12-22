@@ -927,7 +927,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       {panel?.kind === 'cart' && (
         <Modal open onClose={() => setPanel(null)} title="Global discount" icon="tag" subtitle="Taken off the whole sale and shared across the items." size="sm" footer={<Button onClick={() => { setPanel(null); requoteAll(cart); searchRef.current?.focus(); }}>Done</Button>}>
           <div className="space-y-3">
-            <Field label="Discount on the sale" hint={`Universal hard maximum: ${rules.discounts.universalLimitBp / 100}% (${money(maximumCartDiscount(cart.lines, rules.discounts.universalLimitBp)} available for this sale).`}><MoneyInput value={cart.cartDiscountCents} onChange={(v) => update((c) => ({ ...c, cartDiscountCents: Math.min(v ?? 0, maximumCartDiscount(c.lines, rules.discounts.universalLimitBp)) }))} aria-label="Cart discount" autoFocus /></Field>
+            <Field label="Discount on the sale" hint={`Universal hard maximum: ${rules.discounts.universalLimitBp / 100}% (${money(maximumCartDiscount(cart.lines, rules.discounts.universalLimitBp))} available for this sale).`}><MoneyInput value={cart.cartDiscountCents} onChange={(v) => update((c) => ({ ...c, cartDiscountCents: Math.min(v ?? 0, maximumCartDiscount(c.lines, rules.discounts.universalLimitBp)) }))} aria-label="Cart discount" autoFocus /></Field>
             {has('promotions') && <Field label="Coupon code"><Input value={cart.couponCode} onChange={(e) => update((c) => ({ ...c, couponCode: e.target.value.toUpperCase() }))} aria-label="Coupon code" /></Field>}
           </div>
         </Modal>

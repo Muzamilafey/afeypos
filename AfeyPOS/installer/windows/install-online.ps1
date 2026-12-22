@@ -134,4 +134,6 @@ if ($BranchCode) { $installArgs.BranchCode = $BranchCode }
 if ($EncryptionKey) { $installArgs.EncryptionKey = $EncryptionKey }
 if ($SkipFirewall) { $installArgs.SkipFirewall = $true }
 & (Join-Path $app 'installer\windows\install.ps1') @installArgs
+$updateLauncher = Join-Path $app 'UPDATE.CMD'
+if (Test-Path -LiteralPath $updateLauncher) { Copy-Item -LiteralPath $updateLauncher -Destination (Join-Path $Root 'UPDATE.CMD') -Force }
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

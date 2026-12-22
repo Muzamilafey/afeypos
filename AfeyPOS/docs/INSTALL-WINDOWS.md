@@ -52,6 +52,8 @@ This guide is for shop owners and the technician setting up the shop. One comput
 
 ## Upgrade
 
+After using the online installer, double-click `C:\AfeyPOS\UPDATE.CMD` to install the latest default-branch version. It requests administrator access, runs the same online installer, keeps the existing configuration and data, and waits for the server health check. The installer recreates the AfeyPOS startup task, so it still starts before anyone signs in after a Windows restart. Existing installations get this launcher the next time the online installer is run.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\windows\upgrade.ps1 -NewReleaseZip C:\Downloads\AfeyPOS-x.y.z.zip
 ```
