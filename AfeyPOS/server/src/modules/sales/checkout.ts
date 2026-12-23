@@ -8,7 +8,7 @@ import {
 import { withTransaction } from '../../db/connection.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { normalizePhone } from '../../lib/phone.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber, nextNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { objectId, positiveCents, qty } from '../../http/validate.js';
 import { assertBranchAccess, can } from '../../http/auth.js';
@@ -315,7 +315,7 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
     throw unprocessable(`Payments (${paymentsSum / 100}) must equal the sale total (${totalCents / 100})`, 'PAYMENT_MISMATCH', { totalCents, paymentsSum });
   }
   const saleId = new Types.ObjectId();
-  const number = await nextNumber('sale', 'RCP');
+  const number = await nextDocumentNumber('sale', 'INV', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const payments = [];
   let creditCents = 0;
   let changeCents = 0;

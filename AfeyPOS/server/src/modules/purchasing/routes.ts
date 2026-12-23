@@ -9,7 +9,7 @@ import { requirePermission } from '../../http/auth.js';
 import { idempotent } from '../../http/idempotency.js';
 import { withTransaction } from '../../db/connection.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { applyMovement } from '../inventory/stock.js';
 import { requestRemoteStock } from '../inventory/remote.js';
@@ -57,7 +57,7 @@ router.post('/purchase-orders', requirePermission('purchasing.manage'), async (r
     const unit = resolveUnit(p as any, l.unitCode ?? p.units.find((u) => u.isDefaultPurchase)?.code ?? p.baseUnit);
     lines.push({ productId: p._id, name: p.name, unitCode: unit.code, factor: unit.factor, qty: roundQty(l.qty), unitCostCents: l.unitCostCents });
   }
-  const number = await nextNumber('po', 'PO');
+  const number = await nextDocumentNumber('po', 'PO', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const po = await PurchaseOrder.create({ ...body, number, lines, totalCents: lines.reduce((a, l) => a + lineAmount(l.qty, l.unitCostCents), 0), createdBy: req.auth!.userId });
   await audit(req, { action: 'purchase_order.created', entity: 'PurchaseOrder', entityId: po._id, details: { number } });
   res.status(201).json({ data: po });
@@ -138,7 +138,7 @@ const postGoodsReceipt = async (req: Request, res: Response) => {
     const po = supplier && body.purchaseOrderId ? await PurchaseOrder.findOne({ _id: body.purchaseOrderId, supplierId: supplier._id, status: { $in: ['draft', 'sent', 'partially_received'] } }) : null;
     if (body.purchaseOrderId && !po) throw unprocessable('Purchase order is not open for receiving');
     const id = new Types.ObjectId();
-    const number = await nextNumber('grn', 'GRN');
+    const number = await nextDocumentNumber('grn', 'GRN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const lines = [];
     let remote = 0;
     for (const l of body.lines) {
@@ -195,7 +195,7 @@ router.post('/supplier-returns', requirePermission('purchasing.manage'), async (
     const supplier = await Supplier.findById(body.supplierId);
     if (!supplier) throw notFound('Supplier');
     const id = new Types.ObjectId();
-    const number = await nextNumber('supplier-return', 'SRN');
+    const number = await nextDocumentNumber('supplier-return', 'SRN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const lines = [];
     for (const l of body.lines) {
       const product = await Product.findById(l.productId);

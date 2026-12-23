@@ -1,7 +1,7 @@
 import { Schema, model } from 'mongoose';
 import { ObjectId, tenantModel } from './common.js';
 
-const counterSchema = new Schema({ key: { type: String, required: true }, seq: { type: Number, default: 0 }, generation: { type: Number, default: 0 } });
+const counterSchema = new Schema({ key: { type: String, required: true }, seq: { type: Number, default: 0 }, generation: { type: Number, default: 0 }, resetAt: Date });
 counterSchema.index({ tenantId: 1, key: 1 }, { unique: true });
 export const Counter = tenantModel('Counter', counterSchema);
 

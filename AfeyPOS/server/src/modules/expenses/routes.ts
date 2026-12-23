@@ -10,7 +10,7 @@ import { idParam, objectId, pagination, parse, positiveCents } from '../../http/
 import { requirePermission, requireModule, can } from '../../http/auth.js';
 import { badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { registerJob } from '../../jobs/queue.js';
 import { toCsv } from '../../lib/csv.js';
@@ -74,7 +74,7 @@ router.post('/expenses', async (req, res) => {
   const limit = await approvalAbove(req.tenant!._id);
   // Over the limit it waits for a manager, unless the person recording it may approve expenses themselves.
   const needsApproval = limit > 0 && body.amountCents > limit && !can(req, 'expenses.approve');
-  const number = await nextNumber('expense', 'EXP');
+  const number = await nextDocumentNumber('expense', 'EXP', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const e = await Expense.create({
     ...body, number, userId: req.auth!.userId, status: needsApproval ? 'pending' : 'approved',
     ...(needsApproval ? {} : { approvedBy: req.auth!.userId, approvedAt: new Date() }),
@@ -170,7 +170,7 @@ export async function runRecurringExpenses(now = new Date()): Promise<number> {
   const due = await RecurringExpense.find({ active: { $ne: false }, dayOfMonth: { $lte: now.getUTCDate() }, lastRunPeriod: { $ne: thisPeriod } });
   let made = 0;
   for (const r of due) {
-    const number = await nextNumber('expense', 'EXP');
+    const number = await nextDocumentNumber('expense', 'EXP', now);
     await Expense.create({
       number, category: r.category, amountCents: r.amountCents, method: r.method, bankAccountId: r.bankAccountId, branchId: r.branchId,
       payee: r.payee, notes: r.notes, date: now, status: 'approved', approvedAt: now, recurringId: r._id, userId: r.createdBy,

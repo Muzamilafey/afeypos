@@ -141,6 +141,7 @@ export async function buildLines(employees: any[], period: string, inputs: Recor
     }
     const net = st.netAfterStatutoryCents - otherDeductions - advance - loanRecovery;
     return {
+      payslipNumber: undefined as string | undefined,
       employeeId: e._id, employeeNo: e.employeeNo, name: e.name, kraPin: e.kraPin, nssfNo: e.nssfNo, shifNo: e.shifNo, idNumber: e.idNumber, jobTitle: e.jobTitle,
       payType: e.payType, daysWorked, hoursWorked, basicCents: basic, allowances, overtimeCents: overtime, unpaidLeaveDays: unpaidDays, unpaidLeaveCents: unpaidCents,
       grossCents: st.grossCents, nssfCents: st.nssfCents, nssfEmployerCents: st.nssfEmployerCents, shifCents: st.shifCents, ahlCents: st.ahlCents, ahlEmployerCents: st.ahlEmployerCents,

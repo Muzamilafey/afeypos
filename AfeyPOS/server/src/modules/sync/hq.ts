@@ -7,12 +7,13 @@ import crypto from 'node:crypto';
 import express, { Router, type Request, type RequestHandler } from 'express';
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
-import { Branch, MpesaEvent, PaymentIntent, Sale, SyncConflict, SyncTombstone, Tenant, Till, Warehouse } from '../../models/index.js';
+import { Branch, Counter, MpesaEvent, PaymentIntent, Sale, SyncConflict, SyncTombstone, Tenant, Till, Warehouse } from '../../models/index.js';
 import { matchExpectedToReceived } from '../payments/mpesa.js';
 import { AppError, badRequest, forbidden, unauthorized } from '../../lib/errors.js';
 import { safeEqual, sha256 } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { logger } from '../../lib/logger.js';
+import { documentCounterKey, documentYear } from '../../lib/numbering.js';
 import { afterTransferReplicated, applyRecord, EJSON, recomputeBalances, recordSyncConflict, toWire } from './apply.js';
 import { STOCK_REPLICA_MODELS, specFor, type BranchScope } from './spec.js';
 
@@ -65,25 +66,20 @@ hqSyncRoutes.use((req, res, next) => {
 hqSyncRoutes.get('/hello', async (req, res) => {
   const b = req.syncBranch!;
   const business = await runAsPlatform(() => Tenant.collection.findOne({ _id: req.tenant!._id }));
-  // The branch's Counter collection is local. Seed its active receipt series from sales already received by HQ.
-  const escapedCode = b.code.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const prefix = `RCP-${b.code.toUpperCase()}-`;
-  const [latestSeriesSale, latestLegacySale] = await Promise.all([
-    Sale.collection.find({
-      tenantId: req.tenant!._id,
-      branchId: new Types.ObjectId(b.branchId),
-      number: { $regex: `^RCP-${escapedCode}-S[0-9]{6}-[0-9]+$` },
-    }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next(),
-    Sale.collection.find({
-    tenantId: req.tenant!._id,
-    branchId: new Types.ObjectId(b.branchId),
-    number: { $regex: `^RCP-${escapedCode}-[0-9]+$` },
-    }, { projection: { number: 1 } }).sort({ number: -1 }).limit(1).next(),
-  ]);
-  const seriesMatch = /-S([0-9]{6})-([0-9]+)$/.exec(latestSeriesSale?.number ?? '');
-  const saleSeries = seriesMatch ? Number(seriesMatch[1]) : 0;
-  const saleSequence = seriesMatch ? Number(seriesMatch[2]) : Number(String(latestLegacySale?.number ?? '').slice(prefix.length)) || 0;
-  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, sequenceHighWater: { sale: { series: saleSeries, sequence: saleSequence } }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
+  // Branch counters are local. Seed the current document-number series from records already received by HQ.
+  const timezone = business?.settings?.timezone ?? 'Africa/Nairobi';
+  const year = documentYear(new Date(), timezone);
+  const counter = await Counter.findOne({ key: documentCounterKey('sale', year) }, { seq: 1, generation: 1, resetAt: 1 }).lean();
+  const completedAfter = counter?.resetAt ?? new Date(Date.UTC(year, 0, 1));
+  const latestSale = await Sale.collection.aggregate([
+    { $match: { tenantId: req.tenant!._id, branchId: new Types.ObjectId(b.branchId), completedAt: { $gte: completedAfter }, number: { $regex: `^INV/[0-9]+/${year}/[0-9]{6}$` } } },
+    { $project: { sequence: { $toLong: { $arrayElemAt: [{ $split: ['$number', '/'] }, 1] } } } },
+    { $sort: { sequence: -1 } },
+    { $limit: 1 },
+  ]).next();
+  const saleSeries = Number(counter?.generation ?? 0);
+  const saleSequence = Math.max(Number(counter?.seq ?? 0), Number(latestSale?.sequence ?? 0));
+  send(res, { protocol: SYNC_PROTOCOL, business, branch: { id: new Types.ObjectId(b.branchId), code: b.code }, sequenceHighWater: { sale: { year, series: saleSeries, sequence: saleSequence } }, keyFingerprint: keyFingerprint(), serverTime: new Date() });
 });
 
 /** Branch -> HQ: a page of one collection. */

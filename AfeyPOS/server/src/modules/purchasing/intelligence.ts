@@ -11,7 +11,7 @@ import { idParam, objectId, parse } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 
 const router = Router();
 const DAY = 86400_000;
@@ -103,7 +103,7 @@ router.post('/purchase-orders/suggest', requirePermission('purchasing.manage'), 
       if (!p) throw notFound('Product');
       lines.push({ productId: p._id, name: p.name, unitCode: p.baseUnit, factor: 1, qty: roundQty(l.qty), unitCostCents: l.unitCostCents });
     }
-    const number = await nextNumber('po', 'PO');
+    const number = await nextDocumentNumber('po', 'PO');
     const po = await PurchaseOrder.create({
       number, supplierId: supplier._id, warehouseId: body.warehouseId, status: 'draft', lines, totalCents: lines.reduce((a, l) => a + lineAmount(l.qty, l.unitCostCents), 0),
       expectedAt: new Date(Date.now() + (supplier.leadTimeDays ?? 7) * DAY), notes: 'Suggested order (review before sending)', createdBy: req.auth!.userId,

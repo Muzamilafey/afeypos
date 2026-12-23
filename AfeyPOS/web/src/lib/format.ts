@@ -30,6 +30,7 @@ export const qty = (n: number | null | undefined) => (n ?? 0).toLocaleString(loc
 
 /** Short customer-facing receipt number; retain branch prefixes in the stored sale reference. */
 export function receiptNumber(number: string): string {
+  if (/^[A-Z]{2,8}\/\d+\/\d{4}\/\d{6}$/i.test(String(number))) return String(number).toUpperCase();
   const sequence = String(number).match(/(?:^|-)(\d+)$/)?.[1];
   return sequence ? sequence.replace(/^0+(?=\d)/, '') : number;
 }

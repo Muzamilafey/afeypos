@@ -1,7 +1,8 @@
 /** Applies replicated records on either side: newest wins, plus the few side effects replication needs. */
 import { BSON } from 'mongodb';
 import { Types } from 'mongoose';
-import { Counter, Customer, LedgerEntry, Supplier, SyncConflict } from '../../models/index.js';
+import { Customer, LedgerEntry, Supplier, SyncConflict } from '../../models/index.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { adjustInTransit } from '../inventory/stock.js';
 import { ownsWarehouse } from './ownership.js';
 import type { SyncSpec } from './spec.js';
@@ -23,19 +24,18 @@ export async function recordSyncConflict(input: { side: 'hq' | 'branch'; branchC
 /** Allocate an HQ-owned unique number for a branch document whose local number already exists at HQ. */
 async function replaceWithSyncNumber(spec: SyncSpec, doc: any, branchCode?: string) {
   const collectionName = spec.model.collection.collectionName;
-  const kind = collectionName === 'sales' ? 'RCP' : 'DOC';
+  const kind = collectionName === 'sales' ? 'INV'
+    : collectionName === 'salesdocuments' ? ({ quotation: 'QUO', sales_order: 'SO', delivery_note: 'DN' } as Record<string, string>)[String(doc.type)] ?? 'DOC'
+      : ({ shifts: 'SHF', purchaseorders: 'PO', supplierquotations: 'RFQ', goodsreceipts: 'GRN', supplierreturns: 'SRN', salesreturns: 'CRN', stockadjustments: 'ADJ', stocktransfers: 'TRF', stocktakes: 'STK', expenses: 'EXP', onlineorders: 'WEB' } as Record<string, string>)[collectionName] ?? 'DOC';
   const branch = String(branchCode ?? 'BRANCH').toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 20);
-  const key = `sync-number:${collectionName}:${branch}`;
+  const key = `sync:${collectionName}:${branch}:${kind}`;
+  const year = Number(/\/(\d{4})\/\d{6}$/.exec(String(doc.number))?.[1]) || new Date(doc.createdAt ?? Date.now()).getUTCFullYear();
+  const at = new Date(Date.UTC(year, 0, 1, 12));
 
-  // Counter allocation is atomic across concurrent branch requests. Retry if an old counter value
-  // collides with a number already stored at HQ or if two first-use upserts race on the unique key.
+  // The document counter is atomic across branch requests. Keep its normal type/year format when repairing
+  // the rare collision caused by two independent offline branch counters choosing the same random suffix.
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const counter = await Counter.findOneAndUpdate({ key }, { $inc: { seq: 1 } }, { upsert: true, new: true }).catch((err: any) => {
-      if (err?.code === 11000) return null;
-      throw err;
-    });
-    if (!counter) continue;
-    const number = `${kind}-${branch}-SYNC-${String(counter.seq).padStart(6, '0')}`;
+    const number = await nextDocumentNumber(key, kind, at);
     if (await spec.model.collection.findOne({ tenantId: doc.tenantId, number }, { projection: { _id: 1 } })) continue;
 
     const adjustedAt = new Date(Math.max(Date.now(), new Date(doc.updatedAt ?? 0).getTime()) + 1);
@@ -126,7 +126,8 @@ export async function applyRecord(spec: SyncSpec, doc: any, side: 'hq' | 'branch
     return { outcome, previous };
   } catch (err: any) {
     let reason = String(err?.message ?? err).slice(0, 500);
-    if (side === 'hq' && ['sales', 'salesdocuments'].includes(coll.collectionName) && err?.code === 11000) {
+    const numberConflict = err?.keyPattern?.number === 1 || err?.keyValue?.number !== undefined;
+    if (side === 'hq' && numberConflict && err?.code === 11000) {
       const duplicate = await coll.findOne({ tenantId: doc.tenantId, number: doc.number });
       if (duplicate && String(duplicate._id) !== String(doc._id) && coll.collectionName === 'sales' && duplicate.clientRequestId && duplicate.clientRequestId === doc.clientRequestId) {
         await SyncConflict.updateMany({ side, branchCode, collectionName: coll.collectionName, docId: doc._id, resolved: false }, { $set: { resolved: true } });

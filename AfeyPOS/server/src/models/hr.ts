@@ -185,6 +185,7 @@ export const SalaryAdvance = tenantModel('SalaryAdvance', advanceSchema);
 
 const payslipSchema = new Schema(
   {
+    payslipNumber: String,
     employeeId: { type: ObjectId, required: true },
     employeeNo: String,
     name: String,

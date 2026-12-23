@@ -11,7 +11,7 @@ import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../
 import { audit, auditSignature, auditSigningText } from '../../lib/audit.js';
 import { hashPassword, pinLookupHash } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { documentCounterKey, documentYear, nextDocumentNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
 import { etimsGateway, hurryFiscalQueue, pauseFiscalQueue, sweepFiscalQueue } from '../etims/service.js';
 import { hurryTimsQueue, pauseTimsQueue, sweepTimsQueue } from '../tims/service.js';
@@ -129,7 +129,8 @@ router.put('/settings/receipt', requirePermission('settings.manage'), async (req
 /** Start a new, collision-safe receipt series. The first receipt in the new series is numbered 1. */
 router.post('/settings/receipt-numbering/reset', requirePermission('settings.manage'), async (req, res) => {
   if (!req.auth!.roles.includes('tenant_owner') && !req.auth!.roles.includes('business_admin')) throw forbidden('Only owners and administrators can reset receipt numbering');
-  const counter = await Counter.findOneAndUpdate({ key: 'sale' }, { $inc: { generation: 1 }, $set: { seq: 0 } }, { upsert: true, new: true });
+  const year = documentYear(new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
+  const counter = await Counter.findOneAndUpdate({ key: documentCounterKey('sale', year) }, { $inc: { generation: 1 }, $set: { seq: 0, resetAt: new Date() } }, { upsert: true, new: true });
   await audit(req, { action: 'settings.receipt_numbering_reset', entity: 'Counter', entityId: counter!._id, details: { series: counter!.generation, nextReceipt: 1 } });
   res.json({ data: { series: counter!.generation, nextReceipt: 1 } });
 });
@@ -932,7 +933,7 @@ router.post('/repairs', requirePermission('sales.create'), requireModule('repair
     const s = await SerialItem.findOne({ serial: body.serial }).lean();
     underWarranty = Boolean(s?.warrantyEndsAt && s.warrantyEndsAt > new Date());
   }
-  const number = await nextNumber('repair', 'RPR');
+  const number = await nextDocumentNumber('repair', 'RPR', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const r = await RepairTicket.create({ ...body, number, underWarranty, createdBy: req.auth!.userId });
   res.status(201).json({ data: r });
 });

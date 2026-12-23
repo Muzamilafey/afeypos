@@ -14,6 +14,7 @@ import { idParam, parse } from '../../http/validate.js';
 import { can, markGuard, requireAnyPermission } from '../../http/auth.js';
 import { forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { notify } from '../notifications/service.js';
 import { buildDocument, buildDocumentSpec, businessOf, DOCUMENT_KINDS, type DocumentKind } from './builders.js';
 import { renderDocumentHtml, renderReportHtml, renderReportPdf, reportSpecSchema } from './report.js';
@@ -97,15 +98,17 @@ router.post('/render/report', requireAnyPermission('reports.read', 'accounting.r
   const spec = parse(reportSpecSchema, req.body ?? {});
   const { business, tenant } = await businessOf(req.tenant!._id);
   const me = await User.findById(req.auth!.userId, { name: 1 }).lean();
-  const generatedAt = new Date().toLocaleString('en-KE', { timeZone: tenant.settings?.timezone ?? 'Africa/Nairobi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const ctx = { business, generatedBy: me?.name ?? 'staff', generatedAt };
+  const generatedDate = new Date();
+  const generatedAt = generatedDate.toLocaleString('en-KE', { timeZone: tenant.settings?.timezone ?? 'Africa/Nairobi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const documentNumber = await nextDocumentNumber('report', 'RPT', generatedDate, tenant.settings?.timezone ?? 'Africa/Nairobi');
+  const ctx = { business, generatedBy: me?.name ?? 'staff', generatedAt, documentNumber };
   res.setHeader('Cache-Control', 'private, no-store');
   if (format === 'html') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(renderReportHtml(spec, ctx));
     return;
   }
-  const name = `${spec.title.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'report'}.pdf`;
+  const name = `${spec.title.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'report'}-${documentNumber.replace(/\//g, '-')}.pdf`;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   res.send(await renderReportPdf(spec, ctx));

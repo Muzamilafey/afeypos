@@ -13,7 +13,7 @@ import { idParam, objectId, parse, positiveCents } from '../../http/validate.js'
 import { requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { assertBranchAccess } from '../../http/auth.js';
 import { postJournal, postPending } from './posting.js';
 
@@ -130,7 +130,7 @@ bankingRoutes.post('/accounting/bank-transactions', requirePermission('accountin
     if (String(to._id) === String(from._id)) throw badRequest('Choose two different accounts');
   }
   const date = body.date ?? new Date();
-  const number = await nextNumber('bank_tx', 'BNK');
+  const number = await nextDocumentNumber('bank_tx', 'BNK', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const amount = body.amountCents;
   const name = (x: { name: string }) => x.name;
   // The other side of the movement, by its role in the chart of accounts (codes can be renumbered).
@@ -247,7 +247,7 @@ bankingRoutes.post('/accounting/reconciliation', requirePermission('accounting.m
     if (!j) continue;
     const cents = j.lines.filter((l: any) => l.accountCode === account.accountCode).reduce((s: number, l: any) => s + (l.debitCents - l.creditCents), 0);
     await BankTransaction.create({
-      number: await nextNumber('bank_tx', 'BNK'), accountId: account._id, kind: cents >= 0 ? 'deposit' : 'withdrawal', amountCents: Math.abs(cents) || 1,
+      number: await nextDocumentNumber('bank_tx', 'BNK', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), accountId: account._id, kind: cents >= 0 ? 'deposit' : 'withdrawal', amountCents: Math.abs(cents) || 1,
       date: j.date, memo: j.memo, reference: j.source?.number, branchId: account.branchId, journalId: j._id,
       reconciledAt: when, reconciledBy: req.auth!.userId, statementRef: body.statementRef, userId: req.auth!.userId,
     });

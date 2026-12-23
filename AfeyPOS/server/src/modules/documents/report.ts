@@ -36,6 +36,7 @@ export interface ReportContext {
   business: { name: string; lines: string[]; logoPath?: string | null };
   generatedBy: string;
   generatedAt: string;
+  documentNumber: string;
 }
 
 const ACCENT = '#1f3b57';
@@ -88,7 +89,7 @@ export function renderReportPdf(spec: ReportSpec, ctx: ReportContext): Promise<B
   let y = Math.max(leftBottom, doc.y) + 10;
 
   // ---- filters strip ----
-  const meta: [string, string][] = [...spec.meta, ['Printed', ctx.generatedAt]];
+  const meta: [string, string][] = [...spec.meta, ['Report No.', ctx.documentNumber], ['Printed', ctx.generatedAt]];
   doc.font('Helvetica').fontSize(8);
   const metaText = meta.map(([k, v]) => `${t(k)}: ${t(v)}`);
   const metaH = doc.heightOfString(metaText.join('     '), { width: width - 20 }) + 12;
@@ -174,7 +175,7 @@ export function renderReportPdf(spec: ReportSpec, ctx: ReportContext): Promise<B
     doc.page.margins.bottom = 0;
     doc.moveTo(left, H - 32).lineTo(right, H - 32).lineWidth(0.5).strokeColor(LINE).stroke();
     doc.font('Helvetica').fontSize(7).fillColor('#8a93a0');
-    doc.text(t(`${ctx.business.name}  |  ${spec.title}  |  Printed ${ctx.generatedAt} by ${ctx.generatedBy}  |  Afey POS`), left, H - 26, { width: width - 70, lineBreak: false, ellipsis: true });
+    doc.text(t(`${ctx.business.name}  |  ${spec.title}  |  ${ctx.documentNumber}  |  Printed ${ctx.generatedAt} by ${ctx.generatedBy}  |  Afey POS`), left, H - 26, { width: width - 70, lineBreak: false, ellipsis: true });
     doc.text(`Page ${i - range.start + 1} of ${range.count}`, right - 70, H - 26, { width: 70, align: 'right', lineBreak: false });
   }
   doc.end();
@@ -340,8 +341,8 @@ export function renderReportHtml(spec: ReportSpec, ctx: ReportContext): string {
   const landscape = isLandscape(spec);
   const al = (a?: string) => (a === 'right' ? ' class="r"' : a === 'center' ? ' class="c"' : '');
   const parts: string[] = [];
-  parts.push(letterheadHtml(ctx.business, `<h2>${esc(spec.title)}</h2>${spec.subtitle ? `<div class="sub">${esc(spec.subtitle)}</div>` : ''}`));
-  parts.push(`<div class="meta">${[...spec.meta, ['Printed', ctx.generatedAt] as [string, string]].map(([k, v]) => `<span><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>`);
+  parts.push(letterheadHtml(ctx.business, `<h2>${esc(spec.title)}</h2><div class="no">${esc(ctx.documentNumber)}</div>${spec.subtitle ? `<div class="sub">${esc(spec.subtitle)}</div>` : ''}`));
+  parts.push(`<div class="meta">${[...spec.meta, ['Report No.', ctx.documentNumber] as [string, string], ['Printed', ctx.generatedAt] as [string, string]].map(([k, v]) => `<span><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>`);
   for (const s of spec.sections) {
     const h = s.title ? `<h3>${esc(s.title)}</h3>` : '';
     if (s.kind === 'stats') {
@@ -357,7 +358,7 @@ export function renderReportHtml(spec: ReportSpec, ctx: ReportContext): string {
       parts.push(`<div class="sec">${h}<table>${head}<tbody>${body}${tot}</tbody></table></div>`);
     }
   }
-  return printPage(spec.title, landscape, parts.join(''), `${esc(ctx.business.name)} &middot; ${esc(spec.title)} &middot; printed ${esc(ctx.generatedAt)} by ${esc(ctx.generatedBy)}`);
+  return printPage(`${spec.title} ${ctx.documentNumber}`, landscape, parts.join(''), `${esc(ctx.business.name)} &middot; ${esc(spec.title)} &middot; ${esc(ctx.documentNumber)} &middot; printed ${esc(ctx.generatedAt)} by ${esc(ctx.generatedBy)}`);
 }
 
 /** Business documents (invoice, quotation, purchase order...) as a print page that matches their PDF. */

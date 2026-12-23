@@ -13,7 +13,7 @@ import { idParam, objectId, pagination, parse, positiveCents, escapeRegex } from
 import { canSelfApprove, requirePermission, requireRole, signedIn, assertBranchAccess } from '../../http/auth.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { toCsv } from '../../lib/csv.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { normalizePhone } from '../../lib/phone.js';
@@ -163,7 +163,7 @@ router.get('/hr/employees/:id', requirePermission('hr.manage'), async (req, res)
     e.managerId ? Employee.findById(e.managerId, { name: 1, employeeNo: 1 }).lean() : Promise.resolve(null),
   ]);
   const payslips = await PayrollRun.aggregate([{ $match: { status: { $in: ['approved', 'paid'] }, 'lines.employeeId': e._id } }, { $sort: { period: -1 } }, { $limit: 12 }, { $project: { number: 1, period: 1, status: 1, line: { $first: { $filter: { input: '$lines', cond: { $eq: ['$$this.employeeId', e._id] } } } } } }]);
-  res.json({ data: { ...e, manager, leave, advances, leaveRequests, history, attendance: { period, hours: att?.hours ?? 0, days: att?.days ?? 0, clockedIn: att?.open ?? false }, payslips: payslips.map((p) => ({ runId: p._id, number: p.number, period: p.period, status: p.status, lineId: p.line?._id, grossCents: p.line?.grossCents, netCents: p.line?.netCents })) } });
+  res.json({ data: { ...e, manager, leave, advances, leaveRequests, history, attendance: { period, hours: att?.hours ?? 0, days: att?.days ?? 0, clockedIn: att?.open ?? false }, payslips: payslips.map((p) => ({ runId: p._id, number: p.line?.payslipNumber ?? p.number, period: p.period, status: p.status, lineId: p.line?._id, grossCents: p.line?.grossCents, netCents: p.line?.netCents })) } });
 });
 
 router.post('/hr/employees', requirePermission('hr.manage'), async (req, res) => {
@@ -463,7 +463,7 @@ router.get('/hr/me', signedIn('employee self-service'), async (req, res) => {
   res.json({ data: {
     profile: { _id: employee._id, employeeNo: employee.employeeNo, name: employee.name, phone: employee.phone, email: employee.email, address: employee.address, department: employee.department, jobTitle: employee.jobTitle, branchId: employee.branchId, manager, startDate: employee.startDate, status: employee.status },
     leave: balance, attendance: { period, summary: attendance.get(String(employee.userId)), events }, leaveRequests: leave, advances, loans, assets, schedules, requests, reviews, announcements, training,
-    payslips: payslips.map((p) => ({ runId: p._id, number: p.number, period: p.period, status: p.status, lineId: p.line?._id, grossCents: p.line?.grossCents, netCents: p.line?.netCents })),
+    payslips: payslips.map((p) => ({ runId: p._id, number: p.line?.payslipNumber ?? p.number, period: p.period, status: p.status, lineId: p.line?._id, grossCents: p.line?.grossCents, netCents: p.line?.netCents })),
   } });
 });
 
@@ -509,7 +509,7 @@ router.post('/hr/me/leave', signedIn('employee leave application'), async (req, 
 router.post('/hr/me/advance', signedIn('employee salary advance request'), async (req, res) => {
   const body = parse(z.object({ amountCents: positiveCents, installmentCents: positiveCents.optional(), reason: z.string().trim().min(3).max(300), payMethod: z.enum(['mpesa', 'cash', 'bank']).default('cash') }), req.body);
   const employee = await ownEmployee(req.auth!.userId);
-  const advance = await SalaryAdvance.create({ ...body, employeeId: employee._id, installmentCents: Math.min(body.installmentCents ?? body.amountCents, body.amountCents), number: await nextNumber('advance', 'ADV'), requestedBy: req.auth!.userId });
+  const advance = await SalaryAdvance.create({ ...body, employeeId: employee._id, installmentCents: Math.min(body.installmentCents ?? body.amountCents, body.amountCents), number: await nextDocumentNumber('advance', 'ADV', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), requestedBy: req.auth!.userId });
   await audit(req, { action: 'hr.advance_requested', entity: 'SalaryAdvance', entityId: advance._id, details: { amountCents: advance.amountCents, selfService: true } });
   res.status(201).json({ data: advance });
 });
@@ -518,7 +518,7 @@ router.post('/hr/me/loan', signedIn('employee loan request'), async (req, res) =
   const body = parse(z.object({ principalCents: positiveCents, installmentCents: positiveCents, reason: z.string().trim().min(8).max(500), payMethod: z.enum(['mpesa', 'cash', 'bank']).default('cash') }), req.body);
   if (body.installmentCents > body.principalCents) throw badRequest('The installment cannot exceed the principal');
   const employee = await ownEmployee(req.auth!.userId);
-  const loan = await EmployeeLoan.create({ ...body, employeeId: employee._id, number: await nextNumber('employee-loan', 'LOAN'), requestedBy: req.auth!.userId });
+  const loan = await EmployeeLoan.create({ ...body, employeeId: employee._id, number: await nextDocumentNumber('employee-loan', 'LOAN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), requestedBy: req.auth!.userId });
   await audit(req, { action: 'hr.loan_requested', entity: 'EmployeeLoan', entityId: loan._id, details: { principalCents: loan.principalCents, selfService: true } });
   res.status(201).json({ data: loan });
 });
@@ -682,7 +682,7 @@ router.post('/hr/loans', requirePermission('hr.manage'), async (req, res) => {
   if (body.installmentCents > body.principalCents) throw badRequest('The installment cannot exceed the principal');
   const employee = await Employee.findById(body.employeeId).lean();
   if (!employee) throw notFound('Employee');
-  const loan = await EmployeeLoan.create({ ...body, number: await nextNumber('employee-loan', 'LOAN'), requestedBy: req.auth!.userId });
+  const loan = await EmployeeLoan.create({ ...body, number: await nextDocumentNumber('employee-loan', 'LOAN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), requestedBy: req.auth!.userId });
   await audit(req, { action: 'hr.loan_requested', entity: 'EmployeeLoan', entityId: loan._id, details: { principalCents: loan.principalCents } });
   res.status(201).json({ data: loan });
 });
@@ -731,7 +731,7 @@ router.post('/hr/advances', requirePermission('hr.manage'), async (req, res) => 
   const body = parse(z.object({ employeeId: objectId, amountCents: positiveCents, installmentCents: positiveCents.optional(), reason: z.string().max(300).optional(), payMethod: z.enum(['mpesa', 'cash', 'bank']).default('cash') }), req.body);
   const e = await Employee.findById(body.employeeId).lean();
   if (!e) throw notFound('Employee');
-  const a = await SalaryAdvance.create({ ...body, installmentCents: Math.min(body.installmentCents ?? body.amountCents, body.amountCents), number: await nextNumber('advance', 'ADV'), requestedBy: req.auth!.userId });
+  const a = await SalaryAdvance.create({ ...body, installmentCents: Math.min(body.installmentCents ?? body.amountCents, body.amountCents), number: await nextDocumentNumber('advance', 'ADV', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), requestedBy: req.auth!.userId });
   await audit(req, { action: 'hr.advance_requested', entity: 'SalaryAdvance', entityId: a._id, details: { amountCents: a.amountCents } });
   res.status(201).json({ data: a });
 });
@@ -1158,7 +1158,8 @@ router.post('/hr/payroll', requirePermission('payroll.manage'), async (req, res)
   const rules = await rulesFor(body.period);
   const lines = await buildLines(employees, body.period, body.inputs as Record<string, LineInput>, rules);
   const { start, end } = monthBounds(body.period);
-  const run = await PayrollRun.create({ number: await nextNumber('payroll', 'PAY'), period: body.period, periodStart: start, periodEnd: new Date(end.getTime() - 1), branchId: body.branchId, lines, totals: runTotals(lines), rules: rules.name || RULES_NAME, rulesSnapshot: rules, preparedBy: req.auth!.userId, notes: body.notes });
+  for (const line of lines) line.payslipNumber = await nextDocumentNumber('payslip', 'PSL', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
+  const run = await PayrollRun.create({ number: await nextDocumentNumber('payroll', 'PAY', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), period: body.period, periodStart: start, periodEnd: new Date(end.getTime() - 1), branchId: body.branchId, lines, totals: runTotals(lines), rules: rules.name || RULES_NAME, rulesSnapshot: rules, preparedBy: req.auth!.userId, notes: body.notes });
   await audit(req, { action: 'hr.payroll_created', entity: 'PayrollRun', entityId: run._id, details: { period: body.period, employees: lines.length, netCents: run.totals?.netCents } });
   res.status(201).json({ data: run });
 });
@@ -1174,7 +1175,7 @@ router.patch('/hr/payroll/:id/lines/:lineId', requirePermission('payroll.manage'
   if (!e) throw notFound('Employee');
   const merged = { ...(line.input ?? {}), ...input };
   const [fresh] = await buildLines([e], run.period, { [String(e._id)]: merged }, (run.rulesSnapshot as KenyaRules) ?? defaultRulesForPeriod(run.period));
-  line.set(fresh);
+  line.set({ ...fresh, payslipNumber: line.payslipNumber });
   run.totals = runTotals(run.lines) as any;
   run.markModified('lines');
   await run.save();
@@ -1188,6 +1189,8 @@ router.post('/hr/payroll/:id/recalculate', requirePermission('payroll.manage'), 
   const inputs = Object.fromEntries(run.lines.map((l) => [String(l.employeeId), l.input ?? {}]));
   const rules = (run.rulesSnapshot as KenyaRules) ?? await rulesFor(run.period);
   const lines = await buildLines(await employeesFor(run.branchId), run.period, inputs, rules);
+  const existingNumbers = new Map(run.lines.map((line) => [String(line.employeeId), line.payslipNumber]));
+  for (const line of lines) line.payslipNumber = existingNumbers.get(String(line.employeeId)) ?? await nextDocumentNumber('payslip', 'PSL', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   run.set({ lines, totals: runTotals(lines), rules: rules.name || RULES_NAME, rulesSnapshot: rules });
   await run.save();
   res.json({ data: run });
@@ -1352,7 +1355,7 @@ function payslipHtml(t: any, run: any, l: any) {
     ...(l.overtimeCents ? [row('Overtime', l.overtimeCents)] : []), ...(l.unpaidLeaveCents ? [row(`Unpaid leave (${l.unpaidLeaveDays} days)`, -l.unpaidLeaveCents)] : []), row('Gross pay', l.grossCents, true)].join('');
   const deductions = [row('NSSF', l.nssfCents), row('SHIF', l.shifCents), row('Housing levy', l.ahlCents), ...(l.pensionCents ? [row('Pension', l.pensionCents)] : []), row('PAYE', l.payeCents),
     ...(l.deductions ?? []).map((d: any) => row(d.name, d.amountCents)), ...(l.advanceRecoveryCents ? [row('Salary advance recovery', l.advanceRecoveryCents)] : []), ...(l.loanRecoveryCents ? [row('Loan recovery', l.loanRecoveryCents)] : [])].join('');
-  return `<section class="slip"><header><div><h1>${esc(t.name)}</h1><div class="muted">${esc(t.contact?.address ?? '')}${t.settings?.taxPin ? ` · PIN ${esc(t.settings.taxPin)}` : ''}</div></div><div class="r"><h2>Payslip</h2><div>${esc(run.period)} · ${esc(run.number)}</div></div></header>
+  return `<section class="slip"><header><div><h1>${esc(t.name)}</h1><div class="muted">${esc(t.contact?.address ?? '')}${t.settings?.taxPin ? ` · PIN ${esc(t.settings.taxPin)}` : ''}</div></div><div class="r"><h2>Payslip</h2><div>${esc(l.payslipNumber ?? run.number)}</div><div class="muted">${esc(run.period)}</div></div></header>
   <table class="who"><tr><td>Name</td><td>${esc(l.name)}</td><td>Employee No</td><td>${esc(l.employeeNo)}</td></tr><tr><td>Job title</td><td>${esc(l.jobTitle ?? '')}</td><td>KRA PIN</td><td>${esc(l.kraPin ?? '')}</td></tr><tr><td>NSSF No</td><td>${esc(l.nssfNo ?? '')}</td><td>SHIF No</td><td>${esc(l.shifNo ?? '')}</td></tr></table>
   <div class="cols"><table><thead><tr><th colspan="2">Earnings</th></tr></thead>${earnings}</table><table><thead><tr><th colspan="2">Deductions</th></tr></thead>${deductions}</table></div>
   <table class="tax">${row('Taxable pay', l.taxablePayCents)}${row('Tax charged', l.payeBeforeReliefCents)}${row('Personal relief', l.personalReliefCents)}${row('Insurance relief', l.insuranceReliefCents ?? 0)}</table>

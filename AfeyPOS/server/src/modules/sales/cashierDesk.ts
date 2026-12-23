@@ -5,7 +5,7 @@ import { Customer, Product, SalesDocument, Till } from '../../models/index.js';
 import { objectId, parse, positiveCents, qty } from '../../http/validate.js';
 import { assertBranchAccess, requireModule, requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { quotePrice } from '../catalog/pricing.js';
 import { resolveUnit } from '../catalog/units.js';
@@ -111,7 +111,7 @@ router.post('/cashier-orders', requireModule('pos'), requirePermission('sales.cr
   });
   const totalCents = lines.reduce((sum, line) => sum + line.totalCents, 0);
   const roundingCents = rules.pricing.roundToWholeShilling && totalCents > 0 ? Math.round(totalCents / 100) * 100 - totalCents : 0;
-  const number = await nextNumber('sales_order', 'SO');
+  const number = await nextDocumentNumber('sales_order', 'SO', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const order = await SalesDocument.create({
     type: 'sales_order', cashierDesk: true, number, customerId: customer?._id, customerName: customer?.name ?? body.customerName,
     branchId: till.branchId, warehouseId: till.warehouseId, priceList: body.priceList, couponCode: body.couponCode, lines,

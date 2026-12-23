@@ -14,6 +14,7 @@ import { env } from '../../config/env.js';
 import { Counter, PaymentIntent, SyncCursor, Tenant, Till, Warehouse } from '../../models/index.js';
 import { runInTenant, runAsPlatform } from '../../lib/context.js';
 import { logger } from '../../lib/logger.js';
+import { documentCounterKey } from '../../lib/numbering.js';
 import { invalidateOwnership } from './ownership.js';
 import { processRemoteStockRequests } from '../inventory/remote.js';
 import { afterTransferReplicated, applyRecord, fromWire, mergePartyBalance, toWire } from './apply.js';
@@ -105,21 +106,19 @@ async function push(spec: SyncSpec, tenantId: Types.ObjectId, branch: BranchScop
       .toArray();
     if (!docs.length) return;
     const r = await hq<{ results: { id: string; outcome: string; reason?: string; canonicalNumber?: string; originalNumber?: string; updatedAt?: Date }[] }>('/push', { method: 'POST', body: { collection: name, docs } });
-    if (name === 'sales' || name === 'salesdocuments') {
-      const renumbered = r.results.filter((x) => x.canonicalNumber);
-      for (const result of renumbered) {
-        await spec.model.collection.updateOne(
-          { _id: new Types.ObjectId(result.id), tenantId },
-          { $set: {
-            number: result.canonicalNumber,
-            syncOriginalNumber: result.originalNumber,
-            syncNumberAdjustedAt: result.updatedAt ?? new Date(),
-            ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
-          } },
-        );
-      }
-      if (renumbered.length) logger.warn({ collection: name, count: renumbered.length, records: renumbered.slice(0, 10).map(({ id, originalNumber, canonicalNumber }) => ({ id, originalNumber, canonicalNumber })) }, 'Assigned unique sync numbers to records with duplicate document numbers');
+    const renumbered = r.results.filter((x) => x.canonicalNumber);
+    for (const result of renumbered) {
+      await spec.model.collection.updateOne(
+        { _id: new Types.ObjectId(result.id), tenantId },
+        { $set: {
+          number: result.canonicalNumber,
+          syncOriginalNumber: result.originalNumber,
+          syncNumberAdjustedAt: result.updatedAt ?? new Date(),
+          ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
+        } },
+      );
     }
+    if (renumbered.length) logger.warn({ collection: name, count: renumbered.length, records: renumbered.slice(0, 10).map(({ id, originalNumber, canonicalNumber }) => ({ id, originalNumber, canonicalNumber })) }, 'Assigned unique sync numbers to records with duplicate document numbers');
     logger.debug({ collection: name, sent: docs.length }, 'sync push page');
     const rejected = r.results.filter((x) => x.outcome === 'conflict' || x.outcome.startsWith('rejected'));
     if (rejected.length) {
@@ -253,7 +252,7 @@ async function runRound(): Promise<SyncRunReport> {
   state.running = true;
   const report: SyncRunReport = { startedAt: new Date(), ok: false, pushed: {}, pulled: {}, failed: {} };
   try {
-    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; sequenceHighWater?: { sale?: { series: number; sequence: number } }; keyFingerprint: string }>('/hello');
+    const hello = await hq<{ protocol: number; business: any; branch: { id: Types.ObjectId; code: string }; sequenceHighWater?: { sale?: { year: number; series: number; sequence: number } }; keyFingerprint: string }>('/hello');
     state.online = true;
     if (hello.protocol !== SYNC_PROTOCOL) throw new Error(`HQ uses sync protocol ${hello.protocol}; update this server`);
     if (hello.keyFingerprint !== keyFingerprint()) throw new Error('ENCRYPTION_KEY differs from head office; copy HQ’s ENCRYPTION_KEY into this server’s .env');
@@ -275,8 +274,8 @@ async function runRound(): Promise<SyncRunReport> {
         tillIds: new Set(tills.map((x) => String(x._id))),
       };
       if (hello.sequenceHighWater?.sale) {
-        const { series, sequence } = hello.sequenceHighWater.sale;
-        await Counter.updateOne({ key: 'sale' }, [{ $set: {
+        const { year, series, sequence } = hello.sequenceHighWater.sale;
+        await Counter.updateOne({ key: documentCounterKey('sale', year) }, [{ $set: {
           generation: { $max: [{ $ifNull: ['$generation', 0] }, series] },
           seq: { $cond: [
             { $lt: [{ $ifNull: ['$generation', 0] }, series] },

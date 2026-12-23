@@ -211,7 +211,13 @@ function safeText(value: unknown, maxLength: number) {
   return String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9\s]/g, '').replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
 function traderReference(value: unknown) {
-  const reference = String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const raw = String(value ?? '');
+  const invoice = /^INV\/(\d+)\/\d{4}\/(\d{6})$/i.exec(raw);
+  // Keep the fiscal trader reference unique and within G03's 15-character limit while the printed invoice
+  // retains its complete, human-readable sequence/year/random format.
+  const reference = invoice
+    ? `INV${BigInt(invoice[1]!).toString(36).toUpperCase()}${invoice[2]}`
+    : raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (!reference || reference.length > 15) throw new IntegrationError('The AfeyPOS invoice number must contain 1 to 15 letters or digits after removing special characters for the Tremol G03.', 422, { maxLength: 15 }, false);
   return reference;
 }

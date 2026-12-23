@@ -7,7 +7,7 @@ import { assertWarehouseAccess, can, canSelfApprove, requireModule, requirePermi
 import { idempotent } from '../../http/idempotency.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { adjustInTransit, applyMovement } from './stock.js';
 import { requestRemoteStock } from './remote.js';
@@ -161,7 +161,7 @@ router.post('/inventory/adjustments', requirePermission('inventory.adjust'), ide
   if (!(await Warehouse.exists({ _id: input.warehouseId }))) throw notFound('Warehouse');
   if (input.approveNow && !can(req, 'inventory.adjust.approve')) throw forbidden('You cannot approve adjustments');
   const result = await withTransaction(async () => {
-    const number = await nextNumber('adjustment', 'ADJ');
+    const number = await nextDocumentNumber('adjustment', 'ADJ', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const [a] = await StockAdjustment.create([{ number, warehouseId: input.warehouseId, reason: input.reason, notes: input.notes, lines: input.lines, requestedBy: req.auth!.userId }]);
     const remoteQueued = input.approveNow ? await postAdjustment(req, a) : false;
     await audit(req, { action: input.approveNow ? 'inventory.adjustment_posted' : 'inventory.adjustment_requested', entity: 'StockAdjustment', entityId: a._id, details: { number, reason: input.reason, lines: input.lines.length } });
@@ -203,7 +203,7 @@ router.post('/inventory/transfers', requirePermission('inventory.transfer'), req
   const count = await Warehouse.countDocuments({ _id: { $in: [body.fromWarehouseId, body.toWarehouseId] } });
   if (count !== 2) throw notFound('Warehouse');
   const t = await withTransaction(async () => {
-    const number = await nextNumber('transfer', 'TRF');
+    const number = await nextDocumentNumber('transfer', 'TRF', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const [tr] = await StockTransfer.create([{ number, fromWarehouseId: body.fromWarehouseId, toWarehouseId: body.toWarehouseId, notes: body.notes, lines: body.lines, createdBy: req.auth!.userId }]);
     // With approval required, only a manager can create and dispatch in one go; anyone else makes a request.
     const rules = mergeCheckoutRules(req.tenant!.settings?.checkoutRules, req.tenant!.settings ?? {});
@@ -302,7 +302,7 @@ router.post('/inventory/stocktakes', requirePermission('inventory.stocktake'), r
   if (await Stocktake.exists({ warehouseId: body.warehouseId, status: 'counting' })) throw new AppError(409, 'STOCKTAKE_OPEN', 'A stocktake is already in progress for this warehouse');
   const products = await Product.find({ type: 'stock', trackStock: true, active: true, ...(body.categoryId ? { categoryId: body.categoryId } : {}) }, { _id: 1, costCents: 1 }).lean();
   const levels = new Map((await StockLevel.find({ warehouseId: body.warehouseId, productId: { $in: products.map((p) => p._id) } }).lean()).map((l) => [String(l.productId), l]));
-  const number = await nextNumber('stocktake', 'STK');
+    const number = await nextDocumentNumber('stocktake', 'STK', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const st = await Stocktake.create({
     number, warehouseId: body.warehouseId, categoryId: body.categoryId, notes: body.notes, startedBy: req.auth!.userId,
     lines: products.map((p) => ({ productId: p._id, expectedQty: levels.get(String(p._id))?.qty ?? 0, unitCostCents: levels.get(String(p._id))?.avgCostCents ?? p.costCents ?? 0 })),

@@ -24,7 +24,7 @@
  */
 import { Account, CashMovement, Voucher, Expense, GoodsReceipt, JournalEntry, LedgerEntry, PayrollRun, Payout, SalaryAdvance, Sale, SaleReturn, StockMovement, SupplierReturn, Warehouse } from '../../models/index.js';
 import { requireTenantId } from '../../lib/context.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { badRequest } from '../../lib/errors.js';
 import { DEFAULT_CHART, EXPENSE_CODE_END, EXPENSE_CODE_START } from './chart.js';
 
@@ -81,7 +81,7 @@ export async function postJournal(codes: Codes | null, j: { key?: string; date: 
   }
   if (j.key && (await JournalEntry.exists({ sourceKey: j.key }))) return null;
   try {
-    const [e] = await JournalEntry.create([{ number: await nextNumber('journal', 'JE'), date: j.date, memo: j.memo, source: j.source, sourceKey: j.key, branchId: j.branchId, lines, totalCents: Math.max(dr, cr), manual: Boolean(j.manual), createdBy: j.createdBy, reversalOf: j.reversalOf }]);
+    const [e] = await JournalEntry.create([{ number: await nextDocumentNumber('journal', 'JE', j.date), date: j.date, memo: j.memo, source: j.source, sourceKey: j.key, branchId: j.branchId, lines, totalCents: Math.max(dr, cr), manual: Boolean(j.manual), createdBy: j.createdBy, reversalOf: j.reversalOf }]);
     return e;
   } catch (err: any) {
     if (err?.code === 11000 && err?.keyPattern?.sourceKey) return null;

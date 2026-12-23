@@ -5,7 +5,7 @@ import { Branch, Customer, Product, Sale, SalesDocument, Tenant, Warehouse } fro
 import { idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { assertBranchAccess, requireModule, requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { withTransaction } from '../../db/connection.js';
 import { quotePrice } from '../catalog/pricing.js';
@@ -16,7 +16,7 @@ import { runAsPlatform } from '../../lib/context.js';
 const router = Router();
 
 const MODULE_FOR = { quotation: 'quotations', sales_order: 'salesOrders', delivery_note: 'deliveryNotes' } as const;
-const PREFIX = { quotation: 'QT', sales_order: 'SO', delivery_note: 'DN' } as const;
+const PREFIX = { quotation: 'QUO', sales_order: 'SO', delivery_note: 'DN' } as const;
 
 const docSchema = z.object({
   type: z.enum(['quotation', 'sales_order']),
@@ -37,7 +37,7 @@ router.get('/documents', requirePermission('sales.read'), async (req, res) => {
   const filter: Record<string, unknown> = { type: q.type, cashierDesk: { $ne: true } };
   if (q.status) filter.status = q.status;
   if (q.customerId) filter.customerId = q.customerId;
-  if (q.q) filter.number = new RegExp(q.q.replace(/[^\w-]/g, ''), 'i');
+  if (q.q) filter.number = new RegExp(q.q.replace(/[^\w/-]/g, ''), 'i');
   const [data, total] = await Promise.all([SalesDocument.find(filter).sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(), SalesDocument.countDocuments(filter)]);
   // Email addresses for "Email with PDF".
   const emails = new Map((await Customer.find({ _id: { $in: data.map((d) => d.customerId).filter(Boolean) } }, { email: 1 }).lean()).map((c) => [String(c._id), c.email]));
@@ -75,7 +75,7 @@ router.post('/documents', requirePermission('quotations.manage'), async (req, re
     const tax = calculateTax(amount, rate, settings.pricesIncludeTax ?? true);
     lines.push({ productId: product._id, sku: product.sku, name: product.name, unitCode: unit.code, unitFactor: unit.factor, qty: roundQty(l.qty), unitPriceCents: unitPrice, discountCents: Math.min(l.discountCents, gross), taxRateBp: rate, taxCents: tax.tax, totalCents: tax.gross });
   }
-  const number = await nextNumber(body.type, PREFIX[body.type]);
+  const number = await nextDocumentNumber(body.type, PREFIX[body.type], new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const doc = await SalesDocument.create({
     type: body.type, number, customerId: customer?._id, customerName: customer?.name ?? body.customerName, branchId: branch._id, warehouseId, priceList, lines,
     totalCents: lines.reduce((a, l) => a + l.totalCents, 0), taxCents: lines.reduce((a, l) => a + l.taxCents, 0),
@@ -135,7 +135,7 @@ router.post('/delivery-notes', requirePermission('sales.read'), requireModule('d
     if (l.qty + (delivered.get(String(l._id)) ?? 0) > (src.qty ?? 0) - (src.returnedQty ?? 0)) throw unprocessable(`Cannot deliver more ${l.name} than was sold`);
   }
   if (!lines.length) throw unprocessable('Nothing left to deliver on this sale');
-  const number = await nextNumber('delivery_note', 'DN');
+  const number = await nextDocumentNumber('delivery_note', 'DN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const dn = await SalesDocument.create({ type: 'delivery_note', number, saleId: sale._id, customerId: sale.customerId, customerName: customer?.name, branchId: sale.branchId, warehouseId: sale.warehouseId, lines, deliveryAddress: body.deliveryAddress ?? customer?.address, driver: body.driver, vehicle: body.vehicle, notes: body.notes, status: 'sent', createdBy: req.auth!.userId });
   await audit(req, { action: 'delivery_note.created', entity: 'SalesDocument', entityId: dn._id, details: { number, sale: sale.number } });
   res.status(201).json({ data: dn });

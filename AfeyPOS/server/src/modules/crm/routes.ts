@@ -15,7 +15,7 @@ import { idParam, objectId, parse } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { runAsPlatform, runInTenant } from '../../lib/context.js';
 import { registerJob } from '../../jobs/queue.js';
 import { notify } from '../notifications/service.js';
@@ -197,7 +197,7 @@ const campaignBody = z.object({ name: z.string().trim().min(2).max(100), channel
 router.post('/crm/campaigns', requirePermission('crm.manage'), async (req, res) => {
   const body = parse(campaignBody, req.body);
   if (body.channel === 'email' && !body.subject) throw badRequest('Give the email a subject');
-  const c = await Campaign.create({ ...body, number: await nextNumber('campaign', 'CMP'), createdBy: req.auth!.userId });
+  const c = await Campaign.create({ ...body, number: await nextDocumentNumber('campaign', 'CMP', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), createdBy: req.auth!.userId });
   res.status(201).json({ data: c });
 });
 

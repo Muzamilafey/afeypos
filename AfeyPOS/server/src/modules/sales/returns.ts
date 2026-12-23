@@ -6,7 +6,7 @@ import { roundQty } from '@afeypos/shared';
 import { CashMovement, Customer, LedgerEntry, PaymentIntent, Payout, Product, Sale, SaleReturn, Shift, Till } from '../../models/index.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { objectId, qty } from '../../http/validate.js';
 import { can } from '../../http/auth.js';
@@ -60,7 +60,7 @@ export async function processReturn(req: Request, saleId: Types.ObjectId, input:
     if (sale.status === 'voided' || sale.status === 'returned') throw unprocessable('This sale has already been fully returned or voided', 'SALE_CLOSED');
     const userId = req.auth!.userId;
     const authz = new Authorizer(req, input.overrideToken);
-    const number = await nextNumber('return', 'RTN');
+    const number = await nextDocumentNumber('return', 'CRN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const returnId = new Types.ObjectId();
 
     let shift = null;
@@ -221,7 +221,7 @@ export async function voidSale(req: Request, saleId: Types.ObjectId, input: z.in
       // Fiscal invoices are reversed by a credit note on the same original signing system.
       const main = [...sale.payments].sort((a, b) => b.amountCents - a.amountCents)[0]?.method;
       const [note] = await SaleReturn.create([{
-        number: await nextNumber('return', 'RTN'), clientRequestId: `void:${sale._id}`, saleId: sale._id, branchId: sale.branchId, shiftId: sale.shiftId, customerId: sale.customerId,
+        number: await nextDocumentNumber('return', 'CRN', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), clientRequestId: `void:${sale._id}`, saleId: sale._id, branchId: sale.branchId, shiftId: sale.shiftId, customerId: sale.customerId,
         lines: sale.lines.map((l) => ({ lineId: l._id, productId: l.productId, name: l.name, qty: l.qty, baseQty: l.baseQty, refundCents: l.totalCents, netCents: l.netCents, taxCents: l.taxCents, costCents: l.costCents, restocked: true })),
         refundCents: sale.totalCents, refundMethod: main === 'mpesa' || main === 'gateway' ? 'mpesa' : main === 'card' ? 'card' : main === 'credit' ? 'account' : 'cash',
         reason: `Void: ${input.reason}`, isVoid: true, processedBy: userId,

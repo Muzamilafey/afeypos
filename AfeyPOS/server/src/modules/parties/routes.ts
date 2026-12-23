@@ -8,7 +8,7 @@ import { requireModule, requirePermission } from '../../http/auth.js';
 import { idempotent } from '../../http/idempotency.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber, nextNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { allocateAgainstOpen, postCustomerCredit } from '../sales/returns.js';
 import { notify } from '../notifications/service.js';
@@ -158,7 +158,7 @@ router.post('/customers/:id/payments', requirePermission('customers.payments'), 
   const result = await withTransaction(async () => {
     const customer = await Customer.findById(id);
     if (!customer) throw notFound('Customer');
-    const number = await nextNumber('receipt', 'PAY');
+    const number = await nextDocumentNumber('receipt', 'PAY', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const payId = new Types.ObjectId();
     let reference = body.reference;
     if (body.method === 'mpesa' || body.method === 'gateway') {
@@ -195,7 +195,7 @@ router.post('/customers/:id/adjustments', requirePermission('credit.approve'), r
   const r = await withTransaction(async () => {
     const c = await Customer.findOneAndUpdate({ _id: id }, { $inc: { balanceCents: body.amountCents } }, { new: true });
     if (!c) throw notFound('Customer');
-    const number = await nextNumber('adjustment-customer', 'CAD');
+    const number = await nextDocumentNumber('adjustment-customer', 'CAD', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const allocations = body.amountCents < 0 ? await allocateAgainstOpen('customer', id, -body.amountCents) : undefined;
     const [e] = await LedgerEntry.create([{ partyType: 'customer', partyId: id, kind: 'adjustment', amountCents: body.amountCents, openCents: body.amountCents > 0 ? body.amountCents : 0, balanceAfterCents: c.balanceCents, notes: body.reason, ref: { type: 'Adjustment', id: new Types.ObjectId(), number }, userId: req.auth!.userId, allocations }]);
     await audit(req, { action: 'customer.balance_adjusted', entity: 'Customer', entityId: id, details: body });
@@ -267,7 +267,7 @@ router.post('/suppliers/:id/charges', requirePermission('suppliers.manage'), req
   const result = await withTransaction(async () => {
     const supplier = await Supplier.findOneAndUpdate({ _id: id }, { $inc: { balanceCents: body.amountCents } }, { new: true });
     if (!supplier) throw notFound('Supplier');
-    const number = await nextNumber('supplier-charge', 'SPC');
+    const number = await nextDocumentNumber('supplier-charge', 'SPC', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const chargeId = new Types.ObjectId();
     const [entry] = await LedgerEntry.create([{ partyType: 'supplier', partyId: id, kind: 'supplier_charge', amountCents: body.amountCents, openCents: body.amountCents, balanceAfterCents: supplier.balanceCents, dueDate: body.dueDate, reference: body.reference, notes: body.reason, attachmentFileId: body.attachmentFileId, ref: { type: 'SupplierCharge', id: chargeId, number }, userId: req.auth!.userId }]);
     await audit(req, { action: 'supplier.charge_added', entity: 'Supplier', entityId: id, details: { number, amountCents: body.amountCents, dueDate: body.dueDate, reference: body.reference } });
@@ -283,7 +283,7 @@ router.post('/suppliers/:id/payments', requirePermission('suppliers.pay'), requi
   const r = await withTransaction(async () => {
     const s = await Supplier.findOneAndUpdate({ _id: id }, { $inc: { balanceCents: -body.amountCents } }, { new: true });
     if (!s) throw notFound('Supplier');
-    const number = await nextNumber('supplier-payment', 'SPY');
+    const number = await nextDocumentNumber('supplier-payment', 'SPY', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
     const allocations = await allocateAgainstOpen('supplier', id, body.amountCents);
     for (const a of allocations) {
       const entry = await LedgerEntry.findById(a.entryId).lean();

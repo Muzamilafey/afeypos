@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { CashMovement, Sale, SaleReturn, Shift, Till } from '../../models/index.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, forbidden, notFound } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { assertBranchAccess, can } from '../../http/auth.js';
 import { denominationTotalCents, denominationsFor, mergeCheckoutRules } from '@afeypos/shared';
@@ -41,7 +41,7 @@ export async function openShift(req: Request, tillId: Types.ObjectId, openingFlo
   }
   try {
     return await withTransaction(async () => {
-      const number = await nextNumber('shift', 'SHF');
+      const number = await nextDocumentNumber('shift', 'SHF');
       const [shift] = await Shift.create([{ number, tillId, branchId: till.branchId, userId: req.auth!.userId, openingFloatCents, openingDenominations }]);
       if (openingFloatCents > 0) await CashMovement.create([{ shiftId: shift._id, tillId, type: 'float', amountCents: openingFloatCents, userId: req.auth!.userId, reason: 'Opening float' }]);
       await audit(req, { action: 'shift.opened', entity: 'Shift', entityId: shift._id, details: { till: till.code, openingFloatCents } });
@@ -106,7 +106,7 @@ export async function recordCashDrop(req: Request, shiftId: Types.ObjectId, amou
     if (denominations) checkCount(req, amountCents, denominations, 'cash drop');
     const summary = await shiftSummary(shift._id);
     if (amountCents > summary.expectedCashCents) throw new AppError(422, 'DROP_MORE_THAN_DRAWER', 'That is more than the cash in the drawer');
-    const number = await nextNumber('cashdrop', 'DRP');
+    const number = await nextDocumentNumber('cashdrop', 'DRP');
     const [m] = await CashMovement.create([{ shiftId, tillId: shift.tillId, type: 'drop', amountCents: -amountCents, reason: note || 'Cash drop', userId: req.auth!.userId, supervisorId: new Types.ObjectId(supervisorId), number, denominations }]);
     await audit(req, { action: 'shift.cash_drop', entity: 'Shift', entityId: shiftId, supervisorId, details: { number, amountCents, note: note ?? null, tillId: shift.tillId ? String(shift.tillId) : null } });
     return m;

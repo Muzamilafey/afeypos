@@ -10,7 +10,7 @@ import { Product, PurchaseOrder, Supplier, SupplierQuotation, Warehouse } from '
 import { idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { resolveUnit } from '../catalog/units.js';
 import { emailDocument } from '../documents/routes.js';
@@ -49,7 +49,7 @@ router.get('/supplier-quotations', requirePermission('purchasing.read'), async (
   if (q.open) filter.status = { $in: OPEN };
   if (q.supplierId) filter.supplierId = q.supplierId;
   if (q.groupId) filter.groupId = q.groupId;
-  if (q.q) filter.number = new RegExp(q.q.replace(/[^\w-]/g, ''), 'i');
+  if (q.q) filter.number = new RegExp(q.q.replace(/[^\w/-]/g, ''), 'i');
   const [data, total] = await Promise.all([
     SupplierQuotation.find(filter).sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).populate('supplierId', 'name email').lean(),
     SupplierQuotation.countDocuments(filter),
@@ -84,7 +84,7 @@ router.post('/supplier-quotations', requirePermission('purchasing.manage'), asyn
   const created = [];
   const emails: Record<string, unknown> = {};
   for (const s of suppliers) {
-    const q = await SupplierQuotation.create({ number: await nextNumber('rfq', 'RFQ'), groupId, supplierId: s._id, warehouseId: body.warehouseId, respondBy: body.respondBy, notes: body.notes, lines, createdBy: req.auth!.userId });
+    const q = await SupplierQuotation.create({ number: await nextDocumentNumber('rfq', 'RFQ', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi'), groupId, supplierId: s._id, warehouseId: body.warehouseId, respondBy: body.respondBy, notes: body.notes, lines, createdBy: req.auth!.userId });
     if (body.send) emails[String(s._id)] = await sendRfq(req, q, body.message);
     created.push(q);
   }
@@ -154,7 +154,7 @@ router.post('/supplier-quotations/:id/accept', requirePermission('purchasing.man
   const pick = body.lineIds?.map(String);
   const lines = q.lines.filter((l) => l.available !== false && l.unitCostCents != null && (!pick || pick.includes(String(l._id))));
   if (!lines.length) throw badRequest('No priced lines to order');
-  const number = await nextNumber('po', 'PO');
+  const number = await nextDocumentNumber('po', 'PO', new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
   const po = await PurchaseOrder.create({
     number, supplierId: q.supplierId, warehouseId: q.warehouseId, expectedAt: body.expectedAt ?? (q.deliveryDays != null ? new Date(Date.now() + q.deliveryDays * 86_400_000) : undefined),
     notes: `From quotation ${q.number}${q.supplierRef ? ` (supplier ref ${q.supplierRef})` : ''}`, supplierQuotationId: q._id, createdBy: req.auth!.userId,

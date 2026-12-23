@@ -53,8 +53,9 @@ export interface ReceiptOptions {
 /** "20261025143000" -> "25/10/2026 14:30:00" */
 const etimsTime = (s?: string | null) => (s && /^\d{14}$/.test(s) ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)} ${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}` : (s ?? ''));
 
-/** Customer-facing receipt number; the stored sale number keeps its branch-safe prefix for internal references and sync. */
+/** Customer-facing receipt number; keep new invoice-style numbers intact and shorten legacy receipt IDs. */
 export function receiptDisplayNumber(number: string): string {
+  if (/^[A-Z]{2,8}\/\d+\/\d{4}\/\d{6}$/i.test(String(number))) return String(number).toUpperCase();
   const sequence = String(number).match(/(?:^|-)(\d+)$/)?.[1];
   return sequence ? sequence.replace(/^0+(?=\d)/, '') : number;
 }

@@ -21,7 +21,7 @@ import { escapeRegex, idParam, objectId, pagination, parse, qty } from '../../ht
 import { requirePermission } from '../../http/auth.js';
 import { AppError, badRequest, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
-import { nextNumber } from '../../lib/numbering.js';
+import { nextDocumentNumber, nextNumber } from '../../lib/numbering.js';
 import { normalizePhone, isKenyanMobile } from '../../lib/phone.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { env } from '../../config/env.js';
@@ -345,7 +345,7 @@ storefrontRoutes.post('/orders', orderLimiter, async (req, res) => {
   const customer = await findOrCreateCustomer({ ...body.customer, phone }, body.marketingOptIn);
   const branchId = q.settings.branchId ?? (await Warehouse.findById(q.warehouseId, { branchId: 1 }).lean())?.branchId;
   const o = await OnlineOrder.create({
-    number: await nextNumber('online-order', 'WEB'), clientRequestId: body.clientRequestId, trackingToken: crypto.randomBytes(12).toString('base64url'),
+    number: await nextDocumentNumber('online-order', 'WEB'), clientRequestId: body.clientRequestId, trackingToken: crypto.randomBytes(12).toString('base64url'),
     status: payNow ? 'pending_payment' : 'placed', customer: { name: body.customer.name, phone, email: body.customer.email || undefined }, customerId: customer._id,
     fulfilment: body.fulfilment, address: body.address, area: body.area, notes: body.notes, branchId, warehouseId: q.warehouseId,
     lines: q.lines, subtotalCents: q.subtotalCents, deliveryFeeCents: q.deliveryFeeCents, totalCents: q.totalCents,
