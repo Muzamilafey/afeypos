@@ -14,6 +14,7 @@ import { checkoutRulesOf, closeShift, hideExpected, openShift, recordCashDrop, r
 import { Shift } from '../../models/index.js';
 import { creditNoteAsReceipt, receiptContext, receiptDisplayNumber, renderReceiptEscPos, renderReceiptHtml, renderReceiptText } from '../hardware/receipt.js';
 import { runAsPlatform } from '../../lib/context.js';
+import { documentDate } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { consumeOverride } from '../auth/routes.js';
 
@@ -235,14 +236,28 @@ router.post('/sales/:id/send-receipt', requirePermission('sales.read'), async (r
 // ---- shifts ----
 router.get('/shifts', requirePermission('shifts.open'), async (req, res) => {
   const q = parse(pagination.extend({ status: z.enum(['open', 'closed']).optional(), tillId: objectId.optional() }), req.query);
-  const filter: Record<string, unknown> = {};
-  if (!can(req, 'shifts.manage')) filter.userId = req.auth!.userId;
+  const scope: Record<string, unknown> = {};
+  if (!can(req, 'shifts.manage')) scope.userId = req.auth!.userId;
+  if (q.tillId) scope.tillId = q.tillId;
+  const filter: Record<string, unknown> = { ...scope };
   if (q.status) filter.status = q.status;
-  if (q.tillId) filter.tillId = q.tillId;
-  const [rows, total] = await Promise.all([Shift.find(filter).sort({ openedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(), Shift.countDocuments(filter)]);
+  const [rows, total, openShifts] = await Promise.all([
+    Shift.find(filter).sort({ openedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    Shift.countDocuments(filter),
+    Shift.find({ ...scope, status: 'open' }, { openedAt: 1 }).lean(),
+  ]);
+  const timezone = req.tenant?.settings?.timezone ?? 'Africa/Nairobi';
+  const today = documentDate(new Date(), timezone);
+  const overdueIds = new Set(openShifts.filter((shift) => documentDate(new Date(shift.openedAt), timezone) < today).map((shift) => String(shift._id)));
+  const userIds = [...new Set(rows.map((shift) => String(shift.userId)))];
+  const users = await User.find({ _id: { $in: userIds } }, { name: 1 }).lean();
+  const names = new Map(users.map((user) => [String(user._id), user.name]));
   const blind = checkoutRulesOf(req).shifts.blindClose && !can(req, 'shifts.manage');
-  const data = blind ? rows.map(({ expectedCashCents: _e, varianceCents: _v, ...r }) => r) : rows;
-  res.json({ data, total, page: q.page, limit: q.limit });
+  const data = rows.map((shift) => {
+    const visible = blind ? (({ expectedCashCents: _e, varianceCents: _v, ...rest }) => rest)(shift) : shift;
+    return { ...visible, openedByName: names.get(String(shift.userId)) ?? 'Unknown user', overdueOpen: overdueIds.has(String(shift._id)) };
+  });
+  res.json({ data, total, page: q.page, limit: q.limit, overdueOpenCount: overdueIds.size, businessDate: today });
 });
 
 router.get('/shifts/current', requirePermission('shifts.open'), async (req, res) => {
@@ -293,6 +308,35 @@ router.get('/shifts/:id/report', requirePermission('shifts.open'), async (req, r
   <h3>Cash</h3><table>${kv('Opening float', m(sh.openingFloatCents))}${summary.cashMovements?.drop ? kv(`Cash drops (${summary.cashMovements.drop.count})`, m(Math.abs(summary.cashMovements.drop.totalCents))) : ''}${summary.blind ? '' : kv('Expected in drawer', m(summary.expectedCashCents ?? sh.expectedCashCents))}${closed ? kv('Counted', m(sh.countedCashCents)) : ''}${closed && !summary.blind ? kv('Difference', m(sh.varianceCents)) : ''}</table>
   ${countTable(sh.openingDenominations, 'Opening float count')}${countTable(sh.denominations, 'Closing cash count')}
   ${sh.notes ? `<h3>Notes</h3><p>${esc(sh.notes)}</p>` : ''}<p style="margin-top:14px">Cashier signature: ____________</p><p>Supervisor signature: ____________</p></body></html>`);
+});
+
+/** Detailed A4 shift document with products and prices; the separate X/Z report remains the compact till report. */
+router.get('/shifts/:id/detail-report', requirePermission('shifts.open'), async (req, res) => {
+  const summary: any = hideExpected(req, await shiftSummary(idParam(req.params.id)));
+  const sh = summary.shift;
+  if (!can(req, 'shifts.manage') && String(sh.userId) !== String(req.auth!.userId)) throw notFound('Shift');
+  const tenant: any = await runAsPlatform(() => Tenant.findById(req.tenant!._id, { name: 1, settings: 1 }).lean());
+  const currency = tenant?.settings?.currency ?? 'KES';
+  const m = (c?: number | null) => c === undefined || c === null ? '—' : formatMoney(c, currency);
+  const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+  const [till, cashier] = await Promise.all([Till.findById(sh.tillId, { name: 1 }).lean(), User.findById(sh.userId, { name: 1 }).lean()]);
+  const kv = (key: string, value: string) => `<tr><th>${esc(key)}</th><td>${esc(value)}</td></tr>`;
+  const productRows = (summary.products ?? []).map((product: any) => `<tr><td>${esc(product.name ?? 'Product')}${product.sku ? `<small>${esc(product.sku)}</small>` : ''}</td><td>${esc(product.unitCode ?? '')}</td><td class="n">${esc(String(product.qty ?? 0))}</td><td class="n">${esc(m(product.unitPriceCents))}</td><td class="n">${esc(m(product.discountCents))}</td><td class="n">${esc(m(product.taxCents))}</td><td class="n">${esc(m(product.totalCents))}</td></tr>`).join('');
+  const paymentRows = Object.entries(summary.paymentsByMethod ?? {}).map(([method, value]: any) => `<tr><td>${esc(method.replaceAll('_', ' '))}</td><td class="n">${value.count}</td><td class="n">${esc(m(value.totalCents))}</td></tr>`).join('');
+  const refundRows = (summary.refunds ?? []).map((refund: any) => `<tr><td>${esc(String(refund._id ?? 'other').replaceAll('_', ' '))}</td><td class="n">${esc(m(refund.total))}</td></tr>`).join('');
+  const movementRows = Object.entries(summary.cashMovements ?? {}).map(([type, value]: any) => `<tr><td>${esc(type.replaceAll('_', ' '))}</td><td class="n">${value.count}</td><td class="n">${esc(m(value.totalCents))}</td></tr>`).join('');
+  const closed = sh.status === 'closed';
+  res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Shift details ${esc(sh.number)}</title><style>
+    @page{size:A4;margin:12mm}*{box-sizing:border-box}body{font:10pt/1.4 Arial, sans-serif;color:#172033;margin:0}h1{font-size:20pt;margin:0;color:#1f3b57}h2{font-size:13pt;margin:18px 0 6px;color:#1f3b57}.muted{color:#65748b}.head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1f3b57;padding-bottom:12px}.right{text-align:right}.meta{width:100%;border-collapse:collapse;margin-top:12px}.meta th,.meta td{border-bottom:1px solid #dfe5ec;text-align:left;padding:5px 8px}.meta th{width:22%;color:#65748b;font-weight:600}.meta td{width:28%}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}.stat{border:1px solid #dfe5ec;border-radius:5px;padding:8px}.stat b{display:block;font-size:12pt;margin-top:2px}table.items,table.payments,table.moves{width:100%;border-collapse:collapse}th,td{padding:6px;border-bottom:1px solid #dfe5ec;text-align:left}thead{display:table-header-group}thead th{background:#1f3b57;color:white;font-weight:700}.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}small{display:block;color:#65748b}.signatures{display:flex;gap:30px;margin-top:38px}.signatures div{flex:1;border-top:1px solid #8993a1;padding-top:5px;color:#65748b}@media print{tr{break-inside:avoid}h2{break-after:avoid}}
+  </style></head><body><header class="head"><div><h1>${esc(tenant?.name ?? 'Afey POS')}</h1><div class="muted">Detailed shift activity</div></div><div class="right"><strong>${esc(sh.number)}</strong><div>${closed ? 'Closed shift' : 'Open shift'}</div></div></header>
+  <table class="meta"><tbody>${kv('Till', till?.name ?? '')}${kv('Opened by', cashier?.name ?? '')}${kv('Opened', new Date(sh.openedAt).toLocaleString('en-KE', { timeZone: tenant?.settings?.timezone ?? 'Africa/Nairobi' }))}${kv('Closed', sh.closedAt ? new Date(sh.closedAt).toLocaleString('en-KE', { timeZone: tenant?.settings?.timezone ?? 'Africa/Nairobi' }) : 'Still open')}</tbody></table>
+  <div class="stats"><div class="stat">Sales<b>${summary.sales.count}</b></div><div class="stat">Sales total<b>${esc(m(summary.sales.totalCents))}</b></div><div class="stat">Discounts<b>${esc(m(summary.sales.discountCents))}</b></div><div class="stat">Voids<b>${summary.voids.count} · ${esc(m(summary.voids.totalCents))}</b></div></div>
+  <h2>Products sold</h2><table class="items"><thead><tr><th>Product / SKU</th><th>Unit</th><th class="n">Quantity</th><th class="n">Unit price</th><th class="n">Discount</th><th class="n">Tax</th><th class="n">Total</th></tr></thead><tbody>${productRows || '<tr><td colspan="7">No product lines were recorded.</td></tr>'}</tbody><tfoot><tr><th colspan="6">Product total</th><th class="n">${esc(m((summary.products ?? []).reduce((total: number, product: any) => total + (product.totalCents ?? 0), 0)))}</th></tr></tfoot></table>
+  <h2>Payments</h2><table class="payments"><thead><tr><th>Method</th><th class="n">Count</th><th class="n">Amount</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="3">No payments recorded.</td></tr>'}</tbody></table>
+  <h2>Refunds</h2><table class="payments"><thead><tr><th>Method</th><th class="n">Amount</th></tr></thead><tbody>${refundRows || '<tr><td colspan="2">No refunds recorded.</td></tr>'}</tbody></table>
+  <h2>Cash movements</h2><table class="moves"><thead><tr><th>Type</th><th class="n">Count</th><th class="n">Amount</th></tr></thead><tbody>${movementRows || '<tr><td colspan="3">No cash movements recorded.</td></tr>'}</tbody></table>
+  ${summary.blind ? '' : `<p><strong>Expected cash:</strong> ${esc(m(summary.expectedCashCents))}${closed ? ` · <strong>Counted:</strong> ${esc(m(sh.countedCashCents))} · <strong>Variance:</strong> ${esc(m(sh.varianceCents))}` : ''}</p>`}
+  ${sh.notes ? `<h2>Notes</h2><p>${esc(sh.notes)}</p>` : ''}<div class="signatures"><div>Cashier signature</div><div>Supervisor signature</div></div><script>window.onload=()=>window.print()</script></body></html>`);
 });
 
 router.post('/shifts/:id/cash', requirePermission('cash.movement'), async (req, res) => {

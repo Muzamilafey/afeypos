@@ -1,9 +1,9 @@
 import type { Request } from 'express';
 import { Types } from 'mongoose';
-import { CashMovement, Sale, SaleReturn, Shift, Till } from '../../models/index.js';
+import { Branch, CashMovement, Sale, SaleReturn, Shift, Till } from '../../models/index.js';
 import { withTransaction } from '../../db/connection.js';
 import { AppError, forbidden, notFound } from '../../lib/errors.js';
-import { nextDocumentNumber } from '../../lib/numbering.js';
+import { nextDailyDocumentNumber, nextDocumentNumber } from '../../lib/numbering.js';
 import { audit } from '../../lib/audit.js';
 import { assertBranchAccess, can } from '../../http/auth.js';
 import { denominationTotalCents, denominationsFor, mergeCheckoutRules } from '@afeypos/shared';
@@ -27,6 +27,8 @@ export async function openShift(req: Request, tillId: Types.ObjectId, openingFlo
   checkCount(req, openingFloatCents, openingDenominations, 'opening float');
   const till = await Till.findOne({ _id: tillId, active: true });
   if (!till) throw notFound('Till');
+  const branch = await Branch.findById(till.branchId, { code: 1 }).lean();
+  if (!branch) throw notFound('Branch');
   assertBranchAccess(req, till.branchId);
   // Branch servers sell only from their own branch's tills (the stock of other branches is read-only here).
   await assertWarehouseOwned(till.warehouseId);
@@ -41,7 +43,7 @@ export async function openShift(req: Request, tillId: Types.ObjectId, openingFlo
   }
   try {
     return await withTransaction(async () => {
-      const number = await nextDocumentNumber('shift', 'SHF');
+      const number = await nextDailyDocumentNumber('shift', 'SHF', branch.code, new Date(), req.tenant?.settings?.timezone ?? 'Africa/Nairobi');
       const [shift] = await Shift.create([{ number, tillId, branchId: till.branchId, userId: req.auth!.userId, openingFloatCents, openingDenominations }]);
       if (openingFloatCents > 0) await CashMovement.create([{ shiftId: shift._id, tillId, type: 'float', amountCents: openingFloatCents, userId: req.auth!.userId, reason: 'Opening float' }]);
       await audit(req, { action: 'shift.opened', entity: 'Shift', entityId: shift._id, details: { till: till.code, openingFloatCents } });
@@ -64,6 +66,21 @@ export async function shiftSummary(shiftId: Types.ObjectId) {
     { $unwind: '$payments' },
     { $group: { _id: '$payments.method', total: { $sum: '$payments.amountCents' }, count: { $sum: 1 } } },
   ]);
+  const products = await Sale.aggregate([
+    { $match: { shiftId: shift._id, status: { $ne: 'voided' } } },
+    { $unwind: '$lines' },
+    { $group: {
+      _id: { productId: '$lines.productId', sku: '$lines.sku', name: '$lines.name', unitCode: '$lines.unitCode', unitPriceCents: '$lines.unitPriceCents' },
+      qty: { $sum: '$lines.qty' },
+      baseQty: { $sum: { $ifNull: ['$lines.baseQty', '$lines.qty'] } },
+      discountCents: { $sum: { $add: [{ $ifNull: ['$lines.discountCents', 0] }, { $ifNull: ['$lines.cartDiscountCents', 0] }] } },
+      taxCents: { $sum: { $ifNull: ['$lines.taxCents', 0] } },
+      totalCents: { $sum: { $ifNull: ['$lines.totalCents', 0] } },
+      lineCount: { $sum: 1 },
+    } },
+    { $sort: { '_id.name': 1, '_id.unitCode': 1, '_id.unitPriceCents': 1 } },
+    { $project: { _id: 0, productId: '$_id.productId', sku: '$_id.sku', name: '$_id.name', unitCode: '$_id.unitCode', unitPriceCents: '$_id.unitPriceCents', qty: 1, baseQty: 1, discountCents: 1, taxCents: 1, totalCents: 1, lineCount: 1 } },
+  ]);
   const [sales] = await Sale.aggregate([
     { $match: { shiftId: shift._id, status: { $ne: 'voided' } } },
     { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$totalCents' }, discounts: { $sum: '$discountCents' }, tax: { $sum: '$taxCents' } } },
@@ -76,6 +93,7 @@ export async function shiftSummary(shiftId: Types.ObjectId) {
     expectedCashCents,
     cashMovements: Object.fromEntries(byType.map((r) => [r._id, { totalCents: r.total, count: r.count }])),
     paymentsByMethod: Object.fromEntries(byMethod.map((r) => [r._id, { totalCents: r.total, count: r.count }])),
+    products,
     sales: { count: sales?.count ?? 0, totalCents: sales?.total ?? 0, discountCents: sales?.discounts ?? 0, taxCents: sales?.tax ?? 0 },
     voids: { count: voids?.count ?? 0, totalCents: voids?.total ?? 0 },
     refunds,

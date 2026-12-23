@@ -151,16 +151,19 @@ export function ShiftsPage() {
   const toast = useToast();
   const list = useList(['shifts'], '/shifts', { limit: 50 });
   const [selected, setSelected] = useState<any>(null);
+  const overdueOpenCount = (list.data as { overdueOpenCount?: number } | undefined)?.overdueOpenCount ?? 0;
   const tillName = (id: string) => locs.data?.tills.find((t) => t._id === id)?.name ?? '—';
   return (
     <div>
       <PageHeader title="Shifts & tills" subtitle={can('shifts.manage') ? 'All shifts' : 'Your shifts'} />
+      {overdueOpenCount > 0 && <div role="alert" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">{overdueOpenCount} {overdueOpenCount === 1 ? 'shift is' : 'shifts are'} still open from a previous business day. Review and close them.</div>}
       <div className="card">
         <DataTable rows={list.data?.data} loading={list.isLoading} error={list.error} onRowClick={setSelected}
           columns={[
-            { key: 'n', header: 'Shift', render: (r: any) => r.number },
+            { key: 'n', header: 'Shift', render: (r: any) => <div><div>{r.number}</div>{r.overdueOpen && <div className="mt-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">Not closed on opening day</div>}</div> },
             { key: 't', header: 'Till', render: (r: any) => tillName(r.tillId) },
             { key: 'o', header: 'Opened', render: (r: any) => dateTime(r.openedAt) },
+            { key: 'by', header: 'Opened by', render: (r: any) => r.openedByName ?? 'Unknown user' },
             { key: 'c', header: 'Closed', render: (r: any) => dateTime(r.closedAt) },
             { key: 'e', header: 'Expected cash', className: 'num', render: (r: any) => (r.expectedCashCents !== undefined ? money(r.expectedCashCents) : '—') },
             { key: 'v', header: 'Variance', className: 'num', render: (r: any) => (r.varianceCents !== undefined ? <span className={r.varianceCents < 0 ? 'text-red-600' : r.varianceCents > 0 ? 'text-amber-600' : ''}>{money(r.varianceCents)}</span> : '—') },
@@ -174,6 +177,7 @@ export function ShiftsPage() {
 
 function ShiftModal({ shift, onClose, onChanged }: { shift: any; onClose: () => void; onChanged: () => void }) {
   const { can } = useAuth();
+  const toast = useToast();
   const summary = useQuery({ queryKey: ['shift-summary', shift._id], queryFn: () => api<{ data: any }>(`/shifts/${shift._id}/summary`).then((r) => r.data) });
   const { me } = useAuth();
   const [counts, setCounts] = useState<CashCounts>({});
@@ -199,12 +203,23 @@ function ShiftModal({ shift, onClose, onChanged }: { shift: any; onClose: () => 
       {!s ? <Loading /> : (
         <div className="space-y-4 text-sm">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div><div className="label">Opened by</div>{shift.openedByName ?? 'Unknown user'}</div>
+            <div><div className="label">Opened</div>{dateTime(shift.openedAt)}</div>
+            {shift.closedAt && <div><div className="label">Closed</div>{dateTime(shift.closedAt)}</div>}
+          </div>
+          {shift.overdueOpen && <p role="alert" className="rounded-md bg-amber-50 px-3 py-2 font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">This shift stayed open past its opening business day. Review the activity and close it.</p>}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div><div className="label">Sales</div>{s.sales.count} · {money(s.sales.totalCents)}</div>
             <div><div className="label">Expected cash</div><span className="text-lg font-semibold">{blind ? 'Hidden (blind count)' : money(s.expectedCashCents)}</span></div>
             <div><div className="label">Voids</div>{s.voids.count} · {money(s.voids.totalCents)}</div>
             <div><div className="label">Discounts</div>{money(s.sales.discountCents)}</div>
           </div>
           <div><div className="label">By payment method</div>{Object.entries(s.paymentsByMethod).map(([k, v]: any) => <div key={k} className="flex justify-between"><span>{paymentLabel(k)}</span><span>{money(v.totalCents)}</span></div>)}</div>
+          {!!s.refunds?.length && <div><div className="label">Refunds</div>{s.refunds.map((refund: any) => <div key={refund._id ?? 'refund'} className="flex justify-between"><span>{paymentLabel(refund._id ?? 'other')}</span><span>{money(refund.total)}</span></div>)}</div>}
+          <div>
+            <div className="label mb-2">Products sold</div>
+            {!s.products?.length ? <p className="text-ink-500">No product lines were recorded for this shift.</p> : <div className="max-h-72 overflow-auto rounded-md border border-ink-100 dark:border-ink-800"><table className="w-full min-w-[680px] text-left text-xs"><thead className="sticky top-0 bg-ink-50 dark:bg-ink-900"><tr><th className="p-2">Product</th><th className="p-2">Unit</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Unit price</th><th className="p-2 text-right">Discount</th><th className="p-2 text-right">Tax</th><th className="p-2 text-right">Total</th></tr></thead><tbody>{s.products.map((product: any, i: number) => <tr key={`${product.productId ?? product.name}-${product.unitCode}-${product.unitPriceCents}-${i}`} className="border-t border-ink-100 dark:border-ink-800"><td className="p-2"><div className="font-medium">{product.name ?? 'Product'}</div>{product.sku && <div className="text-ink-500">{product.sku}</div>}</td><td className="p-2">{product.unitCode ?? '—'}</td><td className="p-2 text-right tabular-nums">{qty(product.qty)}</td><td className="p-2 text-right tabular-nums">{money(product.unitPriceCents)}</td><td className="p-2 text-right tabular-nums">{money(product.discountCents)}</td><td className="p-2 text-right tabular-nums">{money(product.taxCents)}</td><td className="p-2 text-right font-semibold tabular-nums">{money(product.totalCents)}</td></tr>)}</tbody></table></div>}
+          </div>
           {s.pickupDue && <p role="alert" className="rounded-md bg-amber-50 px-3 py-2 font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Too much cash in the drawer: hand cash over to a supervisor (cash pickup).</p>}
           {!blind && <div><div className="label">Cash movements</div>{Object.entries(s.cashMovements ?? {}).map(([k, v]: any) => <div key={k} className="flex justify-between"><span>{k.replace('_', ' ')}</span><span>{money(v.totalCents)}</span></div>)}</div>}
           {shift.status === 'open' && (
@@ -224,7 +239,7 @@ function ShiftModal({ shift, onClose, onChanged }: { shift: any; onClose: () => 
               </div>
             </>
           )}
-          <Button size="sm" variant="secondary" onClick={() => printHtml(`/shifts/${shift._id}/report`).catch(() => undefined)}><Icon name="printer" className="h-3.5 w-3.5" />{shift.status === 'closed' ? 'Print Z report' : 'Print X report'}</Button>
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="secondary" onClick={() => printHtml(`/shifts/${shift._id}/detail-report`).catch(toast.error)}><Icon name="printer" className="h-3.5 w-3.5" />Print shift details</Button><Button size="sm" variant="secondary" onClick={() => printHtml(`/shifts/${shift._id}/report`).catch(() => undefined)}><Icon name="printer" className="h-3.5 w-3.5" />{shift.status === 'closed' ? 'Print Z report' : 'Print X report'}</Button></div>
           {shift.status === 'closed' && <p>Counted {money(shift.countedCashCents)}{blind ? '' : ' · variance '}{!blind && <strong className={shift.varianceCents < 0 ? 'text-red-600' : ''}>{money(shift.varianceCents)}</strong>}</p>}
           <ErrorBox error={error} />
         </div>

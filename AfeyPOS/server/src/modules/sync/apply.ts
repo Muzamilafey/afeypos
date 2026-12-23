@@ -2,7 +2,7 @@
 import { BSON } from 'mongodb';
 import { Types } from 'mongoose';
 import { Customer, LedgerEntry, Supplier, SyncConflict } from '../../models/index.js';
-import { nextDocumentNumber } from '../../lib/numbering.js';
+import { nextDailyDocumentNumber, nextDocumentNumber } from '../../lib/numbering.js';
 import { adjustInTransit } from '../inventory/stock.js';
 import { ownsWarehouse } from './ownership.js';
 import type { SyncSpec } from './spec.js';
@@ -30,12 +30,14 @@ async function replaceWithSyncNumber(spec: SyncSpec, doc: any, branchCode?: stri
   const branch = String(branchCode ?? 'BRANCH').toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 20);
   const key = `sync:${collectionName}:${branch}:${kind}`;
   const year = Number(/\/(\d{4})\/\d{6}$/.exec(String(doc.number))?.[1]) || new Date(doc.createdAt ?? Date.now()).getUTCFullYear();
-  const at = new Date(Date.UTC(year, 0, 1, 12));
+  const at = collectionName === 'shifts' ? new Date(doc.openedAt ?? doc.createdAt ?? Date.now()) : new Date(Date.UTC(year, 0, 1, 12));
 
   // The document counter is atomic across branch requests. Keep its normal type/year format when repairing
   // the rare collision caused by two independent offline branch counters choosing the same random suffix.
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const number = await nextDocumentNumber(key, kind, at);
+    const number = collectionName === 'shifts'
+      ? await nextDailyDocumentNumber(key, kind, branch, at)
+      : await nextDocumentNumber(key, kind, at);
     if (await spec.model.collection.findOne({ tenantId: doc.tenantId, number }, { projection: { _id: 1 } })) continue;
 
     const adjustedAt = new Date(Math.max(Date.now(), new Date(doc.updatedAt ?? 0).getTime()) + 1);
