@@ -3,10 +3,11 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { parseZfp, TremolZfpClient, TremolGateway } from '../src/integrations/etims/tremol.js';
 import type { EtimsSale } from '../src/integrations/etims/client.js';
+import type { EtrInvoice } from '../src/integrations/etims/etr.js';
 
 // Stand-in for the ZFP Lab Server Direct API using response shapes from the supplied SDK XML files.
 const calls: string[] = [];
-let mode: 'ok' | 'refuse' | 'no-signature' = 'ok';
+let mode: 'ok' | 'refuse' | 'no-signature' | 'g03-legacy' | 'g03-blank-signature' = 'ok';
 let currentInfoCount = 0;
 let server: http.Server;
 let base = '';
@@ -17,6 +18,15 @@ beforeAll(async () => {
     calls.push(path);
     const name = path.replace(/\(.*/, '');
     res.setHeader('Content-Type', 'application/xml');
+    if (name === 'ReadCUnumbers') return res.end('<Res Code="0"><Res Name="SerialNumber" Value="KRAMW011202207060077"/></Res>');
+    if (name === 'ReadVATrates' && mode.startsWith('g03-')) return res.end('<Res Code="0"><Res Name="VATrateA" Value="16.00%"/><Res Name="VATrateB" Value="8.00%"/><Res Name="VATrateC" Value="0.00%"/><Res Name="VATrateD" Value="0.00%"/><Res Name="VATrateE" Value="0.00%"/></Res>');
+    if (name === 'ReadCurrentReceiptInfo' && mode.startsWith('g03-')) {
+      currentInfoCount += 1;
+      if (currentInfoCount === 1) return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="0"/></Res>');
+      return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="1"/><Res Name="SubtotalAmountVATGA" Value="116.00"/><Res Name="SubtotalAmountVATGB" Value="0.00"/><Res Name="SubtotalAmountVATGC" Value="0.00"/><Res Name="SubtotalAmountVATGD" Value="0.00"/><Res Name="SubtotalAmountVATGE" Value="0.00"/></Res>');
+    }
+    if (name === 'CloseReceipt' && mode === 'g03-blank-signature') return res.end('<Res Code="0"><Res Name="InvoiceNum" Value="0000000000000000000"/><Res Name="QRcode" Value="                                                                                                                                "/></Res>');
+    if (name === 'CloseReceipt' && mode === 'g03-legacy') return res.end('<Res Code="0"><Res Name="InvoiceNum" Value="2026122400000000001"/><Res Name="QRcode" Value="https://verification.kra.go.ke/receipt/1"/></Res>');
     if (mode === 'refuse' && name === 'CashPayCloseReceipt') return res.end('<Res Code="58" Technical="Receipt not open"/>');
     if (name === 'ReadVersion') return res.end('<Res Code="0"><Res Name="Model" Value="Tremol G03"/></Res>');
     if (name === 'ReadSerialAndFiscalNums') return res.end('<Res Code="0"><Res Name="SerialNumber" Value="KRAMW011202207061496"/><Res Name="FMNumber" Value="FM001"/></Res>');
@@ -48,6 +58,13 @@ const sale = (): EtimsSale => ({
   receipt: { rptNo: 123, trdeNm: 'Shop', prchrAcptcYn: 'N' },
   itemList: [{ itemSeq: 1, itemCd: 'KE2NTU0000001', plu: '1', itemClsCd: '50202200', itemNm: 'Milk', bcd: null, pkgUnitCd: 'NT', pkg: 1, qtyUnitCd: 'U', qty: 1, prc: 116, splyAmt: 116, dcRt: 0, dcAmt: 0, taxTyCd: 'B', taxblAmt: 100, taxAmt: 16, totAmt: 116 }],
 } as EtimsSale);
+
+const g03Invoice = (): EtrInvoice => ({
+  type: 'sale', invoiceNumber: 'INV/1/2026/123456', sequence: 1, dateTime: '2026-12-24T21:00:00+03:00',
+  seller: { name: 'Afey Supermarket' }, buyer: {}, cashier: 'POS', payment: 'cash',
+  items: [{ name: 'Rice', code: 'RICE-1', hsCode: '0108.11.00', quantity: 1, unit: 'pcs', unitPrice: 116, discount: 0, total: 116, taxCode: 'B', taxRate: 16, taxAmount: 16 }],
+  totals: { taxable: 100, tax: 16, total: 116, byTax: [{ code: 'B', rate: 16, taxable: 100, tax: 16 }] },
+});
 
 describe('Tremol ZFP Lab Server Direct API', () => {
   it('parses root and nested SDK result fields, including nonzero device codes', () => {
@@ -94,6 +111,56 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     mode = 'no-signature';
     currentInfoCount = 0;
     await expect(new TremolGateway({ url: base, vatClassByTaxCode: { B: '2' } }).saveSale(sale())).rejects.toThrow(/did not include a KRA CU invoice number\/signature/);
+  });
+
+  it('uses the installed legacy SellPLUfromExtDB_HS definition and verifies the mapped VAT subtotal before close', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03LineCommand: 'hs_code', g03VatGroupByTaxCode: { B: 'A' } });
+    const signature = await client.signG03Invoice(g03Invoice());
+    const names = calls.map((call) => call.replace(/\(.*/, ''));
+    expect(names).toEqual(['ReadStatus', 'ReadCurrentReceiptInfo', 'ReadCUnumbers', 'ReadVATrates', 'OpenReceipt', 'SellPLUfromExtDB_HS', 'ReadCurrentReceiptInfo', 'CloseReceipt', 'ReadDateTime']);
+    expect(calls.find((call) => call.startsWith('SellPLUfromExtDB_HS('))).toContain('NamePLU=Rice,Price=116.00,HSCode=0108.11.00,Quantity=1.000,DiscAddP=0.00');
+    expect(signature.cuInvoiceNo).toBe('2026122400000000001');
+    expect(signature.qrUrl).toBe('https://verification.kra.go.ke/receipt/1');
+  });
+
+  it('uses SellPLUfromExtDB by default and sends the explicitly mapped G03 VAT group and rate', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03VatGroupByTaxCode: { B: 'A' } });
+    const signature = await client.signG03Invoice(g03Invoice());
+    const line = calls.find((call) => call.startsWith('SellPLUfromExtDB('));
+    expect(line).toContain('OptionVATClass=A');
+    expect(line).toContain('VATGrRate=16.00');
+    expect(calls.some((call) => call.startsWith('SellPLUwithSpecifiedVAT('))).toBe(false);
+    expect(signature.cuInvoiceNo).toBe('2026122400000000001');
+  });
+
+  it('does not treat the old POS zero invoice number and blank QR response as a signed receipt', async () => {
+    mode = 'g03-blank-signature';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03LineCommand: 'hs_code', g03VatGroupByTaxCode: { B: 'A' } });
+    await expect(client.signG03Invoice(g03Invoice())).rejects.toThrow(/may have signed .* but its reply did not include both/);
+  });
+
+  it('requires an explicit mapping when several G03 groups share a VAT rate, before opening a receipt', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const invoice = g03Invoice();
+    invoice.items[0]!.taxCode = 'C';
+    invoice.items[0]!.taxRate = 0;
+    invoice.items[0]!.unitPrice = 100;
+    invoice.items[0]!.total = 100;
+    invoice.items[0]!.taxAmount = 0;
+    invoice.totals = { taxable: 100, tax: 0, total: 100, byTax: [{ code: 'C', rate: 0, taxable: 100, tax: 0 }] };
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03LineCommand: 'hs_code' });
+    await expect(client.signG03Invoice(invoice)).rejects.toThrow(/No unambiguous Tremol VAT group/);
+    expect(calls.map((call) => call.replace(/\(.*/, ''))).not.toContain('OpenReceipt');
   });
 
   it('refuses a non-local ZFP address', async () => {

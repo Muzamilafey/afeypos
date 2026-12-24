@@ -230,6 +230,7 @@ export function BarcodeVerifyPage() {
                 {result.checkDigitValid === true && <Badge tone="green">Check digit correct</Badge>}
                 {result.checkDigitValid === false && <Badge tone="red">Check digit wrong: mistyped or damaged</Badge>}
                 {result.isbn && <Badge>ISBN {result.isbn}</Badge>}
+                {result.shared && <Badge tone="green">Shared by related products</Badge>}
                 {result.duplicate && <Badge tone="red">On more than one product</Badge>}
               </div>
               {svg && <div className="rounded-md border border-ink-100 bg-white p-3 dark:border-ink-800" dangerouslySetInnerHTML={{ __html: svg.replace('<svg ', '<svg style="max-width:100%;height:60px" ') }} />}

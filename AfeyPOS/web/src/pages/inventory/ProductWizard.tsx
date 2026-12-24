@@ -48,6 +48,7 @@ export function ProductWizardPage() {
   const [type, setType] = useState<'stock' | 'service' | 'non_stock'>('stock');
   const [method, setMethod] = useState<SellingMethod>('unit');
   const [baseUnit, setBaseUnit] = useState('pc');
+  const [saleUnitCode, setSaleUnitCode] = useState('pc');
   const [units, setUnits] = useState<Unit[]>([]);
   const [variants, setVariants] = useState<Variant[]>([{ name: 'Size', values: '' }]);
   const [costCents, setCostCents] = useState<number | null>(null);
@@ -121,12 +122,19 @@ export function ProductWizardPage() {
   const pickMethod = (m: SellingMethod) => {
     const info = SELLING_METHODS.find((x) => x.key === m)!;
     setMethod(m);
-    if (!(info.baseUnits as readonly string[]).includes(baseUnit)) setBaseUnit(info.baseUnits[0]);
-    if (m === 'pack' && !units.length) setUnits([{ code: 'ctn', name: 'Carton (24)', factor: 24, retail: null }]);
+    if (!(info.baseUnits as readonly string[]).includes(baseUnit)) {
+      const nextBaseUnit = info.baseUnits[0];
+      if (saleUnitCode === baseUnit) setSaleUnitCode(nextBaseUnit);
+      setBaseUnit(nextBaseUnit);
+    }
+    if (m === 'pack' && !units.length) {
+      setUnits([{ code: 'ctn', name: 'Carton (24)', factor: 24, retail: null }]);
+      if (saleUnitCode === baseUnit) setSaleUnitCode('ctn');
+    }
   };
 
   const unitIssues = unitProblems(baseUnit, units);
-  const storedUnits = units.map((u) => ({ code: u.code.trim(), name: u.name.trim() || u.code.trim(), factor: Number(u.factor), prices: u.retail !== null ? { retail: toStored(u.retail) } : {} }));
+  const storedUnits = units.map((u) => ({ code: u.code.trim(), name: u.name.trim() || u.code.trim(), factor: Number(u.factor), prices: u.retail !== null ? { retail: toStored(u.retail) } : {}, isDefaultSale: u.code.trim() === saleUnitCode }));
   const variantCombos = useMemo(() => {
     if (method !== 'variants') return [];
     const axes = variants.map((v) => ({ name: v.name.trim(), values: v.values.split(',').map((x) => x.trim()).filter(Boolean) })).filter((a) => a.name && a.values.length);
@@ -190,7 +198,7 @@ export function ProductWizardPage() {
       const fractional = methodInfo.fractional || storedUnits.some((u) => u.factor % 1 !== 0);
       const body: Record<string, unknown> = {
         name: name.trim(), sku: sku.trim(), type, categoryId: categoryId || null, brandId: brandId || null, description: description || undefined,
-        sellingMethod: method, baseUnit, units: storedUnits, barcodes,
+        sellingMethod: method, baseUnit, units: [{ code: baseUnit, name: baseUnit, factor: 1, prices: {}, isDefaultSale: saleUnitCode === baseUnit, isDefaultPurchase: true }, ...storedUnits], barcodes,
         costCents: cost, prices: { ...(retail !== null ? { retail: toStored(retail) } : {}), ...(wholesale !== null ? { wholesale: toStored(wholesale) } : {}) },
         minPriceCents: toStored(minPrice), wholesaleMinQty: Number(wholesaleMinQty) || 0, taxRateBp: taxPct === '' ? null : rateBp,
         branchPrices: Object.entries(branchPrices).filter(([, v]) => v != null).map(([branchId, v]) => ({ branchId, retail: toStored(v) })),
@@ -278,20 +286,25 @@ export function ProductWizardPage() {
         <Card title="Units and conversions">
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Base unit (stock is counted in this)" hint={methodInfo.fractional ? 'Quantities like 0.75 are allowed' : 'Whole quantities'}>
-              <Select value={baseUnit} onChange={(e) => setBaseUnit(e.target.value)} options={unitChoices.map((c) => ({ value: c, label: STANDARD_UNITS.find((u) => u.code === c)?.name ? `${STANDARD_UNITS.find((u) => u.code === c)!.name} (${c})` : c === 'm2' ? 'Square metre (m2)' : c }))} />
+              <Select value={baseUnit} onChange={(e) => { const next = e.target.value; if (saleUnitCode === baseUnit) setSaleUnitCode(next); setBaseUnit(next); }} options={unitChoices.map((c) => ({ value: c, label: STANDARD_UNITS.find((u) => u.code === c)?.name ? `${STANDARD_UNITS.find((u) => u.code === c)!.name} (${c})` : c === 'm2' ? 'Square metre (m2)' : c }))} />
             </Field>
           </div>
           <div className="mt-4">
-            <div className="label">Other units it is bought or sold in</div>
+            <div className="label">Other units it is bought or sold in · choose the default unit for the till</div>
+            <label className="mb-2 flex items-center gap-2 rounded border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
+              <input type="radio" name="default-sale-unit" checked={saleUnitCode === baseUnit} onChange={() => setSaleUnitCode(baseUnit)} />
+              <span className="font-medium">{baseUnit}</span><span className="text-ink-500">(1 {baseUnit}; base price)</span>
+            </label>
             {units.map((u, i) => {
               const upd = (patch: Partial<Unit>) => setUnits((all) => all.map((x, j) => (j === i ? { ...x, ...patch } : x)));
               return (
-                <div key={i} className="mb-2 grid items-center gap-2 sm:grid-cols-[7rem_1fr_8rem_auto_auto]">
-                  <Input aria-label={`Unit ${i + 1} code`} placeholder="Code" value={u.code} onChange={(e) => upd({ code: e.target.value })} />
+                <div key={i} className="mb-2 grid items-center gap-2 sm:grid-cols-[auto_7rem_1fr_8rem_auto_auto]">
+                  <input type="radio" name="default-sale-unit" aria-label={`Use ${u.name || u.code || `unit ${i + 1}`} by default`} checked={saleUnitCode === u.code && Boolean(u.code)} onChange={() => setSaleUnitCode(u.code)} />
+                  <Input aria-label={`Unit ${i + 1} code`} placeholder="Code" value={u.code} onChange={(e) => { const next = e.target.value; if (saleUnitCode === u.code) setSaleUnitCode(next); upd({ code: next }); }} />
                   <Input aria-label={`Unit ${i + 1} name`} placeholder="Name" value={u.name} onChange={(e) => upd({ name: e.target.value })} />
                   <Input aria-label={`Unit ${i + 1} factor`} type="number" step="any" min={0} value={u.factor} onChange={(e) => upd({ factor: Number(e.target.value) })} />
                   <span className="text-xs text-ink-500">1 {u.code || 'unit'} = {u.factor} {baseUnit}</span>
-                  <Button variant="ghost" aria-label="Remove unit" onClick={() => setUnits((all) => all.filter((_, j) => j !== i))}><Icon name="x" className="h-4 w-4" /></Button>
+                  <Button variant="ghost" aria-label="Remove unit" onClick={() => { if (saleUnitCode === u.code) setSaleUnitCode(baseUnit); setUnits((all) => all.filter((_, j) => j !== i)); }}><Icon name="x" className="h-4 w-4" /></Button>
                 </div>
               );
             })}
@@ -355,7 +368,7 @@ export function ProductWizardPage() {
               <div className="label">Unit prices (blank = base price × factor)</div>
               <div className="grid gap-2 sm:grid-cols-3">
                 {units.map((u, i) => (
-                  <Field key={i} label={`${u.name || u.code} (${u.factor} ${baseUnit})`} hint={retail ? `Default ${money(Math.round(retail * u.factor))}` : undefined}>
+                  <Field key={i} label={`${u.name || u.code} (${u.factor} ${baseUnit})`} hint={`${retail !== null ? `Sell ${money(Math.round(retail * u.factor))}` : 'Selling price follows the base price'}${can('products.cost') ? ` · buy ${money(Math.round(cost * u.factor))}` : ''}`}>
                     <MoneyInput value={u.retail} onChange={(v) => setUnits((all) => all.map((x, j) => (j === i ? { ...x, retail: v } : x)))} />
                   </Field>
                 ))}
@@ -395,7 +408,7 @@ export function ProductWizardPage() {
                 <Button variant="ghost" aria-label="Remove barcode" onClick={() => setBarcodes((all) => all.filter((_, j) => j !== i))}><Icon name="x" className="h-4 w-4" /></Button>
               </div>
             ))}
-            {similar.data?.exact.filter((p) => p.matched === 'barcode').map((p) => <div key={p._id} className="text-sm text-red-600">That barcode is already on {p.name}.</div>)}
+            {similar.data?.exact.filter((p) => p.matched === 'barcode').map((p) => <div key={p._id} className="text-sm text-amber-700">Also used by {p.name}. Shared barcodes are allowed when the first name and base unit match; the till will ask which product or pack was scanned.</div>)}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={generateBarcode}><Icon name="plus" className="h-4 w-4" />Make an in-store barcode</Button>

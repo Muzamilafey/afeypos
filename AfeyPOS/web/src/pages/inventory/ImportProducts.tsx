@@ -16,8 +16,21 @@ interface Line extends ImportRow { id: number; result?: Checked; photoUrl?: stri
 const PAGE = 50;
 const EDITABLE: { key: string; label: string; width: string; money?: boolean }[] = [
   { key: 'name', label: 'Product name', width: 'min-w-[220px]' }, { key: 'sku', label: 'SKU', width: 'w-28' }, { key: 'barcode', label: 'Barcode', width: 'w-36' },
-  { key: 'category', label: 'Category', width: 'w-32' }, { key: 'baseUnit', label: 'Unit', width: 'w-16' }, { key: 'allowFractional', label: 'Allow fractional', width: 'w-28' }, { key: 'openingStock', label: 'Opening stock', width: 'w-24' },
+  { key: 'category', label: 'Category', width: 'w-32' }, { key: 'baseUnit', label: 'Base unit', width: 'w-20' }, { key: 'unitConversions', label: 'Additional units (code=factor)', width: 'min-w-[220px]' }, { key: 'defaultSaleUnit', label: 'Default sale unit', width: 'w-28' }, { key: 'allowFractional', label: 'Allow fractional', width: 'w-28' }, { key: 'openingStock', label: 'Opening stock', width: 'w-24' },
 ];
+
+function calculatedUnitPrices(raw: string, baseUnit: string, retail: string, cost: string, showCost: boolean): string[] {
+  const base = Number(retail.replace(/[, ]/g, ''));
+  const baseCost = Number(cost.replace(/[, ]/g, ''));
+  if (!Number.isFinite(base) || base <= 0) return [];
+  return raw.split(';').map((part) => {
+    const match = /^\s*([a-z0-9._-]{1,20})\s*=\s*(\d+(?:\.\d+)?)(?:\s*@\s*(\d+(?:\.\d+)?))?\s*$/i.exec(part);
+    if (!match) return '';
+    const factor = Number(match[2]);
+    const price = match[3] ? Number(match[3]) : base * factor;
+    return factor > 0 && Number.isFinite(price) ? `${match[1]} (${factor} ${baseUnit}) · sell ${money(Math.round(price * 100))}${showCost && Number.isFinite(baseCost) && baseCost > 0 ? ` · buy ${money(Math.round(baseCost * factor * 100))}` : ''}${match[3] ? ' override' : ''}` : '';
+  }).filter(Boolean);
+}
 
 /**
  * Products › Import products: download the Excel template, upload it (with photos), review every product
@@ -271,7 +284,9 @@ export function ImportProductsPage() {
                           </button>
                         </td>
                         {EDITABLE.map((c) => (
-                          <td key={c.key} className="td"><input aria-label={`${c.label} row ${l.id}`} inputMode={c.key === 'openingStock' ? 'decimal' : undefined} className={cx('input py-1', c.width)} value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} /></td>
+                          <td key={c.key} className="td"><input aria-label={`${c.label} row ${l.id}`} inputMode={c.key === 'openingStock' ? 'decimal' : undefined} className={cx('input py-1', c.width)} value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} />
+                            {c.key === 'unitConversions' && calculatedUnitPrices(l.values.unitConversions ?? '', l.values.baseUnit || 'pc', l.values.retail ?? '', l.values.cost ?? '', showCost).map((summary) => <div key={summary} className="mt-0.5 whitespace-nowrap text-[11px] text-ink-500">{summary}</div>)}
+                          </td>
                         ))}
                         {priceCols.map((c) => (
                           <td key={c.key} className="td num"><input aria-label={`${c.header} row ${l.id}`} inputMode="decimal" className="input w-24 py-1 text-right" value={l.values[c.key] ?? ''} onChange={(e) => edit(l.id, c.key, e.target.value)} />

@@ -16,6 +16,8 @@ export const COLUMNS = (showCost: boolean): SheetColumn[] => [
   { key: 'category', header: 'Category', width: 20, note: 'Pick from the list or type a new one (it is created).' },
   { key: 'brand', header: 'Brand', width: 16, note: 'Optional. Pick from the list or type a new one.' },
   { key: 'baseUnit', header: 'Unit', width: 9, note: 'How it is sold and counted: pc, kg, l, pkt…' },
+  { key: 'unitConversions', header: 'Additional units', width: 34, note: 'Optional pack conversions. Enter code=factor pairs separated by semicolons, e.g. bag=50; bale=10. Factor is the number of base units in one pack. Selling price is calculated as base selling price × factor. Optional override: bag=50@4900 sets the bag price to 4,900.' },
+  { key: 'defaultSaleUnit', header: 'Default sale unit', width: 18, note: 'Optional unit code selected automatically at the till (e.g. bag). Leave blank to use the base unit.' },
   { key: 'type', header: 'Type', width: 12, note: 'Stock item (counted), Service or Non-stock. Leave blank for Stock item.' },
   { key: 'allowFractional', header: 'Allow fractional', width: 15, note: 'Yes for products sold by weight, volume or length. Leave blank or choose No for whole-unit quantities.' },
   { key: 'openingStock', header: 'Opening stock', width: 14, note: 'Optional starting balance in base units. Added at the selected warehouse for new products only; existing stock is never overwritten. Fractional balances need Allow fractional = Yes.' },
@@ -124,6 +126,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   const steps = [
     ['1. One row per product', 'Fill the "Products" sheet from row 4 down. Green headings (*) are required: product name, SKU and selling price.'],
     ['2. Use the lists', 'Unit, type, fractional quantity, VAT, category and brand have dropdowns. A category or brand not in the list is created when you import.'],
+    ['3. Pack conversions', 'Additional units use code=factor; separate packs with semicolons. Example: base unit kg, selling price 100, Additional units bag=50 gives a calculated price of KSh 5,000 per bag. Add @price only for a deliberate override, e.g. bag=50@4900.'],
     ['3. Opening stock', 'Optional. Enter a starting balance in the product base unit. Choose its warehouse during review. It is added only when the SKU is new; importing an existing SKU never changes its stock.'],
     ['3. Photos (optional)', 'Click the Photo cell of a row, then Insert › Pictures › Place over Cells. Keep the picture inside that row. Or skip this and upload photos on the import page, named by SKU or barcode (e.g. MILK500.jpg).'],
     ['4. Updating products', 'A row whose SKU already exists updates that product (name, price, barcode…). Stock quantities are not changed: receive stock under Inventory › Receive stock.'],
@@ -137,7 +140,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
     row.height = 34;
   });
   const ex = help.getRow(steps.length + 5);
-  ex.values = ['Example row', 'Brookside Milk 500ml · SKU MILK500 · barcode 6161100600153 · Dairy · Brookside · pc · Stock item · cost 52.00 · price 65.00 · VAT 16 · reorder 24 · Yes'];
+  ex.values = ['Example row', `Brown Sugar 50kg bag · SKU SUGAR50 · barcode 6161100600153 · Cereals · kg · bag=50 · stock item · ${opts.showCost ? 'cost 80 per kg · ' : ''}selling price 100 per kg · VAT 16. One bag is calculated as KSh 5,000.00.`];
   ex.getCell(1).font = { bold: true, color: { argb: NAVY } };
   ex.getCell(2).font = { italic: true, color: { argb: 'FF5B6573' } };
 

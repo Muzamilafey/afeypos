@@ -82,6 +82,8 @@ export class EtrProgramTimsAdapter implements TimsAdapter {
       keepPortOpen: s.keepPortOpen !== false,
       cuSerial: String(s.cuSerial ?? ''),
       deviceType: s.deviceType as TremolConfig['deviceType'],
+      g03LineCommand: s.g03LineCommand === 'hs_code' ? 'hs_code' : 'explicit_vat',
+      g03VatGroupByTaxCode: s.g03VatGroupByTaxCode as TremolConfig['g03VatGroupByTaxCode'],
       timeoutSeconds: Number(s.timeoutSeconds ?? 15),
       ...(this.recoveryHandler ? { onRecovery: this.recoveryHandler } : {}),
     };

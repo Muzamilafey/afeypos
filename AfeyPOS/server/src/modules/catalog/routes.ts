@@ -13,6 +13,8 @@ import { applyMovement } from '../inventory/stock.js';
 import { requestRemoteStock } from '../inventory/remote.js';
 import { ownsWarehouse } from '../sync/ownership.js';
 import { quotePrice } from './pricing.js';
+import { defaultSaleUnit } from './units.js';
+import { productBarcodeFamily, relatedBarcodeProducts } from './barcodeFamily.js';
 import { parseCsv, toCsv } from '../../lib/csv.js';
 import { recordTombstone } from '../sync/hq.js';
 import { queueItemRegistration } from '../etims/service.js';
@@ -107,6 +109,7 @@ function normalizeProduct(p: ProductInput, caps: { productFields: readonly strin
   units.unshift({ code: p.baseUnit, name: base?.name ?? p.baseUnit, factor: 1, prices: base?.prices ?? {}, isDefaultSale: base?.isDefaultSale, isDefaultPurchase: base?.isDefaultPurchase });
   const codes = new Set(units.map((u) => u.code));
   if (codes.size !== units.length) throw badRequest('Unit codes must be unique');
+  if (units.filter((u) => u.isDefaultSale).length > 1) throw badRequest('Choose one default sale unit per product');
   for (const b of p.barcodes) if (!codes.has(b.unitCode)) throw badRequest(`Barcode ${b.code} references unknown unit ${b.unitCode}`);
   if (new Set(p.barcodes.map((b) => b.code)).size !== p.barcodes.length) throw badRequest('Duplicate barcodes');
   if (p.trackSerials && p.allowFractional) throw badRequest('Serialised products cannot use fractional quantities');
@@ -116,11 +119,16 @@ function normalizeProduct(p: ProductInput, caps: { productFields: readonly strin
   const trackStock = p.type === 'stock' ? p.trackStock : false;
   if (new Set(p.branchPrices.map((b) => String(b.branchId))).size !== p.branchPrices.length) throw badRequest('One price per branch');
   if (p.minPriceCents && p.prices.retail && p.minPriceCents > p.prices.retail) throw badRequest('The minimum price is higher than the retail price');
-  return { ...p, units, attributes, trackStock };
+  return { ...p, barcodeFamily: productBarcodeFamily(p.name), units, attributes, trackStock };
 }
 
-/** Friendly duplicate checks before the unique indexes (a PLU "0123" is the same scale item as "123"). */
-async function assertUnique(p: { plu?: string | null; barcodes: { code: string }[]; sku: string }, selfId?: Types.ObjectId) {
+/** Serialize barcode validation so concurrent product saves cannot claim the same code for unrelated items. */
+async function lockBarcodeWrites() {
+  await Counter.findOneAndUpdate({ key: '__catalog_barcode_integrity__' }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+}
+
+/** Friendly duplicate checks (a PLU "0123" is the same scale item as "123"). */
+async function assertUnique(p: { plu?: string | null; barcodes: { code: string }[]; sku: string; name: string; baseUnit: string }, selfId?: Types.ObjectId) {
   const not = selfId ? { _id: { $ne: selfId } } : {};
   if (p.plu) {
     const other = await Product.findOne({ ...not, plu: { $in: [...new Set([p.plu, String(Number(p.plu))])] } }, { name: 1 }).lean();
@@ -128,9 +136,14 @@ async function assertUnique(p: { plu?: string | null; barcodes: { code: string }
   }
   if (p.barcodes.length) {
     const codes = p.barcodes.map((b) => b.code);
-    const other = await Product.findOne({ ...not, $or: [{ 'barcodes.code': { $in: codes } }, { 'barcodeAliases.code': { $in: codes } }] }, { name: 1, barcodes: 1, barcodeAliases: 1 }).lean();
-    const existingCode = other?.barcodes.find((b) => codes.includes(b.code))?.code ?? other?.barcodeAliases?.find((b) => codes.includes(b.code))?.code;
-    if (other) throw new AppError(409, 'DUPLICATE_BARCODE', `Barcode ${existingCode} is already on ${other.name}`);
+    const others = await Product.find({ ...not, $or: [{ 'barcodes.code': { $in: codes } }, { 'barcodeAliases.code': { $in: codes } }] }, { name: 1, baseUnit: 1, barcodes: 1, barcodeAliases: 1 }).lean();
+    for (const other of others) {
+      const alias = other.barcodeAliases?.find((b) => codes.includes(b.code));
+      const existing = other.barcodes.find((b) => codes.includes(b.code));
+      if (!alias && existing && relatedBarcodeProducts(p, other)) continue;
+      const existingCode = alias?.code ?? existing?.code;
+      throw new AppError(409, 'DUPLICATE_BARCODE', `Barcode ${existingCode} is already on ${other.name}; shared barcodes require the same first name and base unit`);
+    }
   }
 }
 
@@ -256,12 +269,15 @@ router.get('/barcodes/verify', requirePermission('products.read'), async (req, r
   const scale = decodeScaleBarcode(code, scaleFormatsFor(req));
   const aliases = gtinAliases(code);
   const matches = await Product.find({ $or: [{ 'barcodes.code': { $in: [code, ...aliases] } }, { 'barcodeAliases.code': code }, { sku: code }, { plu: code }, ...(isbn && isbn !== code ? [{ 'barcodes.code': isbn }] : [])] }, { name: 1, sku: 1, barcodes: 1, barcodeAliases: 1, baseUnit: 1, prices: 1, active: 1 }).limit(5).lean();
+  const barcodeProducts = matches.filter((p) => p.barcodes?.some((b) => b.code === code || aliases.includes(b.code)) || p.barcodeAliases?.some((b) => b.code === code));
+  const shared = barcodeProducts.length > 1 && barcodeProducts.every((p) => relatedBarcodeProducts(barcodeProducts[0]!, p));
   const scaleProduct = !matches.length && scale ? await Product.findOne({ plu: { $in: [scale.itemCode, String(Number(scale.itemCode))] } }, { name: 1, sku: 1, baseUnit: 1, prices: 1, active: 1 }).lean() : null;
   res.json({ data: {
     code, format: info.format, checkDigitValid: info.checkDigitValid, restricted: info.restricted, warnings: info.warnings, gtin13: info.gtin13,
     isbn: isbn && isbn !== code ? isbn : null, scale: scale ? { ...scale, product: scaleProduct } : null,
     products: matches.map((p) => ({ ...p, unitCode: p.barcodes?.find((b) => b.code === code || aliases.includes(b.code))?.unitCode ?? p.barcodeAliases?.find((b) => b.code === code)?.unitCode ?? p.baseUnit })),
-    duplicate: matches.filter((p) => p.barcodes?.some((b) => b.code === code || aliases.includes(b.code)) || p.barcodeAliases?.some((b) => b.code === code)).length > 1,
+    duplicate: barcodeProducts.length > 1 && !shared,
+    shared,
   } });
 });
 
@@ -300,7 +316,29 @@ router.get('/products', requirePermission('products.read'), async (req, res) => 
  */
 router.get('/products/lookup', requirePermission('products.read'), async (req, res) => {
   const { code, warehouseId } = parse(z.object({ code: z.string().trim().min(1).max(64), warehouseId: objectId.optional() }), req.query);
-  let product = await Product.findOne({ 'barcodes.code': code, active: true }).lean();
+  const directMatches = await Product.find({ 'barcodes.code': code, active: true }).sort({ name: 1 }).limit(50).lean();
+  let product: (typeof directMatches)[number] | null = directMatches[0] ?? null;
+  if (directMatches.length > 1) {
+    const productIds = directMatches.map((p) => p._id);
+    const levels = await StockLevel.find({ productId: { $in: productIds }, ...(warehouseId ? { warehouseId } : {}) }).lean();
+    const perProduct = new Map<string, { qty: number; reserved: number }>();
+    for (const level of levels) {
+      const key = String(level.productId);
+      const current = perProduct.get(key) ?? { qty: 0, reserved: 0 };
+      current.qty += level.qty;
+      current.reserved += level.reserved ?? 0;
+      perProduct.set(key, current);
+    }
+    const combinedStock = [...perProduct.values()].reduce((sum, stock) => ({ qty: sum.qty + stock.qty, reserved: sum.reserved + stock.reserved }), { qty: 0, reserved: 0 });
+    return void res.json({ data: {
+      choices: directMatches.map((matched) => ({
+        product: matched,
+        unitCode: matched.barcodes.find((b) => b.code === code)?.unitCode ?? matched.baseUnit,
+        stock: perProduct.get(String(matched._id)) ?? { qty: 0, reserved: 0 },
+      })),
+      combinedStock: { ...combinedStock, available: Math.max(0, combinedStock.qty - combinedStock.reserved), baseUnit: directMatches[0]!.baseUnit },
+    } });
+  }
   let unitCode = product?.barcodes.find((b) => b.code === code)?.unitCode;
   if (!product) {
     // The same GTIN as another scanner sends it (UPC-A with/without the leading 0, UPC-E).
@@ -336,7 +374,7 @@ router.get('/products/lookup', requirePermission('products.read'), async (req, r
   if (!product) product = await Product.findOne({ $or: [{ sku: code }, { plu: code }], active: true }).lean();
   if (!product) throw notFound('Product');
   const stock = warehouseId ? await StockLevel.findOne({ productId: product._id, warehouseId }).lean() : null;
-  res.json({ data: { product, unitCode: unitCode ?? product.baseUnit, weighed, stock: stock ? { qty: stock.qty, reserved: stock.reserved } : null } });
+  res.json({ data: { product, unitCode: unitCode ?? defaultSaleUnit(product), weighed, stock: stock ? { qty: stock.qty, reserved: stock.reserved } : null } });
 });
 
 /** A compact Code 128 print alias resolves to the same product/unit while preserving its original barcode. */
@@ -429,8 +467,9 @@ router.post('/products', requirePermission('products.manage'), async (req, res) 
   const input = parse(createSchema, req.body);
   const { openingStock, ...rest } = input;
   const data = normalizeProduct(rest, req.capabilities!);
-  await assertUnique(data);
   const product = await withTransaction(async () => {
+    await lockBarcodeWrites();
+    await assertUnique(data);
     const [p] = await Product.create([data]);
     for (const os of openingStock ?? []) {
       if (!(await Warehouse.exists({ _id: os.warehouseId }))) throw notFound('Warehouse');
@@ -454,10 +493,9 @@ router.put('/products/:id', requirePermission('products.manage'), async (req, re
   const input = parse(productSchema, req.body);
   const before = await Product.findById(id).lean();
   if (!before) throw notFound('Product');
-  const priceShape = (x: { prices?: unknown; minPriceCents?: number | null; wholesaleMinQty?: number | null; branchPrices?: { branchId: unknown; retail?: number | null; wholesale?: number | null }[] }) => JSON.stringify([x.prices, x.minPriceCents ?? null, x.wholesaleMinQty ?? 0, (x.branchPrices ?? []).map((b) => [String(b.branchId), b.retail ?? null, b.wholesale ?? null])]);
+  const priceShape = (x: { prices?: unknown; minPriceCents?: number | null; wholesaleMinQty?: number | null; branchPrices?: { branchId: unknown; retail?: number | null; wholesale?: number | null }[]; units?: { code: string; prices?: unknown }[] }) => JSON.stringify([x.prices, x.minPriceCents ?? null, x.wholesaleMinQty ?? 0, (x.branchPrices ?? []).map((b) => [String(b.branchId), b.retail ?? null, b.wholesale ?? null]), (x.units ?? []).map((u) => [u.code, u.prices ?? {}])]);
   if (priceShape(before) !== priceShape(input) && !req.auth!.permissions.has('prices.manage')) throw badRequest('You need the prices.manage permission to change prices');
   const data = normalizeProduct(input, req.capabilities!);
-  await assertUnique(data, id);
   // Staff who cannot see cost prices cannot change them either (their editor does not show the cost).
   if (!req.auth!.permissions.has('products.cost')) data.costCents = before.costCents ?? 0;
   if (before.trackSerials !== data.trackSerials || before.trackBatches !== data.trackBatches) {
@@ -469,7 +507,11 @@ router.put('/products/:id', requirePermission('products.manage'), async (req, re
   const etimsSet = Object.fromEntries(Object.entries(etims ?? {}).map(([k, v]) => [`etims.${k}`, v || undefined]));
   const update: Record<string, unknown> = { $set: { ...rest, ...etimsSet } };
   if ((before.etims?.itemClsCd ?? '') !== (data.etims?.itemClsCd ?? '') || (before.etims?.digitaxItemClassCode ?? '') !== (data.etims?.digitaxItemClassCode ?? '')) update.$unset = { 'etims.registeredAt': 1, 'etims.error': 1 };
-  const p = await Product.findOneAndUpdate({ _id: id }, update, { new: true, runValidators: true });
+  const p = await withTransaction(async () => {
+    await lockBarcodeWrites();
+    await assertUnique(data, id);
+    return Product.findOneAndUpdate({ _id: id }, update, { new: true, runValidators: true });
+  });
   if (p) await queueItemRegistration(p._id, req.capabilities!);
   await audit(req, { action: 'product.updated', entity: 'Product', entityId: id, details: { pricesBefore: before.prices, pricesAfter: data.prices, costBefore: before.costCents, costAfter: data.costCents } });
   res.json({ data: p });
@@ -542,6 +584,8 @@ router.get('/products-export.csv', requirePermission('products.read'), async (re
   const cats = new Map((await Category.find({}).lean()).map((c) => [String(c._id), c.name]));
   const rows = products.map((p) => ({
     sku: p.sku, name: p.name, type: p.type, category: p.categoryId ? cats.get(String(p.categoryId)) ?? '' : '', baseUnit: p.baseUnit,
+    unitConversions: p.units.filter((u) => u.code !== p.baseUnit).map((u) => `${u.code}=${u.factor}${u.prices?.retail !== undefined && u.prices?.retail !== null ? `@${(u.prices.retail / 100).toFixed(2)}` : ''}`).join('; '),
+    defaultSaleUnit: p.units.find((u) => u.isDefaultSale)?.code ?? p.baseUnit,
     barcode: p.barcodes.find((b) => b.unitCode === p.baseUnit)?.code ?? '', ...(showCost ? { cost: (p.costCents ?? 0) / 100 } : {}),
     retail: (p.prices?.retail ?? 0) / 100, wholesale: p.prices?.wholesale ? p.prices.wholesale / 100 : '', contractor: p.prices?.contractor ? p.prices.contractor / 100 : '',
     taxRatePercent: p.taxRateBp === null || p.taxRateBp === undefined ? '' : p.taxRateBp / 100, reorderLevel: p.reorderLevel, active: p.active,
@@ -584,14 +628,15 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const barcodeInputs = [...new Set(rows.map((r) => (r.barcode ?? '').replace(/\s/g, '')).filter(Boolean))];
   const barcodeSet = new Set(barcodeInputs);
   const [existingProducts, barcodeProducts] = await Promise.all([
-    skuInputs.length ? Product.find({ sku: { $in: skuInputs } }, { _id: 1, sku: 1, allowFractional: 1 }).lean() : [],
-    barcodeInputs.length ? Product.find({ $or: [{ 'barcodes.code': { $in: barcodeInputs } }, { 'barcodeAliases.code': { $in: barcodeInputs } }] }, { _id: 1, sku: 1, name: 1, barcodes: 1, barcodeAliases: 1 }).lean() : [],
+    skuInputs.length ? Product.find({ sku: { $in: skuInputs } }, { _id: 1, sku: 1, name: 1, baseUnit: 1, units: 1, barcodes: 1, allowFractional: 1 }).lean() : [],
+    barcodeInputs.length ? Product.find({ $or: [{ 'barcodes.code': { $in: barcodeInputs } }, { 'barcodeAliases.code': { $in: barcodeInputs } }] }, { _id: 1, sku: 1, name: 1, baseUnit: 1, barcodes: 1, barcodeAliases: 1 }).lean() : [],
   ]);
   const existingBySku = new Map(existingProducts.map((p) => [p.sku, p]));
-  const barcodeOwner = new Map<string, typeof barcodeProducts[number]>();
+  const barcodeOwners = new Map<string, typeof barcodeProducts>();
+  const addBarcodeOwner = (code: string, product: typeof barcodeProducts[number]) => barcodeOwners.set(code, [...(barcodeOwners.get(code) ?? []), product]);
   for (const product of barcodeProducts) {
-    for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
-    for (const barcode of product.barcodeAliases ?? []) if (barcodeSet.has(barcode.code)) barcodeOwner.set(barcode.code, product);
+    for (const barcode of product.barcodes ?? []) if (barcodeSet.has(barcode.code)) addBarcodeOwner(barcode.code, product);
+    for (const barcode of product.barcodeAliases ?? []) if (barcodeSet.has(barcode.code)) addBarcodeOwner(barcode.code, product);
   }
   const results: { row: number; sku: string; action: 'create' | 'update' | 'error'; error?: string; warnings?: string[] }[] = [];
   const etimsDefaults = {
@@ -601,7 +646,7 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const toMoney = (v: string | undefined) => (v === undefined || v === '' ? undefined : Math.round(Number(String(v).replace(/[, ]/g, '')) * 100));
   const prepared: { sku: string; data: Record<string, unknown>; exists: boolean; openingStock: number }[] = [];
   const skus = new Map<string, number>();
-  const codes = new Map<string, number>();
+  const codes = new Map<string, { row: number; name: string; baseUnit: string }>();
   for (const [i, r] of rows.entries()) {
     const rowNo = Number(r._row) || i + 2;
     const sku = (r.sku ?? '').trim();
@@ -610,6 +655,11 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       if (!sku) throw new Error('SKU is missing');
       if (skus.has(sku.toLowerCase())) throw new Error(`SKU ${sku} is also on row ${skus.get(sku.toLowerCase())}`);
       skus.set(sku.toLowerCase(), rowNo);
+      const existing = existingBySku.get(sku);
+      const baseUnit = r.baseUnit ? r.baseUnit.toLowerCase() : existing?.baseUnit ?? 'pc';
+      if (existing && r.baseUnit && r.baseUnit.toLowerCase() !== existing.baseUnit.toLowerCase()) {
+        throw new Error(`Base unit for existing SKU ${sku} is ${existing.baseUnit}; change it in the product editor after converting its stock`);
+      }
       const nums = ['cost', 'retail', 'taxRatePercent', 'reorderLevel', 'openingStock'].filter((k) => r[k] && !Number.isFinite(Number(String(r[k]).replace(/[, ]/g, ''))));
       if (nums.length) throw new Error(`Not a number: ${nums.join(', ')}`);
       const openingStock = r.openingStock === undefined || r.openingStock === '' ? 0 : Number(String(r.openingStock).replace(/[, ]/g, ''));
@@ -619,15 +669,20 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       const allowFractional = fractionalText ? ['yes', 'y', 'true', '1'].includes(fractionalText) : false;
       if (!r.retail || Number(toMoney(r.retail)) <= 0) throw new Error('Selling price is missing');
       const warnings: string[] = [];
-      const existing = existingBySku.get(sku);
       if (openingStock > 0 && existing) warnings.push('Opening stock is only applied to new products; the existing stock balance is unchanged.');
       if (openingStock > 0 && !existing && body.commit && !body.openingWarehouseId) throw new Error('Choose a warehouse for this product’s opening stock');
       const barcode = (r.barcode ?? '').replace(/\s/g, '');
       if (barcode) {
-        if (codes.has(barcode)) throw new Error(`Barcode ${barcode} is also on row ${codes.get(barcode)}`);
-        codes.set(barcode, rowNo);
-        const owner = barcodeOwner.get(barcode);
-        if (owner && String(owner._id) !== String(existing?._id)) throw new Error(`Barcode ${barcode} already belongs to ${owner.name} (${owner.sku})`);
+        const rowOwner = codes.get(barcode);
+        if (rowOwner && !relatedBarcodeProducts({ name: r.name, baseUnit }, rowOwner)) throw new Error(`Barcode ${barcode} is also on row ${rowOwner.row}; shared codes require the same first name and base unit`);
+        if (!rowOwner) codes.set(barcode, { row: rowNo, name: r.name, baseUnit });
+        const owners = barcodeOwners.get(barcode) ?? [];
+        for (const owner of owners) {
+          if (String(owner._id) === String(existing?._id)) continue;
+          if (owner.barcodeAliases?.some((b) => b.code === barcode) || !relatedBarcodeProducts({ name: r.name, baseUnit }, owner)) {
+            throw new Error(`Barcode ${barcode} already belongs to ${owner.name} (${owner.sku}); shared codes require the same first name and base unit`);
+          }
+        }
       }
       let categoryId: Types.ObjectId | undefined;
       if (r.category) {
@@ -654,13 +709,43 @@ router.post('/products-import', requirePermission('products.manage'), async (req
         }
       }
       const image = r.image && /^\/api\/v1\/files\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(r.image) ? r.image : undefined;
-      const baseUnit = (r.baseUnit || 'pc').toLowerCase();
+      const parsedUnits: { code: string; name: string; factor: number; prices: Record<string, number>; isDefaultSale: boolean }[] = [];
+      const conversionText = (r.unitConversions ?? '').trim();
+      if (conversionText) {
+        const seenUnits = new Set([baseUnit]);
+        for (const entry of conversionText.split(';').map((x) => x.trim()).filter(Boolean)) {
+          const match = /^([a-z0-9._-]{1,20})\s*=\s*((?:\d+(?:\.\d*)?)|(?:\.\d+))(?:\s*@\s*((?:\d+(?:\.\d*)?)|(?:\.\d+)))?$/i.exec(entry);
+          if (!match) throw new Error(`Invalid unit conversion "${entry}"; use code=factor, e.g. bag=50`);
+          const code = match[1]!.toLowerCase();
+          const factor = Number(match[2]);
+          if (!Number.isFinite(factor) || factor <= 0 || factor > 1e6) throw new Error(`Unit factor for ${code} must be greater than 0 and at most 1,000,000`);
+          if (seenUnits.has(code)) throw new Error(`Unit ${code} is listed more than once or matches the base unit`);
+          seenUnits.add(code);
+          const unitPrice = match[3] === undefined ? undefined : toMoney(match[3]);
+          if (unitPrice !== undefined && (!Number.isSafeInteger(unitPrice) || unitPrice <= 0)) throw new Error(`Selling price override for ${code} must be greater than 0`);
+          parsedUnits.push({ code, name: code, factor, prices: unitPrice === undefined ? {} : { retail: unitPrice }, isDefaultSale: false });
+        }
+      }
+      const requestedSaleUnit = (r.defaultSaleUnit ?? '').trim().toLowerCase();
+      const availableUnitCodes = new Set([baseUnit, ...(parsedUnits.length ? parsedUnits.map((u) => u.code) : (existing?.units ?? []).map((u) => u.code))]);
+      if (requestedSaleUnit && !availableUnitCodes.has(requestedSaleUnit)) throw new Error(`Default sale unit ${requestedSaleUnit} is not defined in Additional units`);
+      let units: any[] | undefined;
+      if (!existing || conversionText) {
+        units = [
+          { code: baseUnit, name: baseUnit, factor: 1, prices: {}, isDefaultSale: (requestedSaleUnit || baseUnit) === baseUnit, isDefaultPurchase: true },
+          ...parsedUnits.map((u) => ({ ...u, isDefaultSale: u.code === requestedSaleUnit })),
+        ];
+      } else if (requestedSaleUnit) {
+        units = (existing.units ?? []).map((u) => ({ ...u, isDefaultSale: u.code === requestedSaleUnit }));
+        if (!units.some((u) => u.code === baseUnit)) units.unshift({ code: baseUnit, name: baseUnit, factor: 1, prices: {}, isDefaultSale: requestedSaleUnit === baseUnit, isDefaultPurchase: true });
+      }
       const type = (r.type || 'stock').toLowerCase().replace(/[\s-]+/g, '_');
       if (openingStock > 0 && !['stock', ''].includes(type)) throw new Error('Opening stock can only be set for stock items');
       if (openingStock > 0 && !Number.isInteger(openingStock) && !(allowFractional || existing?.allowFractional)) throw new Error('Fractional opening stock requires Allow fractional = Yes');
       const active = (r.active ?? '').toLowerCase();
       const data: Record<string, unknown> = {
-        name: r.name, type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
+        name: r.name, barcodeFamily: productBarcodeFamily(r.name), type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
+        ...(units ? { units } : {}),
         ...(categoryId ? { categoryId } : {}), ...(brandId ? { brandId } : {}), ...(r.description ? { description: r.description } : {}),
         ...(req.auth!.permissions.has('products.cost') && r.cost !== undefined && r.cost !== '' ? { costCents: toMoney(r.cost) } : {}),
         'prices.retail': toMoney(r.retail),
@@ -682,14 +767,21 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   if (body.commit && errors === 0) {
     if (prepared.some((p) => !p.exists && p.openingStock > 0) && body.openingWarehouseId && !(await Warehouse.exists({ _id: body.openingWarehouseId }))) throw notFound('Warehouse');
     await withTransaction(async () => {
+      await lockBarcodeWrites();
       for (const p of prepared) {
+        const old = existingBySku.get(p.sku);
+        await assertUnique({
+          sku: p.sku, name: String(p.data.name), baseUnit: String(p.data.baseUnit),
+          plu: (p.data.plu as string | null | undefined) ?? old?.plu,
+          barcodes: (p.data.barcodes as { code: string }[] | undefined) ?? old?.barcodes ?? [],
+        }, old?._id);
         if (p.exists) await Product.updateOne({ sku: p.sku }, {
           $set: { ...p.data, ...(etimsDefaults.itemClsCd ? { 'etims.itemClsCd': etimsDefaults.itemClsCd } : {}), ...(etimsDefaults.digitaxItemClassCode ? { 'etims.digitaxItemClassCode': etimsDefaults.digitaxItemClassCode } : {}) },
           ...(hasClassification ? { $unset: { 'etims.registeredAt': 1, 'etims.error': 1 } } : {}),
         });
         else {
           const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, ...rest } = p.data as any;
-          const [product] = await Product.create([{ sku: p.sku, units: [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1 }], prices: { retail, wholesale, contractor }, ...rest, ...(hasClassification ? { etims: etimsDefaults } : {}) }]);
+          const [product] = await Product.create([{ sku: p.sku, units: (p.data.units as any[]) ?? [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1, isDefaultSale: true, isDefaultPurchase: true }], prices: { retail, wholesale, contractor }, ...rest, ...(hasClassification ? { etims: etimsDefaults } : {}) }]);
           if (p.openingStock > 0 && body.openingWarehouseId) {
             const stockInput = { productId: product._id, warehouseId: body.openingWarehouseId, qty: p.openingStock, unitCostCents: product.costCents ?? 0, reason: 'Opening stock from product import', ref: { type: 'Product', id: product._id, number: product.sku }, userId: req.auth!.userId };
             if (env().DEPLOYMENT_MODE === 'hq' && !(await ownsWarehouse(body.openingWarehouseId))) await requestRemoteStock(stockInput);

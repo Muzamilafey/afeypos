@@ -31,10 +31,17 @@ const fiscalWaitingOnSale = (sale: any) => FISCAL_WAITING.includes(sale?.tims?.s
 import { openCustomerDisplay, useCustomerDisplayFeed, type DisplayState } from './CustomerDisplay';
 
 export interface Product {
-  _id: string; name: string; sku: string; baseUnit: string; units: { code: string; name: string; factor: number }[]; prices: Record<string, number | undefined>;
+  _id: string; name: string; sku: string; baseUnit: string; units: { code: string; name: string; factor: number; isDefaultSale?: boolean; prices?: Record<string, number | undefined> }[]; prices: Record<string, number | undefined>;
   type?: 'stock' | 'service' | 'non_stock'; trackStock?: boolean;
   taxRateBp: number | null; soldByWeight?: boolean; trackSerials: boolean; trackBatches: boolean; allowFractional: boolean; requiresPrescription: boolean; ageRestricted: boolean; minAge?: number; categoryId?: string; stock?: { qty: number }; attributes?: Record<string, string | undefined>; images?: string[];
 }
+type ProductLookupResult = {
+  product?: Product;
+  unitCode?: string;
+  weighed?: { qty?: number; priceCents?: number };
+  choices?: { product: Product; unitCode: string; stock: { qty: number; reserved: number } }[];
+  combinedStock?: { qty: number; reserved: number; available: number; baseUnit: string };
+};
 export interface Line { __approved?: boolean; key: string; product: Product; unitCode: string; qty: number; unitPriceCents: number; quotedCents: number; discountCents: number; serials: string[]; prescriptionRef?: string; promotion?: boolean; wholesaleQty?: boolean }
 export interface Cart { id: string; label: string; lines: Line[]; customer: { _id: string; name: string; priceList?: string; balanceCents?: number; creditLimitCents?: number; loyaltyPoints?: number; kind?: string } | null; priceList: PriceListKey; cartDiscountCents: number; couponCode: string; ageVerified: boolean; salesDocumentId?: string;
   cashierDeskOrder?: boolean;
@@ -380,6 +387,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const searchRef = useRef<HTMLInputElement>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | { kind: 'line'; focus: 'qty' | 'discount' } | { kind: 'cart' } | { kind: 'resume' } | { kind: 'browse' } | { kind: 'more' }>(null);
+  const [barcodeChoices, setBarcodeChoices] = useState<null | { code: string; choices: { product: Product; unitCode: string; stock: { qty: number; reserved: number } }[]; combinedStock: { qty: number; reserved: number; available: number; baseUnit: string } }>(null);
 
   useEffect(() => {
     try { localStorage.setItem(storeKey, JSON.stringify(carts)); } catch { /* ignore */ }
@@ -451,13 +459,13 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
 
   const addProduct = useCallback(async (product: Product, opts: { unitCode?: string; qty?: number; priceCents?: number } = {}) => {
     setError(null);
+    const unitCode = opts.unitCode ?? product.units.find((u) => u.isDefaultSale)?.code ?? product.baseUnit;
     // Weighed items go on this till's scale first (unless a scale label already carried the weight or price).
-    if (product.soldByWeight && counterScale && opts.qty === undefined && opts.priceCents === undefined && (opts.unitCode ?? product.baseUnit) === product.baseUnit) {
+    if (product.soldByWeight && counterScale && opts.qty === undefined && opts.priceCents === undefined && unitCode === product.baseUnit) {
       setWeighing(product);
       return;
     }
     const c0 = currentCart();
-    const unitCode = opts.unitCode ?? product.baseUnit;
     const existing = c0.lines.find((l) => l.product._id === product._id && l.unitCode === unitCode && !product.trackSerials && opts.qty === undefined && opts.priceCents === undefined);
     const q = roundQty(existing ? existing.qty + 1 : opts.qty ?? 1);
     try {
@@ -479,7 +487,12 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
 
   const lookupAndAdd = async (code: string) => {
     try {
-      const r = await api<{ data: { product: Product; unitCode: string; weighed?: { qty?: number; priceCents?: number } } }>('/products/lookup', { query: { code, warehouseId: till.warehouseId } });
+      const r = await api<{ data: ProductLookupResult }>('/products/lookup', { query: { code, warehouseId: till.warehouseId } });
+      if (r.data.choices?.length && r.data.combinedStock) {
+        setBarcodeChoices({ code, choices: r.data.choices, combinedStock: r.data.combinedStock });
+        return;
+      }
+      if (!r.data.product) throw new Error('The barcode lookup did not return a product');
       await addProduct(r.data.product, { unitCode: r.data.unitCode, qty: r.data.weighed?.qty, priceCents: r.data.weighed?.priceCents });
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -496,6 +509,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const onScan = (code: string) => {
     const c = code.trim();
     if (!c) return;
+    if (barcodeChoices) { toast.info('Choose a product for the current barcode scan first.'); return; }
     setSearch('');
     scanChain.current = scanChain.current.then(() => lookupAndAdd(c));
     searchRef.current?.focus();
@@ -758,13 +772,16 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
             {search.length >= 2 && (
               <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-[55vh] overflow-y-auto rounded-md border border-ink-100 bg-white shadow-xl dark:border-ink-700 dark:bg-ink-900" role="listbox" aria-label="Matching products">
                 {results.isFetching && <div className="p-3"><Spinner className="h-4 w-4" /></div>}
-                {results.data?.map((p) => (
-                  <button key={p._id} role="option" aria-selected="false" onClick={() => { addProduct(p); setSearch(''); searchRef.current?.focus(); }}
+                {results.data?.map((p) => {
+                  const saleUnit = p.units.find((u) => u.isDefaultSale) ?? p.units.find((u) => u.code === p.baseUnit);
+                  const factor = saleUnit?.factor ?? 1;
+                  const unitPrice = saleUnit?.prices?.[cart.priceList] ?? Math.round((p.prices?.[cart.priceList] ?? p.prices?.retail ?? 0) * factor);
+                  return <button key={p._id} role="option" aria-selected="false" onClick={() => { addProduct(p); setSearch(''); searchRef.current?.focus(); }}
                     className="flex w-full items-center gap-3 border-b border-ink-50 px-4 py-2.5 text-left last:border-0 hover:bg-brand-50 dark:border-ink-800 dark:hover:bg-ink-800">
                     <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{p.name}</span><span className="text-xs text-ink-500">{p.sku} · <span className={(p.stock?.qty ?? 0) <= 0 ? 'text-red-600' : ''}>In stock: {fmtQty(p.stock?.qty)} {p.baseUnit}</span></span></span>
-                    <span className="font-mono text-sm font-semibold">{money(p.prices?.[cart.priceList] ?? p.prices?.retail)}</span>
-                  </button>
-                ))}
+                    <span className="text-right"><span className="block font-mono text-sm font-semibold">{money(unitPrice)}</span><span className="text-[11px] text-ink-500">per {saleUnit?.code ?? p.baseUnit}</span></span>
+                  </button>;
+                })}
                 {results.data && !results.data.length && <p className="px-4 py-3 text-sm text-ink-500">No products found. Press Enter to look the code up.</p>}
               </div>
             )}
@@ -932,6 +949,20 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
         <WeighModal scale={counterScale} product={weighing} pricePerKgCents={weighing.prices?.retail} onClose={() => { setWeighing(null); searchRef.current?.focus(); }}
           onAdd={(kg) => { const p = weighing; setWeighing(null); addProduct(p, { qty: kg }); searchRef.current?.focus(); }} />
       )}
+      {barcodeChoices && <Modal open onClose={() => { setBarcodeChoices(null); searchRef.current?.focus(); }} title={`Choose item for barcode ${barcodeChoices.code}`} icon="box" subtitle={`Combined stock: ${fmtQty(barcodeChoices.combinedStock.available)} ${barcodeChoices.combinedStock.baseUnit} available across these related products.`} size="md">
+        <div className="space-y-2">
+          {barcodeChoices.choices.map(({ product, unitCode, stock }) => {
+            const unit = product.units.find((u) => u.code === unitCode);
+            const factor = unit?.factor ?? 1;
+            const price = unit?.prices?.[cart.priceList] ?? Math.round((product.prices?.[cart.priceList] ?? product.prices?.retail ?? 0) * factor);
+            return <button key={`${product._id}:${unitCode}`} type="button" onClick={() => { setBarcodeChoices(null); void addProduct(product, { unitCode }); searchRef.current?.focus(); }}
+              className="flex w-full items-center justify-between gap-4 rounded-lg border border-ink-200 p-3 text-left transition hover:border-brand-400 hover:bg-brand-50 dark:border-ink-700 dark:hover:bg-ink-800">
+              <span className="min-w-0"><span className="block font-semibold">{product.name}</span><span className="block text-xs text-ink-500">SKU {product.sku} · 1 {unitCode} = {factor} {product.baseUnit} · this item has {fmtQty(Math.max(0, stock.qty - stock.reserved))} {product.baseUnit}</span></span>
+              <span className="shrink-0 text-right"><span className="block font-mono font-semibold">{money(price)}</span><span className="text-xs text-ink-500">per {unitCode}</span></span>
+            </button>;
+          })}
+        </div>
+      </Modal>}
       {panel?.kind === 'line' && selected && (
         <LineModal line={selected} focus={panel.focus} allowFraction={caps.checkout.allowFractionalQty && selected.product.allowFractional} canDiscount={can('sales.discount')}
           universalLimitBp={rules.discounts.universalLimitBp}

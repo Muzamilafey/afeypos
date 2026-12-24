@@ -14,6 +14,7 @@ import type { TimsSignature } from '../tims/adapter.js';
 type TaxCode = 'A' | 'B' | 'C' | 'D' | 'E';
 type VatClass = '1' | '2' | '3' | '4' | '5';
 type G03VatClass = 'A' | 'B' | 'C' | 'D' | 'E';
+type G03LineCommand = 'explicit_vat' | 'hs_code';
 
 export interface TremolConfig {
   url?: string;
@@ -41,6 +42,10 @@ export interface TremolConfig {
   fieldQr?: string;
   fieldDate?: string;
   deviceType?: 'G03_TYPE_B' | 'G03_TYPE_C';
+  /** Selects one of the two commands present in the installed ZFPLabServer definitions. */
+  g03LineCommand?: G03LineCommand;
+  /** Optional explicit KRA tax type -> G03 VAT group map. Required when multiple G03 groups have the same rate. */
+  g03VatGroupByTaxCode?: Partial<Record<TaxCode, G03VatClass>>;
   /** The server callback is used to durably record recovery before a new invoice is opened. */
   onRecovery?: (event: { step: string; response?: unknown }) => Promise<void>;
 }
@@ -493,11 +498,16 @@ export class TremolZfpClient {
     if (expectedRate === undefined || !Number.isFinite(rate) || Math.abs(rate - expectedRate) > 0.001) {
       throw new IntegrationError(`KRA tax type ${code || '(missing)'} for ${line.name || 'item'} does not match its configured ${line.taxRate}% rate. No invoice was opened.`, 422, undefined, false);
     }
-    const sameLetter = code as G03VatClass;
-    if (Math.abs(rates[sameLetter] - expectedRate) <= 0.001) return sameLetter;
+    const configured = this.cfg.g03VatGroupByTaxCode?.[code];
+    if (configured) {
+      if (!'ABCDE'.includes(configured) || Math.abs(rates[configured] - expectedRate) > 0.001) {
+        throw new IntegrationError(`Configured Tremol group ${configured} for KRA tax type ${code} is ${rates[configured] ?? 'unknown'}%, but this item requires ${expectedRate}%. No invoice was opened.`, 409, { taxCode: code, configured, rates, expectedRate }, false);
+      }
+      return configured;
+    }
     const matches = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => Math.abs(rates[group] - expectedRate) <= 0.001);
     if (matches.length === 1) return matches[0]!;
-    throw new IntegrationError(`No unambiguous Tremol VAT group is configured at ${expectedRate}% for KRA tax type ${code} (${line.name || 'item'}). Device groups: ${(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group}=${rates[group]}%`).join(', ')}. Configure the G03 VAT groups with your authorized Tremol/KRA provider; no invoice was opened.`, 409, { rates, taxCode: code, expectedRate }, false);
+    throw new IntegrationError(`No unambiguous Tremol VAT group is configured at ${expectedRate}% for KRA tax type ${code} (${line.name || 'item'}). Device groups: ${(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group}=${rates[group]}%`).join(', ')}. Set the KRA tax type to G03 group mapping after confirming the G03 setup; no invoice was opened.`, 409, { rates, taxCode: code, expectedRate }, false);
   }
 
   private validateG03Amounts(invoice: EtrInvoice) {
@@ -544,7 +554,7 @@ export class TremolZfpClient {
   private g03Signature(attrs: Record<string, string>, traderSystemInvoiceNo: string, signedAt = ''): TimsSignature {
     const cuInvoiceNo = attr(attrs, 'InvoiceNum')?.trim();
     const qrUrl = attr(attrs, 'QRcode')?.trim();
-    if (!cuInvoiceNo || !qrUrl) {
+    if (!cuInvoiceNo || !/^\d{19}$/.test(cuInvoiceNo) || /^0{19}$/.test(cuInvoiceNo) || !qrUrl || /^[\s0]+$/.test(qrUrl)) {
       throw new FiscalUncertainError(`Tremol G03 may have signed ${traderSystemInvoiceNo}, but its reply did not include both the CU invoice number and QR code. Check the device before retrying.`, attrs);
     }
     const cuSerial = this.cfg.cuSerial ?? '';
@@ -573,6 +583,10 @@ export class TremolZfpClient {
     // different namespaces; use a matching configured group and never alter device VAT rates.
     const deviceVatRates = await this.g03VatGroups();
     const deviceGroupByLine = invoice.items.map((line) => this.g03VatGroupFor(line, deviceVatRates));
+    if ((this.cfg.g03LineCommand ?? 'explicit_vat') === 'hs_code') {
+      const invalid = invoice.items.find((line) => !/^\d{4}\.\d{2}\.\d{2}$/.test(String(line.hsCode ?? '').trim()));
+      if (invalid) throw new IntegrationError(`The legacy SellPLUfromExtDB_HS command needs a valid, preconfigured HS code (XXXX.XX.XX) for ${invalid.name || 'each item'}. No invoice was opened.`, 422, undefined, false);
+    }
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {
       for (const [index, line] of invoice.items.entries()) {
@@ -589,24 +603,37 @@ export class TremolZfpClient {
           throw new IntegrationError(`Tremol G03 received an invalid line item (${line.name || 'unnamed item'}).`, 422, undefined, false);
         }
         if (!'ABCDE'.includes(vatClass) || vatClass.length !== 1 || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 99.99) throw new IntegrationError(`Tremol G03 VAT class or rate for ${name} is invalid.`, 422, undefined, false);
-        if (vatClass !== 'A' && (!/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode) || !hsName)) {
+        const lineCommand = this.cfg.g03LineCommand ?? 'explicit_vat';
+        if (lineCommand === 'explicit_vat' && vatClass !== 'A' && (!/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode) || !hsName)) {
           throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for item ${name}.`, 422, undefined, false);
         }
         if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw new IntegrationError(`Tremol G03 HS code for ${name} must use XXXX.XX.XX format.`, 422, undefined, false);
         const gross = Math.round(price * quantity * 100) / 100;
         const discountPercent = gross > 0 ? Number((discountAmount / gross * 100).toFixed(2)) : 0;
         if (discountPercent > 100) throw new IntegrationError(`Tremol G03 discount for ${name} exceeds the line total.`, 422, undefined, false);
-        await this.command('SellPLUfromExtDB', {
-          NamePLU: name,
-          OptionVATClass: vatClass,
-          Price: price.toFixed(2),
-          MeasureUnit: measureUnit,
-          HSCode: hsCode,
-          HSName: hsName,
-          VATGrRate: vatRate.toFixed(2),
-          Quantity: quantity.toFixed(3),
-          DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
-        });
+        if (lineCommand === 'hs_code') {
+          // Legacy G03 command derives the VAT group from its programmed HS-code table.
+          // Receipt VAT totals are checked against the explicitly mapped expected group before CloseReceipt.
+          await this.command('SellPLUfromExtDB_HS', {
+            NamePLU: name,
+            Price: price.toFixed(2),
+            HSCode: hsCode,
+            Quantity: quantity.toFixed(3),
+            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
+          });
+        } else {
+          await this.command('SellPLUfromExtDB', {
+            NamePLU: name,
+            OptionVATClass: vatClass,
+            Price: price.toFixed(2),
+            MeasureUnit: measureUnit,
+            HSCode: hsCode,
+            HSName: hsName,
+            VATGrRate: vatRate.toFixed(2),
+            Quantity: quantity.toFixed(3),
+            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
+          });
+        }
       }
       const current = await this.readCurrentReceiptInfo();
       const expectedByClass: Record<G03VatClass, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };

@@ -41,6 +41,8 @@ const productUnitSchema = new Schema(
 const productSchema = new Schema(
   {
     name: { type: String, required: true, trim: true },
+    /** Normalized first name token, used to present related same-barcode products together. */
+    barcodeFamily: { type: String, index: false },
     sku: { type: String, required: true, trim: true },
     type: { type: String, enum: ['stock', 'service', 'non_stock'], default: 'stock' },
     categoryId: { type: ObjectId, ref: 'Category' },
@@ -126,7 +128,7 @@ const productSchema = new Schema(
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true });
 productSchema.index(
   { tenantId: 1, 'barcodes.code': 1 },
-  { unique: true, partialFilterExpression: { 'barcodes.code': { $exists: true } } },
+  { name: 'tenant_barcode_lookup', partialFilterExpression: { 'barcodes.code': { $exists: true } } },
 );
 productSchema.index(
   { tenantId: 1, 'barcodeAliases.code': 1 },
