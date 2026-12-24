@@ -486,7 +486,7 @@ const PROVIDER_FIELDS: Record<string, { settings: [string, string][]; secrets: [
   vscu: { settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['dvcSrlNo', 'Device serial number (from KRA)'], ['baseUrl', 'VSCU address on your network, e.g. http://192.168.1.5:8088']], secrets: [] },
   etr: {
     settings: [['tin', 'KRA PIN of the business'], ['bhfId', 'KRA branch id (00 = head office)'], ['cuSerial', 'CU serial number (on the ETR device)'], ['connection', 'How Afey POS reaches the ETR program'], ['protocol', 'HTTP protocol profile'],
-      ['deviceLink', 'G03 device connection (ETR Connect)'], ['deviceIp', 'G03 device IP address'], ['devicePort', 'G03 TCP port'], ['comPort', 'G03 serial COM port'], ['baudRate', 'G03 serial baud rate'],
+      ['deviceLink', 'G03 device connection (ETR Connect)'], ['deviceIp', 'G03 device IP address'], ['devicePort', 'G03 TCP port'], ['keepPortOpen', 'Keep device port open'], ['comPort', 'G03 serial COM port'], ['baudRate', 'G03 serial baud rate'],
       ['url', 'Program address on this computer, e.g. http://127.0.0.1:4444'], ['invoicePath', 'Invoice endpoint path (required for iMaster V2; generic default /invoice)'], ['statusPath', 'Status address from the maker\'s documentation, e.g. /invoice/{invoiceNumber} (optional; without it a lost answer goes to reconciliation)'],
       ['inbox', 'Inbox folder the program reads, e.g. C:\\ETR\\in'], ['outbox', 'Outbox folder it answers in, e.g. C:\\ETR\\out'],
       ['operatorNum', 'Tremol operator / cashier number (default 1)'],
@@ -652,7 +652,7 @@ export function IntegrationsPage() {
     setError(null);
     setEtrDiscovery(null);
     setTremolDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'serial', comPort: 'COM3', baudRate: 115200, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : provider === 'meta_cloud' ? { phoneNumberId: '', businessAccountId: '', graphApiVersion: 'v27.0' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'tcp', deviceIp: '', devicePort: 8000, keepPortOpen: true, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : provider === 'meta_cloud' ? { phoneNumberId: '', businessAccountId: '', graphApiVersion: 'v27.0' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);
@@ -931,6 +931,7 @@ export function IntegrationsPage() {
                   || (k === 'protocol' && (edit.settings?.connection ?? 'http') !== 'http')
                   || (['deviceLink', 'deviceIp', 'devicePort', 'comPort', 'baudRate'].includes(k) && edit.settings?.connection !== 'tremol_g03')
                   || (['deviceIp', 'devicePort'].includes(k) && edit.settings?.deviceLink !== 'tcp')
+                  || (k === 'keepPortOpen' && edit.settings?.connection !== 'tremol_g03')
                   || (['comPort', 'baudRate'].includes(k) && edit.settings?.deviceLink !== 'serial')
                   || (['invoicePath', 'statusPath'].includes(k) && (edit.settings?.connection ?? 'http') !== 'http')
                   || (['inbox', 'outbox'].includes(k) && edit.settings?.connection !== 'folder')
@@ -947,10 +948,12 @@ export function IntegrationsPage() {
                   ]} /></Field>
                 ) : k === 'deviceLink' && edit.provider === 'etr' ? (
                   <Field key={k} label={l}><Select value={edit.settings?.deviceLink ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, deviceLink: e.target.value } })} options={[{ value: '', label: 'Select G03 connection' }, { value: 'serial', label: 'USB / serial (COM port)' }, { value: 'tcp', label: 'TCP/IP (LAN or Wi-Fi)' }]} /></Field>
+                ) : k === 'keepPortOpen' && edit.provider === 'etr' ? (
+                  <Checkbox key={k} label="Keep the ZFPLabServer connection open between commands" checked={edit.settings?.keepPortOpen !== false} onChange={(value) => setEdit({ ...edit, settings: { ...edit.settings, keepPortOpen: value } })} />
                 ) : k === 'protocol' && edit.provider === 'etr' ? (
                   <Field key={k} label={l} hint="Select the response format Afey POS should use for this HTTP ETR program."><Select value={edit.settings?.protocol ?? 'generic'} onChange={(e) => setEdit((current: any) => { const settings = { ...current.settings, protocol: e.target.value }; if (e.target.value === 'imaster_v2' && !settings.url) settings.url = 'http://127.0.0.1:8080'; return { ...current, settings }; })} options={[{ value: 'generic', label: 'Generic ETR JSON' }, { value: 'imaster_v2', label: 'Maulex iMaster ETR Print Server (V2)' }]} /></Field>
                 ) : (k === 'devicePort' || k === 'baudRate') && edit.provider === 'etr' ? (
-                  <Field key={k} label={l}><Input type="number" value={edit.settings?.[k] ?? (k === 'devicePort' ? 34952 : 115200)} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: Number(e.target.value) } })} /></Field>
+                  <Field key={k} label={l}><Input type="number" value={edit.settings?.[k] ?? (k === 'devicePort' ? 8000 : 115200)} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: Number(e.target.value) } })} /></Field>
                 ) : k === 'type' && edit.kind === 'mpesa' ? (
                   <Field key={k} label={l}><Select value={edit.settings?.type ?? 'paybill'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, type: e.target.value } })} options={[{ value: 'paybill', label: 'Paybill (customers enter an account number)' }, { value: 'till', label: 'Buy Goods / Till number' }]} /></Field>
                 ) : (k === 'tillNumber' && edit.kind === 'mpesa' && (edit.settings?.type ?? 'paybill') !== 'till') ? null : (
@@ -959,7 +962,7 @@ export function IntegrationsPage() {
               </div>
               {edit.kind === 'tims' && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
                 <p className="font-semibold">Kenya Tremol G03 through ZFPLabServer</p>
-                <p className="mt-1">Set the local ZFPLabServer URL and serial or TCP link, then save and press Test. The handshake reads the CU serial, firmware, date/time, device status and open-receipt state. A test does not fiscalize a sale. Enable KRA approval only after the supplier confirms this unit is configured and approved.</p>
+                <p className="mt-1">Set the local ZFPLabServer URL and serial or TCP link, then save and press Test. For a ZFPLabServer TCP setup like the pictured one, use the shop PC bridge at http://127.0.0.1:4444, the CU LAN IP, TCP port 8000, its device password and Keep port open. The handshake reads the CU serial, firmware, date/time, device status and open-receipt state. A test does not fiscalize a sale. Enable KRA approval only after the supplier confirms this unit is configured and approved.</p>
               </div>}
               {edit.provider === 'etr' && edit.settings?.connection === 'http' && edit.settings?.protocol === 'imaster_v2' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Maulex configuration confirms the local print server port 8080 and response markers res=OK, DeviceInvoiceNo, and qrcode. Afey sends its standard ETR JSON by HTTP POST and requires res=OK plus a device invoice number. The Maulex folder does not document the endpoint path or request schema: get those from the iMaster vendor before production and enter the confirmed invoice path above. Without a documented status endpoint, an unanswered sale stays in reconciliation and is never blindly resent.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">The TSL sequence opens the receipt, sends SellPLUfromExtDB lines, checks VAT rates and receipt totals, then closes the receipt. VAT letters: A 16%, B 8%, C zero-rated, D other/custom and E exempt. The supplied PDF shows A–E, but this SDK's bundled SellPLUfromExtDB definition lists A only. Ask TSL which ZFP definition package supports B–E and test each category before live use. If CloseReceipt times out, reconcile from the device journal before resend.</p>}

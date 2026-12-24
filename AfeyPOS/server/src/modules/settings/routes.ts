@@ -416,11 +416,12 @@ function assertEtrSettings(st: Record<string, unknown>, secrets: Record<string, 
       const validIp = octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
       const privateIp = validIp && (octets[0] === 10 || octets[0] === 192 && octets[1] === 168 || octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31);
       if (!privateIp) throw badRequest('ETR Connect: enter the G03 private LAN IPv4 address');
-      const port = Number(st.devicePort ?? 34952);
+      const port = Number(st.devicePort ?? 8000);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw badRequest('ETR Connect: enter the G03 TCP port');
       if (!String(secrets.devicePassword ?? '').trim()) throw badRequest('ETR Connect: enter the G03 TCP password; it is stored encrypted');
     }
   }
+  if (st.keepPortOpen !== undefined && typeof st.keepPortOpen !== 'boolean') throw badRequest('ETR device: Keep port open must be on or off');
   if (how === 'tremol') for (const code of ['A', 'B', 'C', 'D', 'E']) if (st[`vatClass${code}`] != null && st[`vatClass${code}`] !== '' && !/^[1-5]$/.test(String(st[`vatClass${code}`]))) throw badRequest(`Tremol VAT class for KRA tax code ${code} must be 1 to 5`);
   if (how === 'folder' && (!st.inbox || !st.outbox)) throw badRequest('ETR device: enter the inbox and outbox folders of its program');
 }

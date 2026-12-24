@@ -27,6 +27,8 @@ export interface TremolConfig {
   deviceIp?: string;
   devicePort?: number;
   devicePassword?: string;
+  /** Ask ZFPLabServer to retain the connection to the control unit between commands. */
+  keepPortOpen?: boolean;
   cuSerial?: string;
   timeoutSeconds?: number;
   /** Optional customer fields on Kenya G03 invoice/credit-note operations. */
@@ -276,8 +278,8 @@ export class TremolZfpClient {
   private async ensureDeviceSettings() {
     if (!this.cfg.linkMode) return;
     const args: Record<string, string | number> = this.cfg.linkMode === 'tcp'
-      ? { tcp: 1, ip: this.cfg.deviceIp ?? '', port: this.cfg.devicePort ?? 34952, password: this.cfg.devicePassword ?? '' }
-      : { tcp: 0, com: this.cfg.comPort ?? '', baud: this.cfg.baudRate ?? 115200 };
+      ? { tcp: 1, ip: this.cfg.deviceIp ?? '', port: this.cfg.devicePort ?? 8000, password: this.cfg.devicePassword ?? '', keepPortOpen: this.cfg.keepPortOpen === false ? 0 : 1 }
+      : { tcp: 0, com: this.cfg.comPort ?? '', baud: this.cfg.baudRate ?? 115200, keepPortOpen: this.cfg.keepPortOpen === false ? 0 : 1 };
     await this.command('settings', args);
   }
   private async readStatusWithReconnect() {
