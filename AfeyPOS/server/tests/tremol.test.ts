@@ -149,6 +149,29 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     expect(signature.cuInvoiceNo).toBe('2026122400000000001');
   });
 
+  it('uses the unique matching 16% group when a stale mapping points to the 8% group, without requiring legacy HS data', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const invoice = g03Invoice();
+    invoice.items[0] = { ...invoice.items[0]!, hsCode: '', hsName: '' };
+    const client = new TremolZfpClient({
+      url: base,
+      cuSerial: 'KRAMW011202207060077',
+      g03LineCommand: 'explicit_vat',
+      // In this device setup B is 8% and A is 16%; KRA B requires 16%.
+      g03VatGroupByTaxCode: { B: 'B' },
+    });
+
+    const signature = await client.signG03Invoice(invoice);
+    const line = calls.find((call) => call.startsWith('SellPLUfromExtDB('));
+    expect(line).toContain('OptionVATClass=A');
+    expect(line).toContain('VATGrRate=16.00');
+    expect(line).toContain('HSCode=,HSName=');
+    expect(calls.some((call) => call.startsWith('SellPLUfromExtDB_HS('))).toBe(false);
+    expect(signature.cuInvoiceNo).toBe('2026122400000000001');
+  });
+
   it('blocks a G03 sale before opening a receipt when its clock is more than five minutes off', async () => {
     mode = 'g03-legacy';
     currentInfoCount = 0;

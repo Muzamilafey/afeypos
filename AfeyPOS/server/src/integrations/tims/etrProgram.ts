@@ -82,7 +82,9 @@ export class EtrProgramTimsAdapter implements TimsAdapter {
       keepPortOpen: s.keepPortOpen !== false,
       cuSerial: String(s.cuSerial ?? ''),
       deviceType: s.deviceType as TremolConfig['deviceType'],
-      g03LineCommand: s.g03LineCommand === 'hs_code' ? 'hs_code' : 'explicit_vat',
+      // The G03's installed explicit-VAT command is the only production path that can map the actual KRA tax
+      // rate per line. Legacy HS mode depends on separately programmed CU codes and previously produced zero VAT.
+      g03LineCommand: 'explicit_vat',
       g03VatGroupByTaxCode: s.g03VatGroupByTaxCode as TremolConfig['g03VatGroupByTaxCode'],
       timeoutSeconds: Number(s.timeoutSeconds ?? 15),
       ...(this.recoveryHandler ? { onRecovery: this.recoveryHandler } : {}),

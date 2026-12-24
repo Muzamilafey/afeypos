@@ -512,13 +512,15 @@ export class TremolZfpClient {
     }
     const configured = this.cfg.g03VatGroupByTaxCode?.[code];
     if (configured) {
-      if (!'ABCDE'.includes(configured) || Math.abs(rates[configured] - expectedRate) > 0.001) {
-        throw new IntegrationError(`Configured Tremol group ${configured} for KRA tax type ${code} is ${rates[configured] ?? 'unknown'}%, but this item requires ${expectedRate}%. No invoice was opened.`, 409, { taxCode: code, configured, rates, expectedRate }, false);
-      }
-      return configured;
+      if ('ABCDE'.includes(configured) && Math.abs(rates[configured] - expectedRate) <= 0.001) return configured;
+      // Older saved settings can map KRA B (16%) to G03 B (8%). Correct it only when
+      // the device has exactly one group at the required rate; 0% remains ambiguous.
     }
     const matches = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => Math.abs(rates[group] - expectedRate) <= 0.001);
     if (matches.length === 1) return matches[0]!;
+    if (configured) {
+      throw new IntegrationError(`Configured Tremol group ${configured} for KRA tax type ${code} is ${rates[configured] ?? 'unknown'}%, but this item requires ${expectedRate}%. ${matches.length ? `Groups ${matches.join(', ')} have the required rate, so choose the correct group explicitly.` : 'No G03 group has the required rate.'} No invoice was opened.`, 409, { taxCode: code, configured, rates, expectedRate, matchingGroups: matches }, false);
+    }
     throw new IntegrationError(`No unambiguous Tremol VAT group is configured at ${expectedRate}% for KRA tax type ${code} (${line.name || 'item'}). Device groups: ${(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group}=${rates[group]}%`).join(', ')}. Set the KRA tax type to G03 group mapping after confirming the G03 setup; no invoice was opened.`, 409, { rates, taxCode: code, expectedRate }, false);
   }
 
@@ -618,8 +620,11 @@ export class TremolZfpClient {
         }
         if (!'ABCDE'.includes(vatClass) || vatClass.length !== 1 || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 99.99) throw new IntegrationError(`Tremol G03 VAT class or rate for ${name} is invalid.`, 422, undefined, false);
         const lineCommand = this.cfg.g03LineCommand ?? 'explicit_vat';
+        // The explicit command sends the VAT group and rate. For non-standard VAT
+        // groups it also needs the product HS classification; standard 16% Group A
+        // lines do not depend on the CU's legacy HS-to-VAT lookup table.
         if (lineCommand === 'explicit_vat' && vatClass !== 'A' && (!/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode) || !hsName)) {
-          throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for item ${name}.`, 422, undefined, false);
+          throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for item ${name} in VAT group ${vatClass}.`, 422, undefined, false);
         }
         if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw new IntegrationError(`Tremol G03 HS code for ${name} must use XXXX.XX.XX format.`, 422, undefined, false);
         const gross = Math.round(price * quantity * 100) / 100;
