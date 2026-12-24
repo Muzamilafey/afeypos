@@ -360,6 +360,28 @@ router.patch('/settings/tills/:id', requirePermission('branches.manage'), async 
 });
 
 // ---------- integrations (secrets never returned) ----------
+const g03VatGroupSchema = z.object({
+  A: z.enum(['A', 'B', 'C', 'D', 'E']).or(z.literal('')).optional(),
+  B: z.enum(['A', 'B', 'C', 'D', 'E']).or(z.literal('')).optional(),
+  C: z.enum(['A', 'B', 'C', 'D', 'E']).or(z.literal('')).optional(),
+  D: z.enum(['A', 'B', 'C', 'D', 'E']).or(z.literal('')).optional(),
+  E: z.enum(['A', 'B', 'C', 'D', 'E']).or(z.literal('')).optional(),
+}).strict();
+const g03VatRatesSchema = z.object({
+  A: z.number().finite().min(0).max(100),
+  B: z.number().finite().min(0).max(100),
+  C: z.number().finite().min(0).max(100),
+  D: z.number().finite().min(0).max(100),
+  E: z.number().finite().min(0).max(100),
+}).strict();
+const integrationSettingValueSchema = z.union([
+  z.string().max(300),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string().max(120)).max(30),
+  g03VatGroupSchema,
+  g03VatRatesSchema,
+]);
 const integrationSchema = z.object({
   kind: z.enum(['mpesa', 'payment', 'tims', 'etims', 'sms', 'email', 'whatsapp']),
   provider: z.string().min(2).max(40),
@@ -369,7 +391,7 @@ const integrationSchema = z.object({
   environment: z.enum(['sandbox', 'production']).default('sandbox'),
   branchIds: z.array(objectId).default([]),
   tillIds: z.array(objectId).max(200).default([]),
-  settings: z.record(z.string(), z.union([z.string().max(300), z.number(), z.boolean(), z.array(z.string().max(120)).max(30)])).default({}),
+  settings: z.record(z.string(), integrationSettingValueSchema).default({}),
   secrets: z.record(z.string(), z.string().max(4000)).optional(),
 });
 
@@ -501,6 +523,8 @@ router.get('/settings/integrations', requirePermission('integrations.manage'), a
 
 router.post('/settings/integrations', requirePermission('integrations.manage'), async (req, res) => {
   const body = parse(integrationSchema, req.body);
+  // Device readback is written only by the fiscal handshake endpoint, never by a settings form.
+  delete body.settings.lastDeviceVatRates;
   if (!PROVIDERS[body.kind].includes(body.provider)) throw badRequest(`Unknown ${body.kind} provider`);
   if (isSimulator(body) && body.environment === 'production') throw badRequest('The simulator cannot be used in production mode');
   if (body.kind === 'payment') assertGatewayFields(body.provider, body.settings, body.secrets ?? {});
@@ -553,6 +577,8 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
 
 router.patch('/settings/integrations/:id', requirePermission('integrations.manage'), async (req, res) => {
   const body = parse(integrationSchema.partial().omit({ kind: true }), req.body);
+  // Preserve the server's last verified CU readback when the form submits its full settings object.
+  if (body.settings) delete body.settings.lastDeviceVatRates;
   const cfg = await IntegrationConfig.findById(idParam(req.params.id));
   if (!cfg) throw notFound('Integration');
   const wasEnabled = cfg.enabled;
