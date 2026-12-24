@@ -60,14 +60,25 @@ export class EtrProgramTimsAdapter implements TimsAdapter {
     if (!isApprovedTremolG03Config(this.cfg)) throw unavailable();
     const s = this.cfg.settings ?? {};
     const secrets = openSecrets(this.cfg);
+    // Older configs may not have a transport choice. Do not silently force COM3 in
+    // that case: ZFPLabServer may already be configured for TCP (as it is for many
+    // G03 installations). An IP address is enough to identify an explicitly saved
+    // TCP setup; otherwise leave linkMode unset so the server keeps its current link.
+    const configuredLink = String(s.deviceLink ?? s.linkMode ?? '').trim().toLowerCase();
+    const linkMode: TremolConfig['linkMode'] = configuredLink === 'tcp' || (!configuredLink && Boolean(String(s.deviceIp ?? '').trim()))
+      ? 'tcp'
+      : configuredLink === 'serial' ? 'serial' : undefined;
+    if (linkMode === 'tcp' && (!String(s.deviceIp ?? '').trim() || !String(secrets.devicePassword ?? '').trim())) {
+      throw new IntegrationError('The saved G03 connection is TCP/IP but its device IP or password is missing. Configure the TCP IP, port, and device password before testing.', 400, { code: 'TIMS_TCP_SETTINGS_INCOMPLETE', retryable: false }, false);
+    }
+    if (linkMode === 'serial' && !String(s.comPort ?? '').trim()) {
+      throw new IntegrationError('The saved G03 connection is USB/serial but its COM port is missing. Choose TCP/IP or enter the correct COM port before testing.', 400, { code: 'TIMS_SERIAL_SETTINGS_INCOMPLETE', retryable: false }, false);
+    }
     const config: TremolConfig = {
       url: String(s.url ?? 'http://127.0.0.1:4444'),
-      linkMode: s.deviceLink === 'tcp' ? 'tcp' : 'serial',
-      comPort: String(s.comPort ?? 'COM3'),
-      baudRate: Number(s.baudRate ?? 115200),
-      deviceIp: String(s.deviceIp ?? ''),
-      devicePort: Number(s.devicePort ?? 8000),
-      devicePassword: String(secrets.devicePassword ?? ''),
+      ...(linkMode ? { linkMode } : {}),
+      ...(linkMode === 'serial' ? { comPort: String(s.comPort ?? ''), baudRate: Number(s.baudRate ?? 115200) } : {}),
+      ...(linkMode === 'tcp' ? { deviceIp: String(s.deviceIp ?? ''), devicePort: Number(s.devicePort ?? 8000), devicePassword: String(secrets.devicePassword ?? '') } : {}),
       keepPortOpen: s.keepPortOpen !== false,
       cuSerial: String(s.cuSerial ?? ''),
       deviceType: s.deviceType as TremolConfig['deviceType'],

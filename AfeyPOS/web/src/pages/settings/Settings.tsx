@@ -947,7 +947,7 @@ export function IntegrationsPage() {
                     { value: 'http', label: 'Manufacturer control-unit program (HTTP)' }, { value: 'folder', label: 'Manufacturer control-unit program (folder exchange)' }, { value: 'tremol_g03', label: 'Tremol G03 Kenya Control Unit (TIMS)' },
                   ]} /></Field>
                 ) : k === 'deviceLink' && edit.provider === 'etr' ? (
-                  <Field key={k} label={l}><Select value={edit.settings?.deviceLink ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, deviceLink: e.target.value } })} options={[{ value: '', label: 'Select G03 connection' }, { value: 'serial', label: 'USB / serial (COM port)' }, { value: 'tcp', label: 'TCP/IP (LAN or Wi-Fi)' }]} /></Field>
+                  <Field key={k} label={l} hint="Leave this on the current ZFPLabServer connection to keep its existing TCP/serial setup. AfeyPOS will not replace it with COM3."><Select value={edit.settings?.deviceLink ?? ''} onChange={(e) => setEdit((current: any) => { const settings = { ...(current.settings ?? {}) }; if (e.target.value) settings.deviceLink = e.target.value; else delete settings.deviceLink; return { ...current, settings }; })} options={[{ value: '', label: 'Use current ZFPLabServer connection' }, { value: 'serial', label: 'USB / serial (COM port)' }, { value: 'tcp', label: 'TCP/IP (LAN or Wi-Fi)' }]} /></Field>
                 ) : k === 'keepPortOpen' && edit.provider === 'etr' ? (
                   <Checkbox key={k} label="Keep the ZFPLabServer connection open between commands" checked={edit.settings?.keepPortOpen !== false} onChange={(value) => setEdit({ ...edit, settings: { ...edit.settings, keepPortOpen: value } })} />
                 ) : k === 'protocol' && edit.provider === 'etr' ? (
