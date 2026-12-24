@@ -349,6 +349,9 @@ export class TremolZfpClient {
         }
         throw new TremolG03CommandError(mapped, { command: name, response: details });
       }
+      if (name === 'SellPLUwithSpecifiedVAT' && /not found in server definitions/i.test(why)) {
+        throw new IntegrationError('The connected ZFPLabServer definitions do not include SellPLUwithSpecifiedVAT. Install a Tremol ZFPLAB package for this G03 whose server and Definitions folder are from the same release, restart ZFPLabServer, then retry only after confirming this receipt was cancelled.', 422, details, false);
+      }
       throw new IntegrationError(`Tremol device refused ${name}: ${why}`, 422, details, false);
     }
     return result;
@@ -570,10 +573,9 @@ export class TremolZfpClient {
       if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
       let actualByClass = g03ReceiptTotals(current.attrs);
       const onlyStandardVatA = invoice.items.length > 0 && invoice.items.every((line) => String(line.taxCode).toUpperCase() === 'A');
-      // Some ZFPLabServer definition packs acknowledge SellPLUfromExtDB but leave an
-      // A-only receipt empty. Retry only after the device confirms the receipt is still
-      // open and every VAT subtotal is zero; never replay a partially registered sale.
-      // SellPLUwithSpecifiedVAT is Tremol's documented direct VAT-class sale command.
+      // Retry via the documented direct VAT command only if the original command left
+      // an open, provably empty receipt. Old ZFP definition packs may not contain this
+      // command; in that case the catch below cancels and reports the vendor error.
       if (!g03TotalsMatch(actualByClass, expectedByClass) && onlyStandardVatA && expectedByClass.A > 0 && g03TotalsAreEmpty(actualByClass)) {
         await this.command('CancelReceipt');
         const cancelled = await this.readCurrentReceiptInfo();
