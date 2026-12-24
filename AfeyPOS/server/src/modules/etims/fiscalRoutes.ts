@@ -104,10 +104,12 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   const adapter = fiscalAdapter(cfg);
   const t0 = Date.now();
   let st;
+  let cuSerialNumber: string | undefined;
   if (cfg.kind === 'tims') {
     try {
       const tims = new EtrProgramTimsAdapter(cfg as any);
       const health = await tims.initialize();
+      cuSerialNumber = health.cuSerialNumber;
       const message = `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}${health.clockWarning ? '; device clock needs attention' : ''}`;
       cfg.settings = { ...(cfg.settings ?? {}), cuSerial: health.cuSerialNumber, ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}), lastHandshakeAt: new Date().toISOString() };
       cfg.markModified('settings');
@@ -128,7 +130,7 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   await logFiscal({ cfg, system: cfg.kind === 'tims' || cfg.provider === 'etr' ? 'tims' : 'etims', operation: 'test', ok: st.state === 'online', outcome: st.state, error: st.state !== 'online' ? st.message : undefined, durationMs: Date.now() - t0, userId: req.auth!.userId });
   await audit(req, { action: 'fiscal.device_tested', entity: 'IntegrationConfig', entityId: cfg._id, details: { state: st.state } });
   const capabilities = cfg.kind === 'tims' ? new EtrProgramTimsAdapter(cfg as any).getCapabilities() : adapter.getCapabilities();
-  res.json({ data: { ...st, problems, capabilities } });
+  res.json({ data: { ...st, ...(cuSerialNumber ? { cuSerialNumber } : {}), problems, capabilities } });
 });
 
 const listQuery = z.object({

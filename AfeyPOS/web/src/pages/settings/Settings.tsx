@@ -640,6 +640,7 @@ export function IntegrationsPage() {
   const [category, setCategory] = useState<IntegrationTab>('payments');
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [readingTremolSerial, setReadingTremolSerial] = useState(false);
   const [discoveringEtr, setDiscoveringEtr] = useState(false);
   const [findingTremol, setFindingTremol] = useState(false);
   const [tremolDiscovery, setTremolDiscovery] = useState<Record<string, string> | null>(null);
@@ -711,6 +712,22 @@ export function IntegrationsPage() {
       if (r.data.ok) toast.success(r.data.message); else toast.error(r.data.message);
       setTesting(null); q.refetch();
     } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  const readTremolSerial = async () => {
+    if (!edit?.id) {
+      toast.error('Save the Tremol integration first, then reopen Configure to read its CU serial.');
+      return;
+    }
+    setReadingTremolSerial(true);
+    try {
+      const result = await api<{ data: { state: string; message: string; cuSerialNumber?: string } }>(`/fiscal/devices/${edit.id}/test`, { body: {} });
+      const serial = String(result.data.cuSerialNumber ?? '').trim();
+      if (!serial) throw new Error(result.data.message || 'Tremol connected but did not return a CU serial number.');
+      setEdit((current: any) => ({ ...current, settings: { ...current.settings, cuSerial: serial } }));
+      toast.success(`Read CU serial number ${serial}. Save the integration to keep it.`);
+      await q.refetch();
+    } catch (e) { toast.error(e); }
+    finally { setReadingTremolSerial(false); }
   };
   const live = rows.filter((r) => r.enabled && r.environment === 'production').length;
   // A config never tested has an empty lastTest.
@@ -952,6 +969,14 @@ export function IntegrationsPage() {
                   <Checkbox key={k} label="Keep the ZFPLabServer connection open between commands" checked={edit.settings?.keepPortOpen !== false} onChange={(value) => setEdit({ ...edit, settings: { ...edit.settings, keepPortOpen: value } })} />
                 ) : k === 'protocol' && edit.provider === 'etr' ? (
                   <Field key={k} label={l} hint="Select the response format Afey POS should use for this HTTP ETR program."><Select value={edit.settings?.protocol ?? 'generic'} onChange={(e) => setEdit((current: any) => { const settings = { ...current.settings, protocol: e.target.value }; if (e.target.value === 'imaster_v2' && !settings.url) settings.url = 'http://127.0.0.1:8080'; return { ...current, settings }; })} options={[{ value: 'generic', label: 'Generic ETR JSON' }, { value: 'imaster_v2', label: 'Maulex iMaster ETR Print Server (V2)' }]} /></Field>
+                ) : k === 'cuSerial' && edit.kind === 'tims' ? (
+                  <Field key={k} label={l} hint="Reads the serial reported by the connected Tremol CU. This read-only check does not issue a receipt.">
+                    <div className="flex flex-wrap gap-2">
+                      <Input className="min-w-0 flex-1" value={edit.settings?.cuSerial ?? ''} onChange={(e) => setEdit((current: any) => ({ ...current, settings: { ...current.settings, cuSerial: e.target.value } }))} />
+                      <Button type="button" size="sm" variant="secondary" loading={readingTremolSerial} disabled={!edit.id || readingTremolSerial} onClick={() => void readTremolSerial()}><Icon name="refresh" className="h-3.5 w-3.5" />Read serial number</Button>
+                    </div>
+                    {!edit.id && <p className="mt-1 text-xs text-ink-500">Save the integration first, then reopen Configure to read the serial.</p>}
+                  </Field>
                 ) : (k === 'devicePort' || k === 'baudRate') && edit.provider === 'etr' ? (
                   <Field key={k} label={l}><Input type="number" value={edit.settings?.[k] ?? (k === 'devicePort' ? 8000 : 115200)} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, [k]: Number(e.target.value) } })} /></Field>
                 ) : k === 'type' && edit.kind === 'mpesa' ? (
