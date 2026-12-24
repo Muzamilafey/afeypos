@@ -130,7 +130,7 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03LineCommand: 'hs_code', g03VatGroupByTaxCode: { B: 'A' } });
     const signature = await client.signG03Invoice(g03Invoice());
     const names = calls.map((call) => call.replace(/\(.*/, ''));
-    expect(names).toEqual(['ReadStatus', 'ReadCurrentReceiptInfo', 'ReadCUnumbers', 'ReadDateTime', 'ReadVATrates', 'OpenReceipt', 'SellPLUfromExtDB_HS', 'ReadCurrentReceiptInfo', 'CloseReceipt', 'ReadDateTime']);
+    expect(names).toEqual(['ReadStatus', 'ReadCurrentReceiptInfo', 'ReadCUnumbers', 'ReadDateTime', 'ReadVATrates', 'OpenReceipt', 'SellPLUfromExtDB_HS', 'ReadStatus', 'ReadVATrates', 'ReadCurrentReceiptInfo', 'CloseReceipt', 'ReadDateTime']);
     expect(calls.find((call) => call.startsWith('SellPLUfromExtDB_HS('))).toContain('NamePLU=Rice,Price=116.00,HSCode=0108.11.00,Quantity=1.000,DiscAddP=0.00');
     expect(signature.cuInvoiceNo).toBe('2026122400000000001');
     expect(signature.qrUrl).toBe('https://verification.kra.go.ke/receipt/1');

@@ -267,6 +267,7 @@ function assertG03ClockInRange(value: string | undefined) {
 
 // Mapping used by the generic, non-Kenya PLU adapter below. Kenya G03 uses the TSL letter mapping directly.
 const TAX_RATE: Record<TaxCode, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+const G03_STATUS_FAULTS = ['FM_Read_only', 'Printer_not_ready_overheat', 'DateTime_not_set', 'DateTime_wrong', 'RAM_reset', 'Hardware_clock_error', 'Printer_not_ready_no_paper', 'Reports_registers_Overflow', 'FM_error', 'FM_full', 'SD_card_full', 'Missing_SD_card', 'Wrong_SD_card', 'No_certificates'] as const;
 const BLOCKING_STATUS = [
   'FM_Read_only', 'Power_down_in_opened_fiscal_receipt', 'Printer_not_ready_overheat', 'DateTime_not_set',
   'DateTime_wrong', 'RAM_reset', 'Hardware_clock_error', 'Printer_not_ready_no_paper', 'Reports_registers_Overflow',
@@ -457,8 +458,7 @@ export class TremolZfpClient {
     }
     const flags = this.g03StatusFlags(status.attrs, receipt.attrs);
     if (flags.openReceipt === null) throw new IntegrationError('Tremol G03 did not return OptionIsReceiptOpened. No invoice was opened.', 502, receipt.attrs, false);
-    const faults = ['FM_Read_only', 'Printer_not_ready_overheat', 'DateTime_not_set', 'DateTime_wrong', 'RAM_reset', 'Hardware_clock_error', 'Printer_not_ready_no_paper', 'Reports_registers_Overflow', 'FM_error', 'FM_full', 'SD_card_full', 'Missing_SD_card', 'Wrong_SD_card', 'No_certificates']
-      .filter((key) => attr(status.attrs, key) === '1');
+    const faults = G03_STATUS_FAULTS.filter((key) => attr(status.attrs, key) === '1');
     if (faults.length) throw new IntegrationError(`Tremol G03 is not ready: ${faults.join(', ')}. No invoice was opened.`, 409, status.attrs, false);
     return flags;
   }
@@ -654,6 +654,15 @@ export class TremolZfpClient {
           });
         }
       }
+      // TSL's workflow requires ReadStatus after the line loop, followed by the
+      // VAT read and current-receipt totals check before CloseReceipt.
+      const postedStatus = await this.readStatus();
+      const postedFaults = G03_STATUS_FAULTS.filter((key) => attr(postedStatus.attrs, key) === '1');
+      if (postedFaults.length) throw new IntegrationError(`Tremol G03 reported ${postedFaults.join(', ')} after posting invoice lines. The receipt will be cancelled before closing.`, 409, postedStatus.attrs, false);
+      const postedVatRates = await this.g03VatGroups();
+      const changedRates = (['A', 'B', 'C', 'D', 'E'] as const)
+        .filter((code) => Math.abs(postedVatRates[code] - deviceVatRates[code]) > 0.001);
+      if (changedRates.length) throw new IntegrationError(`Tremol G03 VAT rates changed during the open receipt for group(s) ${changedRates.join(', ')}. The receipt will be cancelled before closing.`, 409, { before: deviceVatRates, after: postedVatRates }, false);
       const current = await this.readCurrentReceiptInfo();
       const expectedByClass: Record<G03VatClass, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };
       for (const [index, line] of invoice.items.entries()) expectedByClass[deviceGroupByLine[index]!] += Number(line.total);

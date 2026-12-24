@@ -952,7 +952,7 @@ export function IntegrationsPage() {
                   {edit.settings?.connection === 'tremol_g03' && <Field label="G03 item command" hint="Afey uses SellPLUfromExtDB and sends the tested VAT group and rate with each line. The legacy HS command is disabled because it depends on separate CU-programmed HS mappings."><Input value="SellPLUfromExtDB · explicit VAT group" readOnly /></Field>}
                   {edit.settings?.connection === 'tremol_g03' && <div className="sm:col-span-2 rounded-lg border border-ink-200 p-3 dark:border-ink-700">
                     <p className="text-xs font-semibold">KRA tax type to G03 VAT group</p>
-                    <p className="mt-1 text-xs text-ink-500">Afey checks the CU rates before opening a receipt. A stale mapping is corrected automatically only when exactly one CU group has the required rate; duplicate 0% groups still need an explicit mapping. With A=16%, B=8%, C/D/E=0%, KRA standard 16% maps to G03 A, and KRA 8% maps to G03 B.</p>
+                    <p className="mt-1 text-xs text-ink-500">Afey checks the CU rates before opening and again before closing a receipt. A stale mapping is corrected automatically only when exactly one CU group has the required rate; duplicate 0% groups still need an explicit mapping. With A=16%, B=8%, C/D/E=0%, KRA standard 16% maps to G03 A, and KRA 8% maps to G03 B.</p>
                     <div className="mt-3 grid gap-2 sm:grid-cols-5">
                       {([
                         ['A', 'A exempt · 0%'], ['B', 'B standard · 16%'], ['C', 'C zero-rated · 0%'], ['D', 'D non-VAT · 0%'], ['E', 'E reduced · 8%'],

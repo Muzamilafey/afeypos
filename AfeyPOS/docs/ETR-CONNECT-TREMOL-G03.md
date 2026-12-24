@@ -6,7 +6,7 @@ AfeyPOS reaches the Kenya G03 through Tremol ZFP Lab Server's local Direct API. 
 
 - `settings(...)`, then read-only `ReadStatus`, `ReadCUnumbers`, `ReadVersion`, `ReadDateTime`, and `ReadCurrentReceiptInfo` for the handshake.
 - `OpenReceipt` for a walk-in cash sale, `OpenInvoiceWithFreeCustomerData` when customer details are supplied, or `OpenCreditNoteWithFreeCustomerData` for a return tied to its original CU invoice number.
-- `SellPLUfromExtDB` for each line, then `ReadVATrates` and `ReadCurrentReceiptInfo` to compare the device VAT rates and gross totals per VAT group before closing.
+- `SellPLUfromExtDB` for each line, then `ReadStatus`, `ReadVATrates`, and `ReadCurrentReceiptInfo` to confirm the receipt is still open, the configured device rates are unchanged, and the posted totals match each VAT group before closing.
 - `CloseReceipt`, whose documented result contains `InvoiceNum` and `QRcode`; `ReadDateTime` supplies the printed CU time.
 - `DailyReport` for a Z report. X is a read-only `ReadEODAmounts` totals query; it does not print an X report.
 
@@ -26,6 +26,8 @@ The adapter does not send a separate `Payment` command in the supplied TSL G03 w
 ## G03 command selection
 
 The installed Windows definition at `C:\Program Files (x86)\ZFPLabServer\XML\SellPLUfromExtDB.xml` exposes VAT classes A–E and the `VATGrRate` field. The separate `SellPLUfromExtDB_HS` command does not carry an explicit VAT group and requires a valid CU-programmed HS mapping. Afey's production adapter therefore selects the explicit command. Verify any definition/server package changes against the actual XML installed alongside the running server; do not substitute a command from a different Definitions release.
+
+The supplied `ZFP_SDK_KE_2509041522_ControlUnit` package reports ZFPLabServer 1.8.8 and generation timestamp `2509041522`; the currently installed Windows server reports 1.8.2 and timestamp `2205121054`. The SDK's generated `SellPLUfromExtDB` definitions expose only VAT Class A, while the installed Windows definition exposes A–E and the TSL workflow describes A–E. Do not replace the production definitions with this SDK package until Tremol/TSL confirms that its Windows definitions support this CU's configured groups, especially the 8% group B. The adapter sends `SellPLUfromExtDB`, not `SellPLUwithSpecifiedVAT`; seeing the latter command in a live error means the running AfeyPOS backend is still on an older build.
 
 ## Failure and recovery
 
