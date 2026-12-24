@@ -77,6 +77,34 @@ export async function printReceipt(id: string, opts: { kind?: 'sale' | 'return';
   return 'browser';
 }
 
+/** Prints an unpaid cashier-desk order ticket using this workstation's selected receipt printer. */
+export async function printCashierOrderWork(id: string, opts: { tillId?: string } = {}): Promise<'printer' | 'browser'> {
+  const base = `/cashier-orders/${encodeURIComponent(id)}/print`;
+  const w = getWorkstation();
+  const mode = printMode();
+  const width = w.receiptWidth ? `&width=${w.receiptWidth}` : '';
+  try {
+    if (mode === 'bridge') {
+      const r = await api<{ data: { base64: string } }>(`${base}?format=escpos${width}`);
+      await bridge('/print/raw', { printer: 'receipt', base64: r.data.base64 }, 20_000);
+      return 'printer';
+    }
+    if (mode === 'server' && w.serverPrinter) {
+      await api(base, { body: { tillId: opts.tillId ?? w.tillId, localPrinter: w.serverPrinter, width: w.receiptWidth } });
+      return 'printer';
+    }
+    if (mode === 'network' && (opts.tillId ?? w.tillId)) {
+      await api(base, { body: { tillId: opts.tillId ?? w.tillId, width: w.receiptWidth } });
+      return 'printer';
+    }
+  } catch (e) {
+    await printHtml(`${base}?format=html`);
+    throw Object.assign(e instanceof Error ? e : new Error(String(e)), { fellBack: true });
+  }
+  await printHtml(`${base}?format=html`);
+  return 'browser';
+}
+
 /** How this computer reaches the cash drawer (on the receipt printer's DK port), or null when it cannot. */
 export function drawerRoute(tillId?: string): { via: 'bridge' } | { via: 'server'; printer: string } | { via: 'network'; tillId: string } | null {
   const w = getWorkstation();

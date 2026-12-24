@@ -4,22 +4,35 @@ import { runAsPlatform } from '../../lib/context.js';
 import { IntegrationError } from '../http.js';
 import type { EtrInvoice } from '../etims/etr.js';
 
-const TAX_RATE: Record<string, number> = { A: 16, B: 8, C: 0, D: 0, E: 0 };
+/** KRA eTIMS tax types (OSCU/VSCU spec): A exempt, B standard 16%, C zero-rated, D non-VAT, E reduced. */
+const KRA_TAX_RATE: Record<string, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+/** Values stored by the old TIMS product selector; translate them without rewriting historical product records. */
+const LEGACY_TIMS_TO_KRA: Record<string, string> = { A: 'B', B: 'E', C: 'C', D: 'D', E: 'A' };
+const LEGACY_TIMS_RATE: Record<string, number | null> = { A: 1600, B: 800, C: 0, D: 0, E: 0 };
 const PAYMENT: Record<string, string> = { cash: 'cash', credit: 'credit', bank: 'bank', card: 'card', cheque: 'cheque', mpesa: 'mobile_money', gateway: 'mobile_money', loyalty: 'other', voucher: 'other', other: 'other', credit_note: 'credit' };
 const money = (cents: number) => Math.round(cents) / 100;
 
 function taxCode(product: any, rateBp: number) {
-  const mapped = String(product?.tims?.taxCode ?? '').toUpperCase();
-  if (mapped) {
-    if ('ABCDE'.includes(mapped) && mapped.length === 1 && (mapped === 'D' || TAX_RATE[mapped]! * 100 === rateBp)) return mapped;
-    throw new IntegrationError(`TIMS tax category ${mapped} on ${product?.name ?? 'this item'} does not match its ${rateBp / 100}% AfeyPOS VAT rate.`, undefined, undefined, false);
+  const productName = product?.name ?? 'this item';
+  const kraCode = String(product?.etims?.taxTyCd ?? '').trim().toUpperCase();
+  if (kraCode) {
+    if ('ABCDE'.includes(kraCode) && kraCode.length === 1 && KRA_TAX_RATE[kraCode]! * 100 === rateBp) return kraCode;
+    throw new IntegrationError(`KRA tax type ${kraCode} on ${productName} does not match its ${rateBp / 100}% AfeyPOS VAT rate. For standard 16% VAT, use KRA tax type B.`, undefined, undefined, false);
   }
-  if (rateBp === 1600) return 'A';
-  if (rateBp === 800) return 'B';
+
+  const legacy = String(product?.tims?.taxCode ?? '').trim().toUpperCase();
+  if (legacy) {
+    const converted = LEGACY_TIMS_TO_KRA[legacy];
+    if (converted && LEGACY_TIMS_RATE[legacy] === rateBp) return converted;
+    throw new IntegrationError(`Legacy TIMS category ${legacy} on ${productName} does not match its ${rateBp / 100}% AfeyPOS VAT rate; set the KRA tax type on the product.`, undefined, undefined, false);
+  }
+
+  if (rateBp === 1600) return 'B';
+  if (rateBp === 800) return 'E';
   if (rateBp === 0) {
-    throw new IntegrationError(`Set the TIMS tax category for ${product?.name ?? 'this zero-rated item'} (exempt, zero-rated or non-VAT) before sending it to the control unit.`, undefined, undefined, false);
+    throw new IntegrationError(`Set the KRA tax type for ${productName} (exempt, zero-rated or non-VAT) before sending it to the control unit.`, undefined, undefined, false);
   }
-  throw new IntegrationError(`TIMS does not have a configured tax category for ${rateBp / 100}% VAT on ${product?.name ?? 'this item'}.`, undefined, undefined, false);
+  throw new IntegrationError(`TIMS does not have a KRA tax type for ${rateBp / 100}% VAT on ${productName}.`, undefined, undefined, false);
 }
 
 function taxRows(lines: EtrInvoice['items']) {
@@ -75,7 +88,7 @@ async function invoiceItems(lines: any[]) {
       discount: money(discountCents),
       total,
       taxCode: code,
-      taxRate: code === 'D' ? rateBp / 100 : TAX_RATE[code]!,
+      taxRate: KRA_TAX_RATE[code]!,
       taxAmount: money(taxCents),
     });
   }

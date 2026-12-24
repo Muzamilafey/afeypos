@@ -39,8 +39,22 @@ export async function queueSaleForTims(saleId: Types.ObjectId, branchId: Types.O
   const productIds = (sale?.lines ?? []).map((line: any) => line.productId).filter(Boolean);
   if (!productIds.length || !(await Product.exists({ _id: { $in: productIds }, 'fiscal.doNotSend': { $ne: true }, 'etims.doNotSend': { $ne: true } }))) return;
   const allowed = await timsDevicesForTill(branchId, opts.tillId);
-  const cfg = opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find((c) => c.isDefault) ?? allowed[0];
+  let cfg: Cfg | null = (opts.configId ? allowed.find((c) => String(c._id) === String(opts.configId)) : allowed.find((c) => c.isDefault) ?? allowed[0]) ?? null;
+  // An explicitly selected but disabled G03 still needs a durable pending record. Keep it
+  // attached to that device so re-enabling the integration resumes the same sale/reference.
+  if (opts.configId && !cfg) {
+    const selected = await IntegrationConfig.findById(opts.configId);
+    const branchIds = (selected?.branchIds ?? []).map(String);
+    const tillIds = (selected?.tillIds ?? []).map(String);
+    const inScope = Boolean(selected && (selected.kind === 'tims' || selected.kind === 'etims' && selected.provider === 'etr') &&
+      (!branchIds.length || branchIds.includes(String(branchId))) && (!tillIds.length || Boolean(opts.tillId && tillIds.includes(String(opts.tillId)))));
+    if (inScope && selected) cfg = selected;
+  }
   if (!cfg) return;
+  if (!cfg.enabled) {
+    await Sale.updateOne({ _id: saleId }, { $set: { tims: { status: 'pending', configId: cfg._id, queuedWithoutService: true, attempts: 0, statusChangedAt: new Date() } } });
+    return;
+  }
   const invoiceNo = await nextInvoiceNo(cfg._id);
   await Sale.updateOne({ _id: saleId }, { $set: { tims: { status: 'pending', configId: cfg._id, invcNo: invoiceNo, attempts: 0, statusChangedAt: new Date(), simulated: cfg.settings?.connection === 'simulator' } } });
   await enqueue('tims.submit', { kind: 'sale', id: String(saleId) }, { maxAttempts: 60, dedupeKey: `tims:sale:${saleId}` });

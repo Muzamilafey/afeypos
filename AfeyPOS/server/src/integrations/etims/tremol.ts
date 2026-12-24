@@ -2,8 +2,8 @@
  * Tremol fiscal units through Tremol ZFP Lab Server's Direct API.
  *
  * The Kenya G03 profile follows the supplied TSL workflow and KE CU protocol:
- * OpenReceipt/OpenInvoiceWithFreeCustomerData, SellPLUfromExtDB, VAT and receipt
- * total checks, then CloseReceipt. Generic non-Kenya Tremol ETR behavior stays separate.
+ * OpenReceipt/OpenInvoiceWithFreeCustomerData, SellPLUfromExtDB, a read of the
+ * configured G03 VAT groups, receipt-total checks, then CloseReceipt. Generic non-Kenya Tremol ETR behavior stays separate.
  */
 import { IntegrationError } from '../http.js';
 import { classifyTransportError, FiscalDisconnectedError, FiscalUncertainError, FiscalUnsupportedError } from '../fiscal/adapter.js';
@@ -85,7 +85,7 @@ export function mapTremolG03Error(rawCode: unknown, detail = '', status?: { ste1
   const ste2 = statusByte(status?.ste2);
 
   if (/ERR_OPEN_RECEIPT|OPEN_RECEIPT/.test(token) || ste1 === 0x34 || ste1 === 0x3d) return {
-    code: 'ERR_OPEN_RECEIPT', domainCode: 'RECOVERABLE_OPEN_RECEIPT', rawCode: raw, userMessage: 'The Tremol G03 has an unfinished receipt. Afey POS will cancel it and retry once.', retryable: true,
+    code: 'ERR_OPEN_RECEIPT', domainCode: 'RECOVERABLE_OPEN_RECEIPT', rawCode: raw, userMessage: 'The Tremol G03 reports an unfinished receipt. Afey POS will not cancel or resend it automatically; inspect the electronic journal and reconcile first.', retryable: false,
   };
   if (/ERR_Z_REPORT_REQUIRED|Z_REPORT_REQUIRED/.test(token) || ste1 === 0x3b || ste2 === 0x33) return {
     code: 'ERR_Z_REPORT_REQUIRED', domainCode: 'BLOCKED_Z_REPORT_REQUIRED', rawCode: raw, userMessage: 'A manager must run the daily Z report on the Tremol G03 before more invoices can be signed.', retryable: false,
@@ -131,6 +131,7 @@ export interface TremolG03Health {
   deviceDateTime?: string;
   clockDriftSeconds?: number;
   clockWarning: boolean;
+  vatRates: Record<G03VatClass, number>;
   statusFlags: { isOnline: boolean | null; paperOk: boolean | null; zReportRequired: boolean | null; openReceipt: boolean | null };
 }
 
@@ -235,10 +236,6 @@ function g03ReceiptTotals(attrs: Record<string, string>): Record<G03VatClass, nu
 
 function g03TotalsMatch(actual: Record<G03VatClass, number>, expected: Record<G03VatClass, number>) {
   return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code] - expected[code]) <= 0.02);
-}
-
-function g03TotalsAreEmpty(actual: Record<G03VatClass, number>) {
-  return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code]) <= 0.02);
 }
 
 function dateTimeValue(value: string | undefined): number {
@@ -349,9 +346,6 @@ export class TremolZfpClient {
         }
         throw new TremolG03CommandError(mapped, { command: name, response: details });
       }
-      if (name === 'SellPLUwithSpecifiedVAT' && /not found in server definitions/i.test(why)) {
-        throw new IntegrationError('The connected ZFPLabServer definitions do not include SellPLUwithSpecifiedVAT. Install a Tremol ZFPLAB package for this G03 whose server and Definitions folder are from the same release, restart ZFPLabServer, then retry only after confirming this receipt was cancelled.', 422, details, false);
-      }
       throw new IntegrationError(`Tremol device refused ${name}: ${why}`, 422, details, false);
     }
     return result;
@@ -393,6 +387,7 @@ export class TremolZfpClient {
       const versionAnswer = await this.command('ReadVersion');
       const dateAnswer = await this.command('ReadDateTime');
       const receiptAnswer = await this.command('ReadCurrentReceiptInfo');
+      const vatRates = await this.g03VatGroups();
       const cuSerialNumber = attr(serialAnswer.attrs, 'SerialNumber')?.trim() ?? '';
       if (!cuSerialNumber) throw new FiscalDisconnectedError('The G03 answered but ReadCUnumbers did not return its CU serial number.');
       if (this.cfg.cuSerial && this.cfg.cuSerial.trim() !== cuSerialNumber) {
@@ -408,6 +403,7 @@ export class TremolZfpClient {
         deviceDateTime,
         clockDriftSeconds,
         clockWarning: clockDriftSeconds === undefined || Math.abs(clockDriftSeconds) > 300,
+        vatRates,
         statusFlags: this.g03StatusFlags(statusAnswer.attrs, receiptAnswer.attrs),
       };
     });
@@ -450,17 +446,6 @@ export class TremolZfpClient {
     return flags;
   }
 
-  private async recordRecovery(step: string, response?: unknown) {
-    if (this.cfg.onRecovery) await this.cfg.onRecovery({ step, response });
-  }
-
-  private async recoverOpenReceipt(step: string) {
-    const cancelled = await this.command('CancelReceipt');
-    await this.recordRecovery(step, { cancel: cancelled.attrs });
-    const after = await this.g03Status();
-    if (after.openReceipt) throw new IntegrationError('Tremol G03 still reports an open receipt after CancelReceipt. No new invoice was opened.', 409, { code: 'ERR_OPEN_RECEIPT' }, false);
-  }
-
   private validateG03Invoice(invoice: EtrInvoice) {
     if (invoice.type !== 'sale' && invoice.type !== 'credit_note') throw new FiscalUnsupportedError('TIMS invoice type', 'Tremol G03');
     if (invoice.type === 'credit_note' && !/^\d{19}$/.test(String(invoice.relevantInvoiceNumber ?? '').trim())) {
@@ -484,13 +469,76 @@ export class TremolZfpClient {
       : buyerPin || customer.CompanyName
         ? this.command('OpenInvoiceWithFreeCustomerData', { ...customer, TraderSystemInvNum: traderInvNum })
         : this.command('OpenReceipt', { OptionReceiptFormat: 1, TraderSystemInvNum: traderInvNum });
-    try {
-      return await open();
-    } catch (err: any) {
-      if (!(err instanceof TremolG03CommandError) || err.fiscalCode !== 'ERR_OPEN_RECEIPT') throw err;
-      await this.recoverOpenReceipt('open_conflict_cancel_retry');
-      return open();
+    try { return await open(); }
+    catch (err: any) {
+      if (err instanceof TremolG03CommandError && err.fiscalCode === 'ERR_OPEN_RECEIPT') {
+        throw new FiscalUncertainError('The Tremol G03 refused to open a new receipt because one is already open. No receipt was cancelled or resent. Check the electronic journal and reconcile the open receipt before continuing.', { code: 'ERR_OPEN_RECEIPT' });
+      }
+      throw err;
     }
+  }
+
+  private async g03VatGroups(): Promise<Record<G03VatClass, number>> {
+    const answer = await this.readVatRates();
+    const rates = Object.fromEntries((['A', 'B', 'C', 'D', 'E'] as const).map((code) => [code, numberValue(attr(answer.attrs, `VATrate${code}`))])) as Record<G03VatClass, number>;
+    const missing = (['A', 'B', 'C', 'D', 'E'] as const).filter((code) => !Number.isFinite(rates[code]));
+    if (missing.length) throw new IntegrationError(`Tremol G03 did not return configured VAT rates for groups ${missing.join(', ')}. No invoice was opened.`, 409, answer.attrs, false);
+    return rates;
+  }
+
+  private g03VatGroupFor(line: EtrInvoice['items'][number], rates: Record<G03VatClass, number>): G03VatClass {
+    const code = String(line.taxCode ?? '').toUpperCase() as TaxCode;
+    const expectedRate = TAX_RATE[code];
+    const rate = Number(line.taxRate);
+    if (expectedRate === undefined || !Number.isFinite(rate) || Math.abs(rate - expectedRate) > 0.001) {
+      throw new IntegrationError(`KRA tax type ${code || '(missing)'} for ${line.name || 'item'} does not match its configured ${line.taxRate}% rate. No invoice was opened.`, 422, undefined, false);
+    }
+    const sameLetter = code as G03VatClass;
+    if (Math.abs(rates[sameLetter] - expectedRate) <= 0.001) return sameLetter;
+    const matches = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => Math.abs(rates[group] - expectedRate) <= 0.001);
+    if (matches.length === 1) return matches[0]!;
+    throw new IntegrationError(`No unambiguous Tremol VAT group is configured at ${expectedRate}% for KRA tax type ${code} (${line.name || 'item'}). Device groups: ${(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group}=${rates[group]}%`).join(', ')}. Configure the G03 VAT groups with your authorized Tremol/KRA provider; no invoice was opened.`, 409, { rates, taxCode: code, expectedRate }, false);
+  }
+
+  private validateG03Amounts(invoice: EtrInvoice) {
+    const sum = (values: number[]) => Math.round(values.reduce((total, value) => total + value, 0) * 100) / 100;
+    const itemGross = sum(invoice.items.map((line) => Number(line.total)));
+    const itemTax = sum(invoice.items.map((line) => Number(line.taxAmount)));
+    const itemTaxable = Math.round((itemGross - itemTax) * 100) / 100;
+    if ([itemGross, itemTax, itemTaxable, invoice.totals.total, invoice.totals.tax, invoice.totals.taxable].some((value) => !Number.isFinite(Number(value)))) {
+      throw new IntegrationError('Tremol G03 invoice has a missing or invalid taxable, VAT, or gross total. No invoice was opened.', 422, undefined, false);
+    }
+    if (Math.abs(itemGross - invoice.totals.total) > 0.02 || Math.abs(itemTax - invoice.totals.tax) > 0.02 || Math.abs(itemTaxable - invoice.totals.taxable) > 0.02) {
+      throw new IntegrationError(`Tremol G03 invoice totals do not balance: item gross ${money(itemGross)}, taxable ${money(itemTaxable)}, VAT ${money(itemTax)}; invoice gross ${money(invoice.totals.total)}, taxable ${money(invoice.totals.taxable)}, VAT ${money(invoice.totals.tax)}. No invoice was opened.`, 422, undefined, false);
+    }
+    for (const line of invoice.items) {
+      const price = Number(line.unitPrice), quantity = Number(line.quantity), discount = Number(line.discount ?? 0), total = Number(line.total), tax = Number(line.taxAmount), rate = Number(line.taxRate);
+      const code = String(line.taxCode ?? '').toUpperCase() as TaxCode;
+      const configuredRate = TAX_RATE[code];
+      if (configuredRate === undefined || Math.abs(configuredRate - rate) > 0.001) {
+        throw new IntegrationError(`KRA tax type ${code || '(missing)'} for ${line.name || 'item'} does not match its ${rate}% VAT rate. No invoice was opened.`, 422, undefined, false);
+      }
+      const calculatedGross = Math.round((price * quantity - discount) * 100) / 100;
+      const calculatedTax = Math.round((total - total / (1 + rate / 100)) * 100) / 100;
+      if (![price, quantity, discount, total, tax, rate].every(Number.isFinite) || quantity <= 0 || Math.abs(calculatedGross - total) > 0.02 || Math.abs(calculatedTax - tax) > 0.02) {
+        throw new IntegrationError(`Tremol G03 amounts for ${line.name || 'item'} do not balance. Check its unit price, quantity, discount, tax rate and VAT-inclusive total. No invoice was opened.`, 422, undefined, false);
+      }
+    }
+    const grouped = new Map<string, { rate: number; taxable: number; tax: number }>();
+    for (const line of invoice.items) {
+      const existing = grouped.get(line.taxCode) ?? { rate: line.taxRate, taxable: 0, tax: 0 };
+      existing.taxable += line.total - line.taxAmount;
+      existing.tax += line.taxAmount;
+      grouped.set(line.taxCode, existing);
+    }
+    for (const row of invoice.totals.byTax) {
+      const actual = grouped.get(row.code);
+      if (!actual || Math.abs(actual.rate - row.rate) > 0.001 || Math.abs(actual.taxable - row.taxable) > 0.02 || Math.abs(actual.tax - row.tax) > 0.02) {
+        throw new IntegrationError(`Tremol G03 VAT breakdown for KRA tax type ${row.code} does not match the invoice lines. No invoice was opened.`, 422, undefined, false);
+      }
+      grouped.delete(row.code);
+    }
+    if (grouped.size) throw new IntegrationError('Tremol G03 invoice VAT breakdown is missing one or more tax groups. No invoice was opened.', 422, undefined, false);
   }
 
   private g03Signature(attrs: Record<string, string>, traderSystemInvoiceNo: string, signedAt = ''): TimsSignature {
@@ -518,17 +566,22 @@ export class TremolZfpClient {
 
   private async signG03InvoiceExclusive(invoice: EtrInvoice): Promise<TimsSignature> {
     const { buyerPin, traderInvNum } = this.validateG03Invoice(invoice);
+    this.validateG03Amounts(invoice);
     const flags = await this.g03Status();
-    if (flags.openReceipt) await this.recoverOpenReceipt('preflight_cancel_stale_receipt');
+    if (flags.openReceipt) throw new FiscalUncertainError('The Tremol G03 already has an open receipt. Afey POS did not cancel it or start another invoice. Check the electronic journal and reconcile before retrying.', { code: 'ERR_OPEN_RECEIPT' });
+    // Read the actual G03 rates before OpenReceipt. KRA tax types and device VAT groups are
+    // different namespaces; use a matching configured group and never alter device VAT rates.
+    const deviceVatRates = await this.g03VatGroups();
+    const deviceGroupByLine = invoice.items.map((line) => this.g03VatGroupFor(line, deviceVatRates));
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {
-      for (const line of invoice.items) {
+      for (const [index, line] of invoice.items.entries()) {
         const name = safeText(line.name, 36);
         const price = Math.round(Number(line.unitPrice) * 100) / 100;
         const quantity = Number(Number(line.quantity).toFixed(3));
         const discountAmount = Math.round(Number(line.discount ?? 0) * 100) / 100;
-        const vatClass = String(line.taxCode ?? '').toUpperCase() as G03VatClass;
-        const vatRate = Number(Number(line.taxRate).toFixed(2));
+        const vatClass = deviceGroupByLine[index]!;
+        const vatRate = deviceVatRates[vatClass];
         const measureUnit = safeText(line.unit || 'pcs', 3) || 'pcs';
         const hsCode = String(line.hsCode ?? '').trim().replace(/[^\d.]/g, '').slice(0, 10);
         const hsName = safeText(line.hsName || '', 20);
@@ -537,7 +590,7 @@ export class TremolZfpClient {
         }
         if (!'ABCDE'.includes(vatClass) || vatClass.length !== 1 || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 99.99) throw new IntegrationError(`Tremol G03 VAT class or rate for ${name} is invalid.`, 422, undefined, false);
         if (vatClass !== 'A' && (!/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode) || !hsName)) {
-          throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for non-16% item ${name}.`, 422, undefined, false);
+          throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for item ${name}.`, 422, undefined, false);
         }
         if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw new IntegrationError(`Tremol G03 HS code for ${name} must use XXXX.XX.XX format.`, 422, undefined, false);
         const gross = Math.round(price * quantity * 100) / 100;
@@ -555,54 +608,11 @@ export class TremolZfpClient {
           DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
         });
       }
-      const rates = await this.readVatRates();
-      let current = await this.readCurrentReceiptInfo();
+      const current = await this.readCurrentReceiptInfo();
       const expectedByClass: Record<G03VatClass, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };
-      for (const group of invoice.totals.byTax) {
-        const code = String(group.code).toUpperCase() as G03VatClass;
-        if (!'ABCDE'.includes(code)) throw new IntegrationError(`Tremol G03 invoice contains unsupported VAT class ${group.code}.`, 422, undefined, false);
-        expectedByClass[code] += Number(group.taxable) + Number(group.tax);
-      }
-      for (const line of invoice.items) {
-        const code = String(line.taxCode).toUpperCase() as G03VatClass;
-        const rate = numberValue(attr(rates.attrs, `VATrate${code}`));
-        if (!Number.isFinite(rate) || Math.abs(rate - Number(line.taxRate)) > 0.001) {
-          throw new IntegrationError(`Tremol VAT rate for class ${code} (${Number.isFinite(rate) ? `${rate}%` : 'unavailable'}) does not match AfeyPOS (${line.taxRate}%).`, 422, rates.attrs, false);
-        }
-      }
+      for (const [index, line] of invoice.items.entries()) expectedByClass[deviceGroupByLine[index]!] += Number(line.total);
       if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
-      let actualByClass = g03ReceiptTotals(current.attrs);
-      const onlyStandardVatA = invoice.items.length > 0 && invoice.items.every((line) => String(line.taxCode).toUpperCase() === 'A');
-      // Retry via the documented direct VAT command only if the original command left
-      // an open, provably empty receipt. Old ZFP definition packs may not contain this
-      // command; in that case the catch below cancels and reports the vendor error.
-      if (!g03TotalsMatch(actualByClass, expectedByClass) && onlyStandardVatA && expectedByClass.A > 0 && g03TotalsAreEmpty(actualByClass)) {
-        await this.command('CancelReceipt');
-        const cancelled = await this.readCurrentReceiptInfo();
-        if (attr(cancelled.attrs, 'OptionIsReceiptOpened') !== '0') {
-          throw new FiscalUncertainError('The G03 did not confirm the empty compatibility-attempt receipt was cancelled. Check the device before retrying.', cancelled.attrs);
-        }
-        await this.recordRecovery('g03_external_db_empty_receipt_compatibility_retry', { beforeRetry: current.attrs });
-        await this.openG03Invoice(invoice, buyerPin, traderInvNum);
-        for (const line of invoice.items) {
-          const name = safeText(line.name, 36);
-          const price = Math.round(Number(line.unitPrice) * 100) / 100;
-          const quantity = Number(Number(line.quantity).toFixed(3));
-          const gross = Math.round(price * quantity * 100) / 100;
-          const discountAmount = Math.round(Number(line.discount ?? 0) * 100) / 100;
-          const discountPercent = gross > 0 ? Number((discountAmount / gross * 100).toFixed(2)) : 0;
-          await this.command('SellPLUwithSpecifiedVAT', {
-            NamePLU: name,
-            OptionVATClass: 'A',
-            Price: price.toFixed(2),
-            Quantity: quantity.toFixed(3),
-            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
-          });
-        }
-        current = await this.readCurrentReceiptInfo();
-        if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the compatibility retry invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
-        actualByClass = g03ReceiptTotals(current.attrs);
-      }
+      const actualByClass = g03ReceiptTotals(current.attrs);
       for (const code of ['A', 'B', 'C', 'D', 'E'] as const) {
         const actual = actualByClass[code];
         if (!Number.isFinite(actual) || Math.abs(actual - expectedByClass[code]) > 0.02) {
@@ -610,7 +620,13 @@ export class TremolZfpClient {
         }
       }
     } catch (err) {
-      try { await this.command('CancelReceipt'); }
+      try {
+        await this.command('CancelReceipt');
+        const afterCancel = await this.readCurrentReceiptInfo();
+        if (attr(afterCancel.attrs, 'OptionIsReceiptOpened') !== '0') {
+          throw new Error('The G03 did not confirm that the receipt is closed after cancellation.');
+        }
+      }
       catch (cancelError) { throw new FiscalUncertainError('Tremol G03 did not confirm cancellation after a line or totals error. Check the device before retrying.', cancelError); }
       throw err;
     }

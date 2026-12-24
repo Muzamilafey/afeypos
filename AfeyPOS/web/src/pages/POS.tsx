@@ -15,7 +15,7 @@ import { DeviceCheckBar } from '../components/DeviceCheckBar';
 import { money, mpesaPayer, paymentLabel, qty as fmtQty, receiptNumber, toCentsInput } from '../lib/format';
 import { connectRealtime, useRealtime } from '../lib/realtime';
 import { TxnStatus, type TerminalTxn } from './settings/CardTerminals';
-import { openCashDrawer, printHtml, printHtmlString, printReceipt } from '../lib/printing';
+import { openCashDrawer, printCashierOrderWork, printHtml, printHtmlString, printReceipt } from '../lib/printing';
 import { CashCount, cashCountTotal, type CashCounts } from '../components/CashCount';
 import { Badge, Button, Checkbox, cx, ErrorBox, Field, Input, Modal, MoneyInput, Select, Spinner, useConfirm, useToast } from '../components/ui';
 import { Icon } from '../components/icons';
@@ -373,6 +373,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
   const [customerOpen, setCustomerOpen] = useState(false);
   const [cashierOrderOpen, setCashierOrderOpen] = useState(false);
   const [cashierCustomerName, setCashierCustomerName] = useState('');
+  const [cashierOrderMode, setCashierOrderMode] = useState<'record' | 'print'>('record');
   const [sendingCashierOrder, setSendingCashierOrder] = useState(false);
   const [lastSale, setLastSale] = useState<any>(null);
   const [error, setError] = useState<unknown>(null);
@@ -668,7 +669,7 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
     if (!name || sendingCashierOrder || !cart.lines.length) return;
     setSendingCashierOrder(true);
     try {
-      const r = await api<{ data: { number: string } }>('/cashier-orders', { body: {
+      const r = await api<{ data: { _id: string; number: string } }>('/cashier-orders', { body: {
         tillId: till._id,
         customerId: cart.customer?._id,
         customerName: name,
@@ -681,9 +682,21 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       } });
       setCashierOrderOpen(false);
       removeCart(active);
-      toast.success(`${r.data.number} sent to the cashier desk for ${name}`);
       qc.invalidateQueries({ queryKey: ['cashier-orders'] });
       searchRef.current?.focus();
+      if (cashierOrderMode === 'print') {
+        try {
+          const printed = await printCashierOrderWork(r.data._id, { tillId: till._id });
+          toast.success(`${r.data.number} sent to the cashier desk and ${printed === 'printer' ? 'work ticket printed' : 'print dialog opened'}`);
+        } catch (e) {
+          const fellBack = Boolean((e as any)?.fellBack);
+          toast.error(fellBack
+            ? `${r.data.number} was sent. The selected printer failed; a browser print fallback opened.`
+            : `${r.data.number} was sent, but its work ticket could not print: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      } else {
+        toast.success(`${r.data.number} sent to the cashier desk for ${name}`);
+      }
     } catch (e) { toast.error(e); } finally { setSendingCashierOrder(false); }
   };
   // Main tiles: ways to pay and the sale's customer. Editing the sale is under More.
@@ -1064,9 +1077,21 @@ function Checkout({ till, shift, onShiftClosed }: { till: { _id: string; name: s
       {customerOpen && <CustomerPicker onClose={() => setCustomerOpen(false)} onPick={(c) => { setCustomerOpen(false); const next = { ...cart, customer: c, priceList: cart.cashierDeskOrder ? cart.priceList : (c?.priceList as PriceListKey) && caps.priceLists.includes(c?.priceList as PriceListKey) ? (c!.priceList as PriceListKey) : cart.priceList }; requoteAll(next); }} />}
       {cashierOrderOpen && <Modal open onClose={() => setCashierOrderOpen(false)} title={`Send ${cart.priceList} order to cashier desk`} icon="doc" size="sm"
         subtitle={`The cashier will see the customer name and collect ${money(totals.total)} at the cashier desk.`}
-        footer={<><Button variant="secondary" onClick={() => setCashierOrderOpen(false)}>Back</Button><Button loading={sendingCashierOrder} disabled={!cashierCustomerName.trim()} onClick={() => void sendCashierOrder()}>Send order</Button></>}>
+        footer={<><Button variant="secondary" onClick={() => setCashierOrderOpen(false)}>Back</Button><Button loading={sendingCashierOrder} disabled={!cashierCustomerName.trim()} onClick={() => void sendCashierOrder()}>{cashierOrderMode === 'print' ? 'Send & print work ticket' : 'Send as record'}</Button></>}>
         <Field label="Customer name" hint="Enter the name the cashier should call when this order is ready for payment.">
           <Input autoFocus value={cashierCustomerName} onChange={(e) => setCashierCustomerName(e.target.value)} maxLength={160} onKeyDown={(e) => { if (e.key === 'Enter' && cashierCustomerName.trim()) { e.preventDefault(); void sendCashierOrder(); } }} />
+        </Field>
+        <Field label="Send to cashier desk as">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className={cx('flex cursor-pointer gap-3 rounded-lg border p-3', cashierOrderMode === 'record' ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
+              <input type="radio" name="cashier-order-mode" checked={cashierOrderMode === 'record'} onChange={() => setCashierOrderMode('record')} />
+              <span><b className="block text-sm">Record only</b><small className="text-slate-500">Queue it for payment; do not print.</small></span>
+            </label>
+            <label className={cx('flex cursor-pointer gap-3 rounded-lg border p-3', cashierOrderMode === 'print' ? 'border-blue-500 bg-blue-50' : 'border-slate-200')}>
+              <input type="radio" name="cashier-order-mode" checked={cashierOrderMode === 'print'} onChange={() => setCashierOrderMode('print')} />
+              <span><b className="block text-sm">Print work ticket</b><small className="text-slate-500">Print to this till's chosen receipt printer. Unpaid; no drawer kick.</small></span>
+            </label>
+          </div>
         </Field>
       </Modal>}
       {paying && (

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import net from 'node:net';
 import { z } from 'zod';
-import { BiometricDevice, HardwareDevice, LabelPrintJob, LabelTemplate, PaymentTerminal, Sale, Till, Tenant, WeighingScale } from '../../models/index.js';
+import { BiometricDevice, HardwareDevice, LabelPrintJob, LabelTemplate, PaymentTerminal, Sale, SalesDocument, Till, Tenant, WeighingScale } from '../../models/index.js';
 import { COMPAT_STATUS, CONNECTION_LABELS, HARDWARE_CATALOG, HARDWARE_CATEGORIES, detectBarcode } from '@afeypos/shared';
 import { idParam, objectId, parse } from '../../http/validate.js';
 import { requireModule, requirePermission } from '../../http/auth.js';
@@ -10,7 +10,7 @@ import { listLocalPrinters, printToLocalPrinter, serverHasPrinters } from './loc
 import { audit } from '../../lib/audit.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { env } from '../../config/env.js';
-import { receiptContext, renderReceiptEscPos, renderReceiptHtml, renderReceiptText, testSlipEscPos } from './receipt.js';
+import { receiptContext, renderCashierWorkEscPos, renderCashierWorkHtml, renderReceiptEscPos, renderReceiptHtml, renderReceiptText, testSlipEscPos } from './receipt.js';
 import { EscPosBuilder } from './escpos.js';
 
 const router = Router();
@@ -222,6 +222,37 @@ router.post('/sales/:id/print', requirePermission('sales.read'), async (req, res
   await sendRaw(printer.settings.host, printer.settings.port ?? 9100, bytes);
   if (body.reprint) await audit(req, { action: 'sale.receipt_reprinted', entity: 'Sale', entityId: sale._id });
   res.json({ ok: true });
+});
+
+/** Work tickets for unpaid cashier-desk orders, using the same printer selected for this workstation or till. */
+router.get('/cashier-orders/:id/print', requirePermission('sales.read'), async (req, res) => {
+  const { format, width } = parse(z.object({ format: z.enum(['html', 'escpos']).default('html'), width: z.coerce.number().int().min(24).max(96).optional() }), req.query);
+  const order = await SalesDocument.findOne({ _id: idParam(req.params.id), type: 'sales_order', cashierDesk: true }).lean();
+  if (!order) throw notFound('Cashier order');
+  const tenant = await runAsPlatform(() => Tenant.findById(req.tenant!._id).lean());
+  if (format === 'html') {
+    res.type('html').send(renderCashierWorkHtml(tenant as any, order as any));
+    return;
+  }
+  res.json({ data: { base64: renderCashierWorkEscPos(tenant as any, order as any, width).toString('base64') } });
+});
+
+router.post('/cashier-orders/:id/print', requirePermission('sales.read'), async (req, res) => {
+  const body = parse(z.object({ tillId: objectId.optional(), localPrinter: z.string().trim().max(120).optional(), width: z.number().int().min(24).max(96).optional() }), req.body);
+  const order = await SalesDocument.findOne({ _id: idParam(req.params.id), type: 'sales_order', cashierDesk: true }).lean();
+  if (!order) throw notFound('Cashier order');
+  const tenant = await runAsPlatform(() => Tenant.findById(req.tenant!._id).lean());
+  if (body.localPrinter) {
+    await printToLocalPrinter(body.localPrinter, renderCashierWorkEscPos(tenant as any, order as any, body.width));
+    await audit(req, { action: 'cashier_order.work_ticket_printed', entity: 'SalesDocument', entityId: order._id, details: { number: order.number, printer: body.localPrinter } });
+    res.json({ ok: true, printer: body.localPrinter });
+    return;
+  }
+  if (!body.tillId) throw badRequest('Choose the till, or a printer on this computer');
+  const printer = await tillNetworkPrinter(body.tillId);
+  await sendRaw(printer.settings!.host!, printer.settings!.port ?? 9100, renderCashierWorkEscPos(tenant as any, order as any, printer.settings!.width ?? body.width));
+  await audit(req, { action: 'cashier_order.work_ticket_printed', entity: 'SalesDocument', entityId: order._id, details: { number: order.number, printer: printer.name } });
+  res.json({ ok: true, printer: printer.name });
 });
 
 /** The till's network receipt printer (the cash drawer hangs off its DK port). */

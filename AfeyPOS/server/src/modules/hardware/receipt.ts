@@ -426,6 +426,84 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
   return b.build();
 }
 
+interface CashierWorkOrder {
+  number: string;
+  customerName?: string | null;
+  priceList?: string | null;
+  createdAt?: Date | string | null;
+  lines: { name?: string | null; sku?: string | null; qty?: number | null; unitCode?: string | null; unitPriceCents?: number | null; totalCents?: number | null; discountCents?: number | null }[];
+  cartDiscountCents?: number | null;
+  roundingCents?: number | null;
+  totalCents?: number | null;
+}
+
+function workOrderDate(tenant: ReceiptTenant, value?: Date | string | null) {
+  const date = value ? new Date(value) : new Date();
+  return new Intl.DateTimeFormat(tenant.settings?.locale ?? 'en-KE', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: tenant.settings?.timezone ?? 'Africa/Nairobi',
+  }).format(date);
+}
+
+function workOrderMoney(tenant: ReceiptTenant, cents?: number | null) {
+  return formatMoney(cents ?? 0, tenant.settings?.currency ?? 'KES').replace(/\u00a0/g, ' ');
+}
+
+function workOrderQty(qty?: number | null) {
+  return Number(qty ?? 0).toLocaleString('en-KE', { maximumFractionDigits: 3 });
+}
+
+function wrappedWorkText(value: string, width: number): string[] {
+  const words = value.replace(/[^\x20-\x7e]/g, '').split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let line = '';
+  for (const word of words) {
+    if (line && line.length + word.length + 1 > width) { out.push(line); line = ''; }
+    if (word.length > width) {
+      if (line) out.push(line);
+      for (let i = 0; i < word.length; i += width) out.push(word.slice(i, i + width));
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) out.push(line);
+  return out.length ? out : [''];
+}
+
+/** A pre-payment cashier work ticket. This is deliberately not a fiscal/tax receipt and never opens the drawer. */
+export function renderCashierWorkEscPos(tenant: ReceiptTenant, order: CashierWorkOrder, width = 42): Buffer {
+  const b = new EscPosBuilder(width);
+  b.align('center').bold(true).size(true).line('CASHIER ORDER').size(false).line('WORK COPY - UNPAID').bold(false);
+  b.line('NOT A TAX RECEIPT').line(tenant.name).line();
+  b.align('left').bold(true).line(`Order: ${order.number}`).bold(false);
+  b.line(`Date: ${workOrderDate(tenant, order.createdAt)}`);
+  b.line(`Customer: ${order.customerName || 'Walk-in'}`);
+  if (order.priceList) b.line(`Price: ${order.priceList}`);
+  b.line('-'.repeat(width));
+  for (const line of order.lines) {
+    const title = `${workOrderQty(line.qty)} ${line.unitCode || ''} ${line.name || 'Item'}`.trim();
+    wrappedWorkText(title, width).forEach((part) => b.line(part));
+    b.line(`  ${workOrderMoney(tenant, line.unitPriceCents)} x ${workOrderQty(line.qty)} = ${workOrderMoney(tenant, line.totalCents)}`);
+    if ((line.discountCents ?? 0) > 0) b.line(`  Item discount: ${workOrderMoney(tenant, line.discountCents)}`);
+  }
+  if ((order.cartDiscountCents ?? 0) > 0) b.line(`Cart discount: ${workOrderMoney(tenant, order.cartDiscountCents)}`);
+  if ((order.roundingCents ?? 0) !== 0) b.line(`Rounding: ${workOrderMoney(tenant, order.roundingCents)}`);
+  b.line('-'.repeat(width)).bold(true).line(`TOTAL: ${workOrderMoney(tenant, order.totalCents)}`).bold(false);
+  b.line().align('center').line('Take payment at cashier desk').feed(4).cut();
+  return b.build();
+}
+
+/** HTML fallback for the same pre-payment cashier work ticket. */
+export function renderCashierWorkHtml(tenant: ReceiptTenant, order: CashierWorkOrder): string {
+  const rows = order.lines.map((line) => `<tr><td><strong>${esc(line.name || 'Item')}</strong>${line.sku ? `<small>${esc(line.sku)}</small>` : ''}${(line.discountCents ?? 0) > 0 ? `<small>Discount ${esc(workOrderMoney(tenant, line.discountCents))}</small>` : ''}</td><td>${esc(workOrderQty(line.qty))} ${esc(line.unitCode || '')}</td><td>${esc(workOrderMoney(tenant, line.unitPriceCents))}</td><td>${esc(workOrderMoney(tenant, line.totalCents))}</td></tr>`).join('');
+  const extraDiscount = (order.cartDiscountCents ?? 0) > 0 ? `<div class="total"><span>Cart discount</span><span>${esc(workOrderMoney(tenant, order.cartDiscountCents))}</span></div>` : '';
+  const rounding = (order.roundingCents ?? 0) !== 0 ? `<div class="total"><span>Rounding</span><span>${esc(workOrderMoney(tenant, order.roundingCents))}</span></div>` : '';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Cashier order ${esc(order.number)}</title><style>
+    @page{size:80mm auto;margin:4mm}*{box-sizing:border-box}body{width:72mm;margin:0 auto;color:#111;font:12px Arial,sans-serif}
+    h1{font-size:19px;text-align:center;margin:0 0 4px}p{margin:3px 0}.notice{text-align:center;font-weight:700;border:1px solid #111;padding:5px;margin-bottom:8px}
+    .meta{margin:8px 0}.meta strong{display:inline-block;min-width:58px}table{border-collapse:collapse;width:100%;font-size:11px}th,td{padding:5px 2px;border-bottom:1px solid #bbb;text-align:right;vertical-align:top}th:first-child,td:first-child{text-align:left}small{display:block;color:#444;margin-top:2px}
+    .total{display:flex;justify-content:space-between;padding:4px 0}.grand{font-size:15px;font-weight:700;border-top:1px solid #111;margin-top:3px;padding-top:7px}.foot{text-align:center;margin-top:12px}
+    @media print{body{width:auto}}
+  </style></head><body><div class="notice">UNPAID WORK COPY<br>NOT A TAX RECEIPT</div><h1>${esc(tenant.name)}</h1><p><strong>Cashier order:</strong> ${esc(order.number)}</p><p><strong>Date:</strong> ${esc(workOrderDate(tenant, order.createdAt))}</p><p><strong>Customer:</strong> ${esc(order.customerName || 'Walk-in')}</p><p><strong>Price list:</strong> ${esc(order.priceList || 'retail')}</p><table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table>${extraDiscount}${rounding}<div class="total grand"><span>Total due</span><span>${esc(workOrderMoney(tenant, order.totalCents))}</span></div><p class="foot">Take payment at cashier desk</p></body></html>`;
+}
+
 // ---------- HTML (browser printing and the Settings preview) ----------
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

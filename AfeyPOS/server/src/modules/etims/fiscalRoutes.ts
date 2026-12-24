@@ -83,7 +83,7 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
     if (isTims && !c.enabled) warnings.push('Turn on this TIMS integration before testing or sending invoices.');
     if (isTims && c.settings?.kraApproved !== true) warnings.push('KRA approval is not confirmed; no ZFP request will be sent.');
     if (isTims && !c.settings?.lastHandshakeAt) warnings.push('Run the G03 read-only handshake from Settings before sending a controlled test invoice.');
-    if (isTims && c.settings?.connection === 'tremol_g03') warnings.push('The TSL workflow shows VAT classes A–E, but the bundled SDK SellPLUfromExtDB definition lists only A. Confirm the correct B–E definition package with TSL.');
+    if (isTims && c.settings?.connection === 'tremol_g03') warnings.push('G03 does not expose a safe invoice status lookup through this connection. Afey POS reads the configured VAT groups before opening a receipt and requires electronic-journal reconciliation after an uncertain result; it never resends automatically.');
     if ((originsBy.get(String(c._id))?.length ?? 0) > 1) warnings.push(`Invoices for this device were numbered on more than one server (${originsBy.get(String(c._id))!.join(', ')}). Give each server its own device or KRA branch id, or numbers may clash.`);
     if (hq && caps.localOnly) warnings.push('This device is reached from the shop computer: its state here comes from the branch server.');
     return {
@@ -105,13 +105,16 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   const t0 = Date.now();
   let st;
   let cuSerialNumber: string | undefined;
+  let vatRates: Record<string, number> | undefined;
   if (cfg.kind === 'tims') {
     try {
       const tims = new EtrProgramTimsAdapter(cfg as any);
       const health = await tims.initialize();
       cuSerialNumber = health.cuSerialNumber;
-      const message = `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}${health.clockWarning ? '; device clock needs attention' : ''}`;
-      cfg.settings = { ...(cfg.settings ?? {}), cuSerial: health.cuSerialNumber, ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}), lastHandshakeAt: new Date().toISOString() };
+      vatRates = health.vatRates;
+      const rateSummary = (['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group} ${health.vatRates[group]}%`).join(', ');
+      const message = `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}; VAT groups ${rateSummary}${health.clockWarning ? '; device clock needs attention' : ''}`;
+      cfg.settings = { ...(cfg.settings ?? {}), cuSerial: health.cuSerialNumber, lastDeviceVatRates: health.vatRates, ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}), lastHandshakeAt: new Date().toISOString() };
       cfg.markModified('settings');
       await cfg.save();
       st = { state: 'online' as const, message };
@@ -130,7 +133,7 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
   await logFiscal({ cfg, system: cfg.kind === 'tims' || cfg.provider === 'etr' ? 'tims' : 'etims', operation: 'test', ok: st.state === 'online', outcome: st.state, error: st.state !== 'online' ? st.message : undefined, durationMs: Date.now() - t0, userId: req.auth!.userId });
   await audit(req, { action: 'fiscal.device_tested', entity: 'IntegrationConfig', entityId: cfg._id, details: { state: st.state } });
   const capabilities = cfg.kind === 'tims' ? new EtrProgramTimsAdapter(cfg as any).getCapabilities() : adapter.getCapabilities();
-  res.json({ data: { ...st, ...(cuSerialNumber ? { cuSerialNumber } : {}), problems, capabilities } });
+  res.json({ data: { ...st, ...(cuSerialNumber ? { cuSerialNumber } : {}), ...(vatRates ? { vatRates } : {}), problems, capabilities } });
 });
 
 const listQuery = z.object({
