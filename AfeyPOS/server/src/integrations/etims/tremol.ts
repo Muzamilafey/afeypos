@@ -239,6 +239,12 @@ function g03ReceiptTotals(attrs: Record<string, string>): Record<G03VatClass, nu
   return Object.fromEntries((['A', 'B', 'C', 'D', 'E'] as const).map((code) => [code, numberValue(attr(attrs, `SubtotalAmountVATG${code}`))])) as Record<G03VatClass, number>;
 }
 
+function g03TotalsSummary(totals: Record<G03VatClass, number>) {
+  return (['A', 'B', 'C', 'D', 'E'] as const)
+    .map((code) => `${code}=${Number.isFinite(totals[code]) ? money(totals[code]) : 'unavailable'}`)
+    .join(', ');
+}
+
 function g03TotalsMatch(actual: Record<G03VatClass, number>, expected: Record<G03VatClass, number>) {
   return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code] - expected[code]) <= 0.02);
 }
@@ -668,11 +674,16 @@ export class TremolZfpClient {
       for (const [index, line] of invoice.items.entries()) expectedByClass[deviceGroupByLine[index]!] += Number(line.total);
       if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
       const actualByClass = g03ReceiptTotals(current.attrs);
-      for (const code of ['A', 'B', 'C', 'D', 'E'] as const) {
-        const actual = actualByClass[code];
-        if (!Number.isFinite(actual) || Math.abs(actual - expectedByClass[code]) > 0.02) {
-          throw new IntegrationError(`Tremol VAT group ${code} total ${Number.isFinite(actual) ? money(actual) : 'unavailable'} does not match the invoice total ${money(expectedByClass[code])}. The receipt will be cancelled.`, 422, current.attrs, false);
-        }
+      const mismatchedGroups = (['A', 'B', 'C', 'D', 'E'] as const).filter((code) =>
+        !Number.isFinite(actualByClass[code]) || Math.abs(actualByClass[code] - expectedByClass[code]) > 0.02,
+      );
+      if (mismatchedGroups.length) {
+        throw new IntegrationError(
+          `Tremol VAT totals do not match before CloseReceipt. Expected by group: ${g03TotalsSummary(expectedByClass)}; CU readback: ${g03TotalsSummary(actualByClass)}. The receipt will be cancelled.`,
+          422,
+          { mismatchedGroups, expectedByClass, actualByClass, receipt: current.attrs },
+          false,
+        );
       }
     } catch (err) {
       try {

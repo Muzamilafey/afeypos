@@ -7,7 +7,7 @@ import type { EtrInvoice } from '../src/integrations/etims/etr.js';
 
 // Stand-in for the ZFP Lab Server Direct API using response shapes from the supplied SDK XML files.
 const calls: string[] = [];
-let mode: 'ok' | 'refuse' | 'no-signature' | 'g03-legacy' | 'g03-blank-signature' = 'ok';
+let mode: 'ok' | 'refuse' | 'no-signature' | 'g03-legacy' | 'g03-blank-signature' | 'g03-wrong-group' = 'ok';
 let currentInfoCount = 0;
 let clockOffsetSeconds = 0;
 let server: http.Server;
@@ -32,6 +32,8 @@ beforeAll(async () => {
     if (name === 'ReadCurrentReceiptInfo' && mode.startsWith('g03-')) {
       currentInfoCount += 1;
       if (currentInfoCount === 1) return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="0"/></Res>');
+      if (mode === 'g03-wrong-group' && currentInfoCount === 2) return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="1"/><Res Name="SubtotalAmountVATGA" Value="0.00"/><Res Name="SubtotalAmountVATGB" Value="116.00"/><Res Name="SubtotalAmountVATGC" Value="0.00"/><Res Name="SubtotalAmountVATGD" Value="0.00"/><Res Name="SubtotalAmountVATGE" Value="0.00"/></Res>');
+      if (mode === 'g03-wrong-group' && currentInfoCount > 2) return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="0"/></Res>');
       return res.end('<Res Code="0"><Res Name="OptionIsReceiptOpened" Value="1"/><Res Name="SubtotalAmountVATGA" Value="116.00"/><Res Name="SubtotalAmountVATGB" Value="0.00"/><Res Name="SubtotalAmountVATGC" Value="0.00"/><Res Name="SubtotalAmountVATGD" Value="0.00"/><Res Name="SubtotalAmountVATGE" Value="0.00"/></Res>');
     }
     if (name === 'CloseReceipt' && mode === 'g03-blank-signature') return res.end('<Res Code="0"><Res Name="InvoiceNum" Value="0000000000000000000"/><Res Name="QRcode" Value="                                                                                                                                "/></Res>');
@@ -147,6 +149,17 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     expect(line).toContain('VATGrRate=16.00');
     expect(calls.some((call) => call.startsWith('SellPLUwithSpecifiedVAT('))).toBe(false);
     expect(signature.cuInvoiceNo).toBe('2026122400000000001');
+  });
+
+  it('shows every VAT group when the CU subtotal is posted under a different group and cancels before close', async () => {
+    mode = 'g03-wrong-group';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03VatGroupByTaxCode: { B: 'A' } });
+    await expect(client.signG03Invoice(g03Invoice())).rejects.toThrow(/Expected by group: A=116\.00, B=0\.00.*CU readback: A=0\.00, B=116\.00/);
+    const names = calls.map((call) => call.replace(/\(.*/, ''));
+    expect(names).toContain('CancelReceipt');
+    expect(names).not.toContain('CloseReceipt');
   });
 
   it('uses the unique matching 16% group when a stale mapping points to the 8% group, without requiring legacy HS data', async () => {
