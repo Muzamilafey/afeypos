@@ -243,14 +243,26 @@ function g03TotalsMatch(actual: Record<G03VatClass, number>, expected: Record<G0
   return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code] - expected[code]) <= 0.02);
 }
 
-function dateTimeValue(value: string | undefined): number {
+export function dateTimeValue(value: string | undefined): number {
   if (!value) return Number.NaN;
   const iso = Date.parse(value);
   if (Number.isFinite(iso)) return iso;
   const match = value.trim().match(/^(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (!match) return Number.NaN;
-  const [, day, month, year, hour, minute, second = '0'] = match;
-  return Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}+03:00`);
+  const [, day, month, year, hour, minute, second = '00'] = match;
+  return Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second.padStart(2, '0')}+03:00`);
+}
+
+function assertG03ClockInRange(value: string | undefined) {
+  const parsed = dateTimeValue(value);
+  if (!Number.isFinite(parsed)) {
+    throw new IntegrationError(`Tremol G03 did not return a readable device date and time${value ? ` (received "${value}")` : ''}. No invoice was opened; correct the clock through the approved Tremol/KRA procedure, then run Test again.`, 409, { deviceDateTime: value ?? null }, false);
+  }
+  const driftSeconds = Math.round((parsed - Date.now()) / 1000);
+  if (Math.abs(driftSeconds) > 300) {
+    const direction = driftSeconds > 0 ? 'ahead of' : 'behind';
+    throw new IntegrationError(`Tremol G03 clock is ${Math.floor(Math.abs(driftSeconds) / 60)} minutes ${direction} this POS computer. No invoice was opened; correct the control-unit clock through the approved Tremol/KRA procedure, then run Test again.`, 409, { deviceDateTime: value, clockDriftSeconds: driftSeconds }, false);
+  }
 }
 
 // Mapping used by the generic, non-Kenya PLU adapter below. Kenya G03 uses the TSL letter mapping directly.
@@ -579,6 +591,8 @@ export class TremolZfpClient {
     this.validateG03Amounts(invoice);
     const flags = await this.g03Status();
     if (flags.openReceipt) throw new FiscalUncertainError('The Tremol G03 already has an open receipt. Afey POS did not cancel it or start another invoice. Check the electronic journal and reconcile before retrying.', { code: 'ERR_OPEN_RECEIPT' });
+    // Keep the G03's KRA timestamp in sync with the shop computer before opening an irreversible fiscal receipt.
+    assertG03ClockInRange(attr((await this.command('ReadDateTime')).attrs, 'DateTime'));
     // Read the actual G03 rates before OpenReceipt. KRA tax types and device VAT groups are
     // different namespaces; use a matching configured group and never alter device VAT rates.
     const deviceVatRates = await this.g03VatGroups();

@@ -699,7 +699,18 @@ export function IntegrationsPage() {
       const usedBy = scoped ? { branchIds: scope === 'branches' ? edit.branchIds ?? [] : [], tillIds: perTill && scope === 'tills' ? edit.tillIds ?? [] : [] } : {};
       if (scoped && scope === 'branches' && !usedBy.branchIds?.length) throw new Error('Choose at least one branch, or "All branches and tills"');
       if (edit.kind === 'mpesa' && scope === 'tills' && !usedBy.tillIds?.length) throw new Error('Choose at least one till, or "All branches and tills"');
-      const body = { provider: edit.provider, name: edit.name, enabled: edit.enabled, isDefault: edit.isDefault, environment: edit.environment, settings: edit.settings, secrets: edit.secrets, ...usedBy };
+      const settings = { ...(edit.settings ?? {}) };
+      if (edit.kind === 'tims' && settings.connection === 'tremol_g03') {
+        const rates = settings.lastDeviceVatRates as Record<string, number> | undefined;
+        const mapping = { ...(settings.g03VatGroupByTaxCode ?? {}) };
+        const expected = { A: 0, B: 16, C: 0, D: 0, E: 8 } as const;
+        for (const code of ['A', 'B', 'C', 'D', 'E'] as const) {
+          const group = mapping[code] as string | undefined;
+          if (group && typeof rates?.[group] === 'number' && Math.abs(rates[group]! - expected[code]) >= 0.001) delete mapping[code];
+        }
+        settings.g03VatGroupByTaxCode = mapping;
+      }
+      const body = { provider: edit.provider, name: edit.name, enabled: edit.enabled, isDefault: edit.isDefault, environment: edit.environment, settings, secrets: edit.secrets, ...usedBy };
       if (edit.id) await api(`/settings/integrations/${edit.id}`, { method: 'PATCH', body });
       else await api('/settings/integrations', { body: { kind: edit.kind, ...body } });
       setEdit(null); qc.invalidateQueries({ queryKey: ['integrations'] }); toast.success('Saved. Secrets are stored encrypted and never shown again.');
@@ -944,7 +955,17 @@ export function IntegrationsPage() {
                     <div className="mt-3 grid gap-2 sm:grid-cols-5">
                       {([
                         ['A', 'A exempt · 0%'], ['B', 'B standard · 16%'], ['C', 'C zero-rated · 0%'], ['D', 'D non-VAT · 0%'], ['E', 'E reduced · 8%'],
-                      ] as const).map(([taxCode, label]) => <Field key={taxCode} label={label}><Select value={edit.settings?.g03VatGroupByTaxCode?.[taxCode] ?? ''} onChange={(e) => setEdit((current: any) => ({ ...current, settings: { ...current.settings, g03VatGroupByTaxCode: { ...(current.settings?.g03VatGroupByTaxCode ?? {}), [taxCode]: e.target.value } } }))} options={[{ value: '', label: 'Auto by rate' }, ...(['A', 'B', 'C', 'D', 'E'] as const).map((group) => ({ value: group, label: `Group ${group}` }))]} /></Field>)}
+                      ] as const).map(([taxCode, label]) => {
+                        const kraRate = ({ A: 0, B: 16, C: 0, D: 0, E: 8 } as const)[taxCode];
+                        const deviceRates = edit.settings?.lastDeviceVatRates as Record<string, number> | undefined;
+                        const compatibleGroups = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => {
+                          const rate = deviceRates?.[group];
+                          return typeof rate !== 'number' || Math.abs(rate - kraRate) < 0.001;
+                        });
+                        const configuredGroup = edit.settings?.g03VatGroupByTaxCode?.[taxCode] ?? '';
+                        const selectedGroup = compatibleGroups.includes(configuredGroup) ? configuredGroup : '';
+                        return <Field key={taxCode} label={label}><Select value={selectedGroup} onChange={(e) => setEdit((current: any) => ({ ...current, settings: { ...current.settings, g03VatGroupByTaxCode: { ...(current.settings?.g03VatGroupByTaxCode ?? {}), [taxCode]: e.target.value } } }))} options={[{ value: '', label: 'Auto by rate' }, ...compatibleGroups.map((group) => ({ value: group, label: `Group ${group}${typeof deviceRates?.[group] === 'number' ? ` · ${deviceRates[group]}%` : ''}` }))]} /></Field>;
+                      })}
                     </div>
                   </div>}
                   <div className="pt-6"><Checkbox label="KRA approval confirmed for this control unit" checked={edit.settings?.kraApproved === true} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, kraApproved: v } })} /></div>

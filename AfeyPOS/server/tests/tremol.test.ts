@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { parseZfp, TremolZfpClient, TremolGateway } from '../src/integrations/etims/tremol.js';
+import { dateTimeValue, parseZfp, TremolZfpClient, TremolGateway } from '../src/integrations/etims/tremol.js';
 import type { EtimsSale } from '../src/integrations/etims/client.js';
 import type { EtrInvoice } from '../src/integrations/etims/etr.js';
 
@@ -9,8 +9,16 @@ import type { EtrInvoice } from '../src/integrations/etims/etr.js';
 const calls: string[] = [];
 let mode: 'ok' | 'refuse' | 'no-signature' | 'g03-legacy' | 'g03-blank-signature' = 'ok';
 let currentInfoCount = 0;
+let clockOffsetSeconds = 0;
 let server: http.Server;
 let base = '';
+
+function g03DateTime(offsetSeconds = 0) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date(Date.now() + offsetSeconds * 1000));
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? '';
+  return `${part('day')}-${part('month')}-${part('year')} ${part('hour')}:${part('minute')}`;
+}
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -18,6 +26,7 @@ beforeAll(async () => {
     calls.push(path);
     const name = path.replace(/\(.*/, '');
     res.setHeader('Content-Type', 'application/xml');
+    if (name === 'ReadDateTime') return res.end(`<Res Code="0"><Res Name="DateTime" Value="${g03DateTime(clockOffsetSeconds)}"/></Res>`);
     if (name === 'ReadCUnumbers') return res.end('<Res Code="0"><Res Name="SerialNumber" Value="KRAMW011202207060077"/></Res>');
     if (name === 'ReadVATrates' && mode.startsWith('g03-')) return res.end('<Res Code="0"><Res Name="VATrateA" Value="16.00%"/><Res Name="VATrateB" Value="8.00%"/><Res Name="VATrateC" Value="0.00%"/><Res Name="VATrateD" Value="0.00%"/><Res Name="VATrateE" Value="0.00%"/></Res>');
     if (name === 'ReadCurrentReceiptInfo' && mode.startsWith('g03-')) {
@@ -70,6 +79,7 @@ describe('Tremol ZFP Lab Server Direct API', () => {
   it('parses root and nested SDK result fields, including nonzero device codes', () => {
     expect(parseZfp('<Res Code="0" A="x"/>')).toMatchObject({ code: 0, attrs: { A: 'x' } });
     expect(parseZfp('<Res Code="0"><Res Name="Model" Value="G03 &amp; fiscal"/></Res>')).toMatchObject({ code: 0, attrs: { Model: 'G03 & fiscal' } });
+    expect(Number.isFinite(dateTimeValue('25-12-2026 00:46'))).toBe(true);
     expect(parseZfp('<Res Code="58" Technical="busy"/>').code).toBe(58);
   });
 
@@ -120,7 +130,7 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03LineCommand: 'hs_code', g03VatGroupByTaxCode: { B: 'A' } });
     const signature = await client.signG03Invoice(g03Invoice());
     const names = calls.map((call) => call.replace(/\(.*/, ''));
-    expect(names).toEqual(['ReadStatus', 'ReadCurrentReceiptInfo', 'ReadCUnumbers', 'ReadVATrates', 'OpenReceipt', 'SellPLUfromExtDB_HS', 'ReadCurrentReceiptInfo', 'CloseReceipt', 'ReadDateTime']);
+    expect(names).toEqual(['ReadStatus', 'ReadCurrentReceiptInfo', 'ReadCUnumbers', 'ReadDateTime', 'ReadVATrates', 'OpenReceipt', 'SellPLUfromExtDB_HS', 'ReadCurrentReceiptInfo', 'CloseReceipt', 'ReadDateTime']);
     expect(calls.find((call) => call.startsWith('SellPLUfromExtDB_HS('))).toContain('NamePLU=Rice,Price=116.00,HSCode=0108.11.00,Quantity=1.000,DiscAddP=0.00');
     expect(signature.cuInvoiceNo).toBe('2026122400000000001');
     expect(signature.qrUrl).toBe('https://verification.kra.go.ke/receipt/1');
@@ -137,6 +147,20 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     expect(line).toContain('VATGrRate=16.00');
     expect(calls.some((call) => call.startsWith('SellPLUwithSpecifiedVAT('))).toBe(false);
     expect(signature.cuInvoiceNo).toBe('2026122400000000001');
+  });
+
+  it('blocks a G03 sale before opening a receipt when its clock is more than five minutes off', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    clockOffsetSeconds = 600;
+    calls.length = 0;
+    try {
+      await expect(new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077', g03VatGroupByTaxCode: { B: 'A' } }).signG03Invoice(g03Invoice()))
+        .rejects.toThrow(/clock is .* minutes ahead of this POS computer.*No invoice was opened/);
+      expect(calls.map((call) => call.replace(/\(.*/, ''))).not.toContain('OpenReceipt');
+    } finally {
+      clockOffsetSeconds = 0;
+    }
   });
 
   it('does not treat the old POS zero invoice number and blank QR response as a signed receipt', async () => {
