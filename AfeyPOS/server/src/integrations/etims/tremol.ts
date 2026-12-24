@@ -229,6 +229,18 @@ function numberValue(v: string | undefined) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+function g03ReceiptTotals(attrs: Record<string, string>): Record<G03VatClass, number> {
+  return Object.fromEntries((['A', 'B', 'C', 'D', 'E'] as const).map((code) => [code, numberValue(attr(attrs, `SubtotalAmountVATG${code}`))])) as Record<G03VatClass, number>;
+}
+
+function g03TotalsMatch(actual: Record<G03VatClass, number>, expected: Record<G03VatClass, number>) {
+  return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code] - expected[code]) <= 0.02);
+}
+
+function g03TotalsAreEmpty(actual: Record<G03VatClass, number>) {
+  return (['A', 'B', 'C', 'D', 'E'] as const).every((code) => Number.isFinite(actual[code]) && Math.abs(actual[code]) <= 0.02);
+}
+
 function dateTimeValue(value: string | undefined): number {
   if (!value) return Number.NaN;
   const iso = Date.parse(value);
@@ -541,7 +553,7 @@ export class TremolZfpClient {
         });
       }
       const rates = await this.readVatRates();
-      const current = await this.readCurrentReceiptInfo();
+      let current = await this.readCurrentReceiptInfo();
       const expectedByClass: Record<G03VatClass, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };
       for (const group of invoice.totals.byTax) {
         const code = String(group.code).toUpperCase() as G03VatClass;
@@ -556,8 +568,41 @@ export class TremolZfpClient {
         }
       }
       if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
+      let actualByClass = g03ReceiptTotals(current.attrs);
+      const onlyStandardVatA = invoice.items.length > 0 && invoice.items.every((line) => String(line.taxCode).toUpperCase() === 'A');
+      // Some ZFPLabServer definition packs acknowledge SellPLUfromExtDB but leave an
+      // A-only receipt empty. Retry only after the device confirms the receipt is still
+      // open and every VAT subtotal is zero; never replay a partially registered sale.
+      // SellPLUwithSpecifiedVAT is Tremol's documented direct VAT-class sale command.
+      if (!g03TotalsMatch(actualByClass, expectedByClass) && onlyStandardVatA && expectedByClass.A > 0 && g03TotalsAreEmpty(actualByClass)) {
+        await this.command('CancelReceipt');
+        const cancelled = await this.readCurrentReceiptInfo();
+        if (attr(cancelled.attrs, 'OptionIsReceiptOpened') !== '0') {
+          throw new FiscalUncertainError('The G03 did not confirm the empty compatibility-attempt receipt was cancelled. Check the device before retrying.', cancelled.attrs);
+        }
+        await this.recordRecovery('g03_external_db_empty_receipt_compatibility_retry', { beforeRetry: current.attrs });
+        await this.openG03Invoice(invoice, buyerPin, traderInvNum);
+        for (const line of invoice.items) {
+          const name = safeText(line.name, 36);
+          const price = Math.round(Number(line.unitPrice) * 100) / 100;
+          const quantity = Number(Number(line.quantity).toFixed(3));
+          const gross = Math.round(price * quantity * 100) / 100;
+          const discountAmount = Math.round(Number(line.discount ?? 0) * 100) / 100;
+          const discountPercent = gross > 0 ? Number((discountAmount / gross * 100).toFixed(2)) : 0;
+          await this.command('SellPLUwithSpecifiedVAT', {
+            NamePLU: name,
+            OptionVATClass: 'A',
+            Price: price.toFixed(2),
+            Quantity: quantity.toFixed(3),
+            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
+          });
+        }
+        current = await this.readCurrentReceiptInfo();
+        if (attr(current.attrs, 'OptionIsReceiptOpened') !== '1') throw new IntegrationError('Tremol G03 no longer reports the compatibility retry invoice as open before CloseReceipt. It was not marked signed.', 409, current.attrs, false);
+        actualByClass = g03ReceiptTotals(current.attrs);
+      }
       for (const code of ['A', 'B', 'C', 'D', 'E'] as const) {
-        const actual = numberValue(attr(current.attrs, `SubtotalAmountVATG${code}`));
+        const actual = actualByClass[code];
         if (!Number.isFinite(actual) || Math.abs(actual - expectedByClass[code]) > 0.02) {
           throw new IntegrationError(`Tremol VAT group ${code} total ${Number.isFinite(actual) ? money(actual) : 'unavailable'} does not match the invoice total ${money(expectedByClass[code])}. The receipt will be cancelled.`, 422, current.attrs, false);
         }
