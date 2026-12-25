@@ -12,7 +12,7 @@ import { runAsPlatform } from '../../lib/context.js';
 import { enqueue, registerJob } from '../../jobs/queue.js';
 import { IntegrationError } from '../../integrations/http.js';
 import { etimsDate, type EtimsSale, type EtimsSaleLine } from '../../integrations/etims/client.js';
-import { EtrGateway, type EtrSignature } from '../../integrations/etims/etr.js';
+import { EtrGateway, kraInvoiceCheckUrl, type EtrSignature } from '../../integrations/etims/etr.js';
 import { FISCAL_OPEN, statusForError, type FiscalSignature, type FiscalStatus } from '../../integrations/fiscal/adapter.js';
 import { configsForTill, openSecrets } from '../integrations/configs.js';
 import { etimsGateway, fiscalAdapter } from './adapters.js';
@@ -30,7 +30,7 @@ function isDigitaxItemIdNotFound(err: any) {
 export { etimsGateway } from './adapters.js';
 
 export function isEtimsSimulator(cfg: { provider: string; settings?: Record<string, any> | null }) {
-  return cfg.provider === 'mock';
+  return cfg.provider === 'mock' || (cfg.provider === 'etr' && cfg.settings?.connection === 'simulator');
 }
 
 /** KRA tax type from the line's VAT rate unless the product overrides it. */
@@ -151,15 +151,11 @@ export async function queueReturnForEtims(returnId: Types.ObjectId, sale: { _id:
 
 export function etimsQrUrl(cfg: Cfg, rcptSign: string, details: { invoiceNo?: number; receiptNo?: number; cuInvoiceNo?: string; cuSerial?: string } = {}) {
   if (isEtimsSimulator(cfg)) {
-    const data = new URLSearchParams({
-      mode: cfg.provider === 'mock' ? 'etims-simulator' : 'etr-simulator',
-      invoice: details.invoiceNo == null ? '' : String(details.invoiceNo),
-      receipt: details.receiptNo == null ? '' : String(details.receiptNo),
-      cuInvoice: details.cuInvoiceNo ?? '',
-      cuSerial: details.cuSerial ?? cfg.settings?.cuSerial ?? cfg.settings?.sdcId ?? 'SIMULATOR',
-      signature: rcptSign,
-    });
-    return `https://itax.kra.go.ke/KRA-portal/invoiceChk.htm?actionCode=loadPage&invoiceNo=?${data.toString()}`;
+    const existingInvoice = String(details.cuInvoiceNo ?? '');
+    const serial = String(details.cuSerial ?? cfg.settings?.cuSerial ?? cfg.settings?.sdcId ?? 'KRACU0100000001').replace(/\D/g, '').padStart(10, '0').slice(-10);
+    const sequence = String(details.invoiceNo ?? details.receiptNo ?? 1).replace(/\D/g, '').padStart(9, '0').slice(-9);
+    const invoiceNo = /^\d{19}$/.test(existingInvoice) ? existingInvoice : `${serial}${sequence}`;
+    return kraInvoiceCheckUrl(invoiceNo);
   }
   const host = cfg.environment === 'production' ? 'https://etims.kra.go.ke' : 'https://etims-sbx.kra.go.ke';
   return `${host}/common/link/etims/receipt/indexEtimsReceiptData?Data=${cfg.settings?.tin ?? ''}${cfg.settings?.bhfId ?? '00'}${rcptSign}`;

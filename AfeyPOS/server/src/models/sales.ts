@@ -158,6 +158,7 @@ const saleSchema = new Schema(
     shiftId: ObjectId,
     cashierId: { type: ObjectId, required: true },
     customerId: ObjectId,
+    customerName: String,
     salesRepId: ObjectId,
     priceList: { type: String, default: 'retail' },
     lines: [saleLineSchema],

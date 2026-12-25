@@ -17,6 +17,14 @@ import { IntegrationError } from '../http.js';
 import { classifyTransportError, FiscalDisconnectedError, FiscalUncertainError } from '../fiscal/adapter.js';
 import type { EtimsGateway, EtimsItem, EtimsSale, EtimsSignature } from './client.js';
 
+/** KRA invoice-check URL used by a simulated ETR and its printed simulator receipt. */
+export function kraInvoiceCheckUrl(invoiceNo: string) {
+  const url = new URL('https://itax.kra.go.ke/KRA-Portal/invoiceChk.htm');
+  url.searchParams.set('actionCode', 'loadPage');
+  url.searchParams.set('invoiceNo', invoiceNo);
+  return url.toString();
+}
+
 export interface EtrConfig {
   connection: 'http' | 'folder' | 'simulator';
   /** Response profile for a known ETR HTTP server. */
@@ -344,8 +352,7 @@ export class EtrGateway implements EtimsGateway {
       EtrGateway.simulated.push(invoice);
       const serial = this.cfg.cuSerial || 'KRAMW000SIM0001';
       const no = `${serial.replace(/\D/g, '').padStart(10, '0').slice(-10)}${String(sequence).padStart(9, '0')}`;
-      const qr = new URLSearchParams({ mode: 'etr-simulator', cuInvoice: no, cuSerial: serial, dateTime: invoice.dateTime });
-      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `https://itax.kra.go.ke/KRA-portal/invoiceChk.htm?actionCode=loadPage&invoiceNo=?${qr.toString()}`, dateTime: invoice.dateTime }, this.cfg);
+      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: kraInvoiceCheckUrl(no), dateTime: invoice.dateTime }, this.cfg);
       EtrGateway.simulatedSigned.set(invoice.invoiceNumber, sig);
       return sig;
     }

@@ -46,7 +46,7 @@ export function BusinessSettingsPage() {
       // The installed app's icon is made from the logo (once per logo).
       const appIcon = !s.logoFileId ? null : s.appIcon?.source === s.logoFileId ? s.appIcon : await makeAppIcons(s.logoFileId).catch(() => s.appIcon ?? null);
       if (appIcon !== (s.appIcon ?? null)) setS('appIcon', appIcon);
-      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', ...(isAdmin ? { simulatorReceiptQrFileId: s.simulatorReceiptQrFileId ?? '', simulatorReceiptSerialNumber: s.simulatorReceiptSerialNumber ?? '' } : {}), appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
+      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', ...(isAdmin ? { simulatorReceiptSerialNumber: s.simulatorReceiptSerialNumber ?? '' } : {}), appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
       await reload();
       toast.success('Settings saved');
     } catch (e) { toast.error(e); }
@@ -106,7 +106,7 @@ export function BusinessSettingsPage() {
           <div className="rounded-md border border-dashed border-ink-200 p-3 text-sm dark:border-ink-700 sm:col-span-2"><Icon name="receipt" className="mr-1.5 inline h-4 w-4 text-ink-400" />Receipt header, footer, template and fields: <Link className="font-semibold text-brand-600 hover:underline" to="/settings/receipts">Settings &gt; Receipts</Link></div>
           <Field label="Tagline" hint="Shown under your name on the sign-in page"><Input maxLength={120} value={s.tagline ?? ''} onChange={(e) => setS('tagline', e.target.value)} placeholder="e.g. Quality building materials since 2005" /></Field>
           <div className="sm:col-span-2"><BusinessLogoField fileId={s.logoFileId} onChange={(id) => setS('logoFileId', id)} /></div>
-          {isAdmin && <div className="sm:col-span-2"><SimulatorReceiptQrField fileId={s.simulatorReceiptQrFileId} onChange={(id) => setS('simulatorReceiptQrFileId', id)} serialNumber={s.simulatorReceiptSerialNumber ?? ''} onSerialNumberChange={(value) => setS('simulatorReceiptSerialNumber', value)} /></div>}
+          {isAdmin && <div className="sm:col-span-2"><SimulatorReceiptSettings serialNumber={s.simulatorReceiptSerialNumber ?? ''} onSerialNumberChange={(value) => setS('simulatorReceiptSerialNumber', value)} /></div>}
         </div></Card>
       )}
       {tab === 'sales' && (
@@ -1053,7 +1053,7 @@ export function IntegrationsPage() {
               {edit.provider === 'etr' && edit.settings?.connection === 'http' && edit.settings?.protocol === 'imaster_v2' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Maulex configuration confirms the local print server port 8080 and response markers res=OK, DeviceInvoiceNo, and qrcode. Afey sends its standard ETR JSON by HTTP POST and requires res=OK plus a device invoice number. The Maulex folder does not document the endpoint path or request schema: get those from the iMaster vendor before production and enter the confirmed invoice path above. Without a documented status endpoint, an unanswered sale stays in reconciliation and is never blindly resent.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Afey uses SellPLUfromExtDB_HS, the command confirmed by the previous POS. The CU applies its programmed HS-to-VAT class; Afey checks the product percentage against the TSL A/B/C/D/E rates and verifies the CU receipt subtotal before CloseReceipt. The supplied SDK declares only class A for plain SellPLUfromExtDB, so Afey does not use that command for production. If the CU subtotal is zero, the HS code is missing or mapped to the wrong VAT class; Afey cancels before closing. An uncertain close must be checked in the electronic journal before retrying.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Products need a matching 1–5 digit PLU programmed on the fiscal unit. Map each used KRA tax code to the unit’s VAT class. For non-cash tenders, its payment slot label must include the matching method (card, bank, mobile/M-Pesa, credit/account, or other). Afey checks the device status, PLUs, VAT rates, and receipt total before closing. The bundled ZFP SDK does not define KRA signatures; use a Kenya KRA-enabled program that returns the CU invoice number and QR fields.</p>}
-              {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test item setup, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, serial number, VSCU address, or keys. Simulated receipts show a scannable local Afey POS QR and are marked as simulations; the QR is not a KRA verification link.</p>}
+              {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test item setup, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, VSCU address, or keys. Each simulated receipt QR opens the KRA invoice-check page using its simulated invoice number and is labeled SIMULATOR; this does not mean KRA fiscalized or verified the sale.</p>}
               {edit.kind === 'mpesa' && edit.provider === 'daraja' && <Checkbox label="Double-check every callback with an STK status query" checked={Boolean(edit.settings?.verifyCallbacksWithQuery)} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, verifyCallbacksWithQuery: v } })} />}
             </fieldset>
             {edit.provider === 'digitax' && (() => {
@@ -1245,57 +1245,14 @@ function BusinessLogoField({ fileId, onChange }: { fileId?: string; onChange: (i
   );
 }
 
-function SimulatorReceiptQrField({ fileId, onChange, serialNumber, onSerialNumberChange }: { fileId?: string; onChange: (id: string) => void; serialNumber: string; onSerialNumberChange: (value: string) => void }) {
-  const toast = useToast();
-  const [preview, setPreview] = useState<string | null>(null);
-  useEffect(() => {
-    let url: string | null = null;
-    setPreview(null);
-    if (!fileId) return;
-    api<Response>(`/files/${fileId}`, { raw: true })
-      .then(async (r) => { if (r.ok) { url = URL.createObjectURL(await r.blob()); setPreview(url); } })
-      .catch(() => undefined);
-    return () => { if (url) URL.revokeObjectURL(url); };
-  }, [fileId]);
-  const upload = async (file: File) => {
-    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast.error('Choose a PNG, JPEG or WEBP QR image');
-    let base64: string;
-    try {
-      const url = URL.createObjectURL(file);
-      try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
-        const scale = Math.min(1, 768 / Math.max(img.naturalWidth || 768, img.naturalHeight || 768));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round((img.naturalWidth || 768) * scale));
-        canvas.height = Math.max(1, Math.round((img.naturalHeight || 768) * scale));
-        canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
-        base64 = canvas.toDataURL('image/png').split(',')[1]!;
-      } finally { URL.revokeObjectURL(url); }
-    } catch {
-      return toast.error('That QR image could not be read. Save it as PNG or JPEG and try again.');
-    }
-    try {
-      const r = await api<{ data: { id: string } }>('/files', { body: { base64, purpose: 'simulated_receipt_qr' } });
-      onChange(r.data.id);
-      toast.info('Simulator QR uploaded. Press Save to apply it.');
-    } catch (e) { toast.error(e); }
-  };
+function SimulatorReceiptSettings({ serialNumber, onSerialNumberChange }: { serialNumber: string; onSerialNumberChange: (value: string) => void }) {
   return (
     <div>
-      <div className="label">Simulator receipt QR</div>
+      <div className="label">Simulator receipt details</div>
       <Field label="Simulator control unit serial number" hint="Printed only on eTIMS simulator receipts. Example: KRACU0100000001">
         <Input maxLength={40} value={serialNumber} onChange={(e) => onSerialNumberChange(e.target.value)} placeholder="KRACU0100000001" />
       </Field>
-      <div className="flex items-center gap-4">
-        <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded border border-ink-200 bg-white dark:border-ink-700">
-          {preview ? <img src={preview} alt="Uploaded simulated QR code" className="h-full w-full object-contain p-1" /> : <span className="px-2 text-center text-xs text-ink-400">No QR uploaded</span>}
-        </div>
-        <label className="cursor-pointer"><span className="inline-flex rounded-lg border border-ink-300 px-3 py-2 text-sm hover:bg-ink-50 dark:border-ink-700 dark:hover:bg-ink-800">Upload QR image</span>
-          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-        </label>
-        {fileId && <Button variant="ghost" size="sm" onClick={() => onChange('')}>Remove</Button>}
-      </div>
-      <p className="mt-1 text-xs text-ink-500">Printed only on eTIMS simulator receipts and marked “SIMULATED QR - NOT VALID FOR KRA”.</p>
+      <p className="mt-1 text-xs text-ink-500">Afey generates a new QR for each simulated invoice. It opens the KRA invoice-check URL with that invoice’s number and prints SIMULATOR below the code. It is for simulation only, not proof of KRA fiscalization.</p>
     </div>
   );
 }

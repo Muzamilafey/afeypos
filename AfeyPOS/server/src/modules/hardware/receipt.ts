@@ -5,21 +5,23 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { code128Svg, formatMoney, mergeReceipt, paymentProviderLabel, RECEIPT_WIDTH_CHARS, type ReceiptSettings } from '@afeypos/shared';
 import qrcode from 'qrcode-generator';
 import { Branch, Customer, Till, User } from '../../models/index.js';
 import { tenantFilePath } from '../files/routes.js';
+import { kraInvoiceCheckUrl } from '../../integrations/etims/etr.js';
 import { EscPosBuilder } from './escpos.js';
 
 interface ReceiptTenant {
   _id?: unknown;
   name: string;
-  settings?: { currency?: string; receiptHeader?: string | null; receiptFooter?: string | null; taxPin?: string | null; timezone?: string; locale?: string; tagline?: string | null; logoFileId?: string | null; simulatorReceiptQrFileId?: string | null; simulatorReceiptSerialNumber?: string | null; receipt?: unknown } | null;
+  settings?: { currency?: string; receiptHeader?: string | null; receiptFooter?: string | null; taxPin?: string | null; timezone?: string; locale?: string; tagline?: string | null; logoFileId?: string | null; simulatorReceiptSerialNumber?: string | null; receipt?: unknown } | null;
   contact?: { phone?: string | null; address?: string | null; email?: string | null } | null;
 }
 interface ReceiptSale {
   number: string;
+  customerName?: string | null;
+  priceList?: string | null;
   completedAt: Date | string;
   lines: { name?: string | null; sku?: string | null; qty?: number | null; unitCode?: string | null; unitPriceCents?: number | null; listPriceCents?: number | null; totalCents?: number | null; discountCents?: number | null; cartDiscountCents?: number | null; taxRateBp?: number | null; taxTyCd?: string | null; taxCents?: number | null; serials?: string[] | null }[];
   grossCents?: number | null;
@@ -45,8 +47,6 @@ export interface ReceiptOptions {
   customer?: { name: string; phone?: string | null; points?: number | null; balanceCents?: number | null } | null;
   /** data: URI of the business logo (HTML only). */
   logoDataUri?: string | null;
-  /** PNG data URI of the admin-uploaded simulated QR; used only on simulated eTIMS receipts. */
-  simulatorQrDataUri?: string | null;
   /** Unsaved settings (the Settings > Receipts preview). */
   settings?: ReceiptSettings;
   reprint?: boolean;
@@ -223,6 +223,11 @@ interface ReceiptModel {
   barcode: string;
 }
 
+function hasSimulatorSignature(sale: ReceiptSale): boolean {
+  if (sale.tims?.status === 'signed' && !sale.tims.simulated) return false;
+  return Boolean((sale.etims?.simulated && sale.etims.status === 'signed') || (sale.tims?.simulated && sale.tims.status === 'signed'));
+}
+
 function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptions): ReceiptModel {
   const s = opts.settings ?? mergeReceipt(tenant.settings?.receipt);
   const cur = tenant.settings?.currency ?? 'KES';
@@ -233,7 +238,8 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   if (s.show.branch && opts.branchName) meta.push(['Branch', opts.branchName]);
   if (s.show.till && opts.tillName) meta.push(['Till', opts.tillName]);
   if (s.show.cashier && opts.cashierName) meta.push(['Served by', opts.cashierName]);
-  if (s.show.customer && opts.customer) meta.push(['Customer', [opts.customer.name, opts.customer.phone ? maskReceiptPhone(opts.customer.phone) : ''].filter(Boolean).join(' · ')]);
+  const receiptCustomer = opts.customer ?? (sale.customerName ? { name: sale.customerName } : null);
+  if ((s.show.customer || sale.priceList === 'wholesale') && receiptCustomer) meta.push(['Customer', [receiptCustomer.name, receiptCustomer.phone ? maskReceiptPhone(receiptCustomer.phone) : ''].filter(Boolean).join(' · ')]);
 
   const items = sale.lines.map((l) => ({
     name: l.name ?? '', sku: s.show.sku ? (l.sku ?? '') : '', one: l.qty === 1, qty: `${qtyText(l.qty)}${l.unitCode ? ` ${l.unitCode}` : ''}`,
@@ -294,7 +300,9 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     savings: s.show.savings && saved > 0 ? `You saved ${m(saved)} today!` : '',
     loyalty,
     customerBalance: s.show.customer && opts.customer ? m(opts.customer.balanceCents ?? 0) : '',
-    qrUrl: sale.tims?.status === 'signed' && !sale.tims.simulated && s.show.qr && sale.tims.qrUrl
+    qrUrl: hasSimulatorSignature(sale)
+      ? simulatorInvoiceCheckUrl(tenant, sale)
+      : sale.tims?.status === 'signed' && !sale.tims.simulated && s.show.qr && sale.tims.qrUrl
       ? sale.tims.qrUrl
       : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed'
       ? (s.show.qr && sale.etims.digitaxOfflineUrl ? sale.etims.digitaxOfflineUrl : '')
@@ -304,6 +312,19 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
     footer: tenant.settings?.receiptFooter ?? '',
     barcode: s.show.barcode && /^[\x20-\x7e]+$/.test(displayNumber) ? displayNumber : '',
   };
+}
+
+/** Simulator QR codes carry this receipt's invoice number, never a shared uploaded bitmap. */
+function simulatorInvoiceCheckUrl(tenant: ReceiptTenant, sale: ReceiptSale): string {
+  const e = sale.etims;
+  const t = sale.tims;
+  const saved = String(e?.cuInvoiceNo ?? t?.cuInvoiceNo ?? '');
+  if (/^\d{19}$/.test(saved)) return kraInvoiceCheckUrl(saved);
+  const serial = String(e?.cuSerial ?? e?.sdcId ?? t?.cuSerial ?? tenant.settings?.simulatorReceiptSerialNumber ?? 'KRACU0100000001')
+    .replace(/\D/g, '').padStart(10, '0').slice(-10);
+  const sequence = String(e?.invcNo ?? e?.rcptNo ?? t?.invcNo ?? t?.rcptNo ?? 1)
+    .replace(/\D/g, '').padStart(9, '0').slice(-9);
+  return kraInvoiceCheckUrl(`${serial}${sequence}`);
 }
 
 // ---------- text (and thermal) ----------
@@ -420,10 +441,10 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
     if (l.bold) b.bold(false);
   }
   b.line().align('center');
-  if (sale.etims?.simulated && !(sale.tims?.status === 'signed' && !sale.tims.simulated) && opts.simulatorQrDataUri) {
-    const raster = simulatorQrRaster(opts.simulatorQrDataUri);
-    if (raster) b.align('center').raster(raster.width, raster.height, raster.data).line().line('').line();
-  } else if (model.qrUrl) b.qr(model.qrUrl, 3).line();
+  if (model.qrUrl) {
+    b.qr(model.qrUrl, 3).line();
+    if (hasSimulatorSignature(sale)) b.bold(true).line('SIMULATOR').bold(false);
+  }
   if (model.footer) wrapText(model.footer, width).forEach((l) => b.line(l));
   if (model.barcode) b.barcode(model.barcode).line();
   if (model.s.show.poweredBy) b.line('Powered by Afey POS');
@@ -537,13 +558,11 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   const rule = '<div class="rule"></div>';
   const signedFiscalReceipt = (sale.etims?.status === 'signed' && !sale.etims.simulated) || (sale.tims?.status === 'signed' && !sale.tims.simulated);
   let qrSvg = '';
-  if (sale.etims?.simulated && !(sale.tims?.status === 'signed' && !sale.tims.simulated) && opts.simulatorQrDataUri) {
-    qrSvg = `<div class="qr simulated-qr"><img src="${opts.simulatorQrDataUri}" alt="Simulated QR code"><div class="small"></div></div>`;
-  } else if (model.qrUrl) {
+  if (model.qrUrl) {
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    const qrCaption = sale.etims?.simulated || sale.tims?.simulated ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
+    const qrCaption = hasSimulatorSignature(sale) ? 'SIMULATOR' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
     qrSvg = `<div class="qr${signedFiscalReceipt ? ' fiscal-qr' : ''}">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';
@@ -675,71 +694,6 @@ function logoDataUri(tenant: ReceiptTenant): string | null {
   }
 }
 
-function simulatorQrDataUri(tenant: ReceiptTenant): string | null {
-  const id = tenant.settings?.simulatorReceiptQrFileId;
-  if (!id || !tenant._id) return null;
-  const file = tenantFilePath(String(tenant._id), id);
-  if (!file || path.extname(file) !== '.png') return null;
-  try {
-    return `data:image/png;base64,${fs.readFileSync(file).toString('base64')}`;
-  } catch {
-    return null;
-  }
-}
-
-/** Decode the PNG produced by the settings image uploader and pack it for ESC/POS raster printing. */
-function simulatorQrRaster(dataUri: string): { width: number; height: number; data: Buffer } | null {
-  try {
-    const base64 = dataUri.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/)?.[1];
-    if (!base64) return null;
-    const png = Buffer.from(base64, 'base64');
-    if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return null;
-    let width = 0, height = 0, bitDepth = 0, colorType = 0;
-    const compressed: Buffer[] = [];
-    for (let offset = 8; offset + 12 <= png.length;) {
-      const length = png.readUInt32BE(offset);
-      const type = png.toString('ascii', offset + 4, offset + 8);
-      const chunk = png.subarray(offset + 8, offset + 8 + length);
-      if (offset + 12 + length > png.length) return null;
-      if (type === 'IHDR') { width = chunk.readUInt32BE(0); height = chunk.readUInt32BE(4); bitDepth = chunk[8]!; colorType = chunk[9]!; }
-      if (type === 'IDAT') compressed.push(chunk);
-      if (type === 'IEND') break;
-      offset += length + 12;
-    }
-    const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : colorType === 4 ? 2 : 0;
-    if (!width || !height || width * height > 4_000_000 || bitDepth !== 8 || !channels) return null;
-    const stride = width * channels;
-    const raw = zlib.inflateSync(Buffer.concat(compressed));
-    if (raw.length < (stride + 1) * height) return null;
-    const pixels = Buffer.alloc(stride * height);
-    const paeth = (a: number, b: number, c: number) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
-    for (let y = 0; y < height; y++) {
-      const source = y * (stride + 1), filter = raw[source]!;
-      for (let x = 0; x < stride; x++) {
-        const value = raw[source + 1 + x]!, left = x >= channels ? pixels[y * stride + x - channels]! : 0;
-        const up = y ? pixels[(y - 1) * stride + x]! : 0, upperLeft = y && x >= channels ? pixels[(y - 1) * stride + x - channels]! : 0;
-        const predictor = filter === 1 ? left : filter === 2 ? up : filter === 3 ? Math.floor((left + up) / 2) : filter === 4 ? paeth(left, up, upperLeft) : 0;
-        pixels[y * stride + x] = (value + predictor) & 255;
-      }
-    }
-    const outWidth = Math.min(width, 160), outHeight = Math.max(1, Math.round(height * outWidth / width));
-    const rowBytes = Math.ceil(outWidth / 8), packed = Buffer.alloc(rowBytes * outHeight, 0);
-    for (let y = 0; y < outHeight; y++) for (let x = 0; x < outWidth; x++) {
-      const sx = Math.min(width - 1, Math.floor(x * width / outWidth)), sy = Math.min(height - 1, Math.floor(y * height / outHeight)), i = sy * stride + sx * channels;
-      const red = pixels[i]!, green = channels > 1 ? pixels[i + 1]! : red, blue = channels > 2 ? pixels[i + 2]! : red;
-      const alpha = channels === 4 ? pixels[i + 3]! : 255;
-      const luminance = (red * 299 + green * 587 + blue * 114) / 1000 * alpha / 255 + 255 * (255 - alpha) / 255;
-      if (luminance < 170) {
-        const index = y * rowBytes + (x >> 3);
-        packed[index] = packed[index]! | (0x80 >> (x & 7));
-      }
-    }
-    return { width: outWidth, height: outHeight, data: packed };
-  } catch {
-    return null;
-  }
-}
-
 /** Names of the cashier, till, branch and customer printed on a receipt (inside the tenant context). */
 export async function receiptContext(tenant: ReceiptTenant, sale: { cashierId?: unknown; tillId?: unknown; branchId?: unknown; customerId?: unknown }, userId?: unknown): Promise<ReceiptOptions> {
   const [user, till, branch, customer] = await Promise.all([
@@ -754,7 +708,6 @@ export async function receiptContext(tenant: ReceiptTenant, sale: { cashierId?: 
     branchName: branch?.name,
     customer: customer ? { name: customer.name, phone: customer.phone, points: customer.loyaltyPoints } : null,
     logoDataUri: logoDataUri(tenant),
-    simulatorQrDataUri: simulatorQrDataUri(tenant),
   };
 }
 

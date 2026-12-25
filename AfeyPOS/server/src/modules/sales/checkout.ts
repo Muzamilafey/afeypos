@@ -505,6 +505,7 @@ async function checkoutTx(req: Request, input: CheckoutInput) {
       shiftId: shift?._id,
       cashierId: userId,
       customerId: customer?._id,
+      customerName: customer?.name ?? cashierOrder?.customerName ?? undefined,
       salesRepId: repId,
       priceList,
       lines: saleLines,
