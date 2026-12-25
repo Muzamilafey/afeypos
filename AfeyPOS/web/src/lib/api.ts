@@ -27,6 +27,12 @@ type Scope = 'tenant';
 const tokens: Record<Scope, string | null> = { tenant: null };
 const refreshing: Partial<Record<Scope, Promise<boolean>>> = {};
 let onSessionExpired: ((scope: Scope) => void) | null = null;
+let integrationPin: string | null = null;
+
+/** Applies the short-lived in-memory PIN to integration-management API calls. */
+export function setIntegrationPin(pin: string | null) {
+  integrationPin = pin;
+}
 
 export function setAccessToken(token: string | null, scope: Scope = 'tenant') {
   tokens[scope] = token;
@@ -43,6 +49,12 @@ function headers(extra: Record<string, string> = {}, scope: Scope): Record<strin
   const t = tokens[scope];
   if (t) h.Authorization = `Bearer ${t}`;
   return h;
+}
+
+function needsIntegrationPin(path: string) {
+  return path.startsWith('/settings/integrations') || path.startsWith('/settings/notifications/') || path.startsWith('/settings/etims/tremol/')
+    || path === '/etims/etr/detect' || path === '/etims/item-classes/refresh' || path === '/etims/retry' || path === '/etims/items/register-all'
+    || path.startsWith('/fiscal/') || path.startsWith('/tims/reports/') || path === '/tims/retry' || /^\/tims\/transactions\/[^/]+\/[^/]+\/reconcile$/.test(path);
 }
 
 async function refresh(scope: Scope): Promise<boolean> {
@@ -86,7 +98,7 @@ export async function api<T = any>(path: string, opts: RequestOptions = {}): Pro
     fetch(base + path + qs, {
       method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
       credentials: 'include',
-      headers: headers({ ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}), ...opts.headers }, scope),
+      headers: headers({ ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}), ...(integrationPin && needsIntegrationPin(path) ? { 'X-Integration-Pin': integrationPin } : {}), ...opts.headers }, scope),
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
     });

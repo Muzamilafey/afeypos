@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { Types } from 'mongoose';
 import { Branch, FiscalDeviceState, FiscalTransaction, IntegrationConfig, Sale, SaleReturn, Till, User } from '../../models/index.js';
 import { idParam, objectId, parse } from '../../http/validate.js';
-import { requirePermission } from '../../http/auth.js';
+import { requireIntegrationPin, requirePermission } from '../../http/auth.js';
 import { badRequest, notFound, unprocessable } from '../../lib/errors.js';
 import { audit, auditOrigin } from '../../lib/audit.js';
 import { enqueue } from '../../jobs/queue.js';
@@ -50,7 +50,7 @@ async function queueCounts() {
   return bySystem;
 }
 
-router.get('/fiscal/devices', VIEW, async (_req, res) => {
+router.get('/fiscal/devices', VIEW, requireIntegrationPin, async (_req, res) => {
   const [configs, states, counts] = await Promise.all([IntegrationConfig.find({ kind: { $in: ['etims', 'tims'] } }).sort({ createdAt: 1 }), FiscalDeviceState.find({}).lean(), queueCounts()]);
   // Two servers numbering invoices for one device would clash at KRA: warn.
   const origins = await FiscalTransaction.aggregate([{ $match: { operation: { $in: ['invoice', 'credit_note'] } } }, { $group: { _id: '$configId', origins: { $addToSet: '$origin' } } }]);
@@ -98,7 +98,7 @@ router.get('/fiscal/devices', VIEW, async (_req, res) => {
 });
 
 /** Test connection: never sends a fiscal invoice. */
-router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
+router.post('/fiscal/devices/:id/test', MANAGE, requireIntegrationPin, async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: { $in: ['etims', 'tims'] } });
   if (!cfg) throw notFound('Fiscal device');
   const adapter = fiscalAdapter(cfg);
@@ -150,7 +150,7 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
-router.get('/fiscal/filter-options', VIEW, async (req, res) => {
+router.get('/fiscal/filter-options', VIEW, requireIntegrationPin, async (req, res) => {
   const visibleBranches = req.auth!.branchIds.length ? { _id: { $in: req.auth!.branchIds } } : {};
   const visibleTills = req.auth!.branchIds.length ? { branchId: { $in: req.auth!.branchIds } } : {};
   const fiscalOnly = { 'etims.status': { $exists: true }, ...(req.auth!.branchIds.length ? { branchId: { $in: req.auth!.branchIds } } : {}) };
@@ -177,7 +177,7 @@ function statusFilter(s?: string) {
 }
 
 /** The fiscal transaction monitor: sales and credit notes with their fiscal state. */
-router.get('/fiscal/transactions', VIEW, async (req, res) => {
+router.get('/fiscal/transactions', VIEW, requireIntegrationPin, async (req, res) => {
   const q = parse(listQuery, req.query);
   const p = q.from || q.to ? period(req) : null;
   const rows: any[] = [];
@@ -230,7 +230,7 @@ async function loadDoc(kind: 'sale' | 'return', id: Types.ObjectId) {
 }
 
 /** One document: its fiscal state and every attempt, with what was sent and what came back. */
-router.get('/fiscal/transactions/:kind/:id', VIEW, async (req, res) => {
+router.get('/fiscal/transactions/:kind/:id', VIEW, requireIntegrationPin, async (req, res) => {
   const kind = z.enum(['sale', 'return']).parse(req.params.kind);
   const doc = await loadDoc(kind, idParam(req.params.id));
   const cfg = await IntegrationConfig.findById(doc.etims.configId);
@@ -259,7 +259,7 @@ const reconcileBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('mark_failed'), note: z.string().trim().min(5).max(500) }),
 ]);
 
-router.post('/fiscal/transactions/:kind/:id/reconcile', MANAGE, async (req, res) => {
+router.post('/fiscal/transactions/:kind/:id/reconcile', MANAGE, requireIntegrationPin, async (req, res) => {
   const kind = z.enum(['sale', 'return']).parse(req.params.kind);
   const body = parse(reconcileBody, req.body);
   const doc = await loadDoc(kind, idParam(req.params.id));
@@ -302,7 +302,7 @@ router.post('/fiscal/transactions/:kind/:id/reconcile', MANAGE, async (req, res)
 });
 
 /** The raw fiscal log (every attempt, status query, test and reconciliation). */
-router.get('/fiscal/log', VIEW, async (req, res) => {
+router.get('/fiscal/log', VIEW, requireIntegrationPin, async (req, res) => {
   const q = parse(z.object({ configId: objectId.optional(), operation: z.string().max(20).optional(), ok: z.enum(['true', 'false']).optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }), req.query);
   const m: Record<string, unknown> = {};
   if (q.configId) m.configId = q.configId;
@@ -313,7 +313,7 @@ router.get('/fiscal/log', VIEW, async (req, res) => {
 });
 
 /** Fiscal report for a period: what was fiscalized, what was not, VAT by tax type, device reliability, reconciliation. */
-router.get('/fiscal/reports', VIEW, async (req: Request, res) => {
+router.get('/fiscal/reports', VIEW, requireIntegrationPin, async (req: Request, res) => {
   const p = period(req);
   const branch = p.branchIds ? { branchId: { $in: p.branchIds } } : {};
   const saleM = { completedAt: { $gte: p.start, $lt: p.end }, ...branch };

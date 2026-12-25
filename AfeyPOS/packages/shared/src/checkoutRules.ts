@@ -57,6 +57,8 @@ export interface CheckoutRules {
     cashierDeskAtWholesale: boolean;
     /** Require all checkout sales to be sent to the cashier desk for payment. */
     cashierDeskAtTill: boolean;
+    /** How orders sent to the cashier desk are handled: saved as a record or printed as a work ticket. */
+    cashierOrderMode: 'record' | 'print';
     /** Switching a sale to wholesale needs a supervisor's approval (sales.price.override). */
     wholesaleNeedsApproval: boolean;
     /** Products with a "wholesale from quantity" get the wholesale price on a line reaching that quantity. Off: retail only. */
@@ -139,7 +141,7 @@ export const CHECKOUT_RULE_DEFAULTS: CheckoutRules = {
   discounts: { allowed: true, lineLimitBp: 1000, saleLimitBp: 1000, universalLimitBp: 10000, maxAmountCents: 0 },
   shifts: { required: true, minOpeningFloatCents: 0, blindClose: false, closeNeedsApproval: false, maxCashInDrawerCents: 0, oneOpenShiftPerCashier: true },
   mpesa: { watchTillPayments: true, autoComplete: true },
-  pricing: { wholesaleAtTill: false, cashierDeskAtWholesale: false, cashierDeskAtTill: false, wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
+  pricing: { wholesaleAtTill: false, cashierDeskAtWholesale: false, cashierDeskAtTill: false, cashierOrderMode: 'record', wholesaleNeedsApproval: false, wholesaleByQuantity: true, roundToWholeShilling: false },
   kra: { waitSeconds: 0, printUnsigned: true },
   security: { lockAfterMinutes: 0 },
   transfers: { approvalRequired: false },
@@ -188,6 +190,7 @@ export function mergeCheckoutRules(saved: unknown, legacy: { requireOpenShift?: 
       wholesaleAtTill: bool(s.pricing?.wholesaleAtTill, d.pricing.wholesaleAtTill),
       cashierDeskAtWholesale: bool(s.pricing?.cashierDeskAtWholesale, d.pricing.cashierDeskAtWholesale),
       cashierDeskAtTill: bool(s.pricing?.cashierDeskAtTill, d.pricing.cashierDeskAtTill),
+      cashierOrderMode: s.pricing?.cashierOrderMode === 'print' ? 'print' : 'record',
       wholesaleNeedsApproval: bool(s.pricing?.wholesaleNeedsApproval, d.pricing.wholesaleNeedsApproval),
       wholesaleByQuantity: bool(s.pricing?.wholesaleByQuantity, d.pricing.wholesaleByQuantity),
       roundToWholeShilling: bool(s.pricing?.roundToWholeShilling, d.pricing.roundToWholeShilling),

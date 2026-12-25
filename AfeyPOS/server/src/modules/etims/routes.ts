@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { IntegrationConfig, Product, Sale, SaleReturn, Till } from '../../models/index.js';
 import { idParam, objectId, parse } from '../../http/validate.js';
-import { requirePermission } from '../../http/auth.js';
+import { requireIntegrationPin, requirePermission } from '../../http/auth.js';
 import { AppError, notFound } from '../../lib/errors.js';
 import { env } from '../../config/env.js';
 import { detectEtr } from './detect.js';
@@ -20,7 +20,7 @@ const router = Router();
 router.use(fiscalRoutes);
 
 /** Device initialisation: KRA returns the SCU id, MRC number and the communication key used on every call. */
-router.post('/settings/integrations/:id/etims/initialize', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/integrations/:id/etims/initialize', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'etims' });
   if (!cfg) throw notFound('eTIMS configuration');
   if (cfg.provider === 'etr') throw new AppError(501, 'TIMS_ADAPTER_UNAVAILABLE', 'This legacy ETR configuration belongs to TIMS. No approved manufacturer adapter is installed, so no device or fiscal request was sent.');
@@ -62,13 +62,13 @@ router.post('/settings/integrations/:id/etims/initialize', requirePermission('in
  * "Find ETR on this computer": ETR programs, the local addresses they answer on, inbox/outbox folders and the
  * device among USB / COM ports, for the owner to pick. Only on the computer the device can be plugged into.
  */
-router.get('/etims/etr/detect', requirePermission('integrations.manage'), async (_req, res) => {
+router.get('/etims/etr/detect', requirePermission('integrations.manage'), requireIntegrationPin, async (_req, res) => {
   if (env().DEPLOYMENT_MODE === 'hq') throw new AppError(409, 'ETR_ON_SHOP_COMPUTER', 'This is the online head office: an ETR device is plugged into the shop computer. Open Afey POS on the shop computer (the branch server) to find it.');
   res.json({ data: await detectEtr() });
 });
 
 /** The KRA ETR devices this till may sign with, so it can be chosen when a shop has more than one. */
-router.post('/settings/etims/tremol/finddevice', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/etims/tremol/finddevice', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   if (env().DEPLOYMENT_MODE === 'hq') throw new AppError(409, 'ETR_ON_SHOP_COMPUTER', 'Find the Tremol device from the shop computer running ZFPLabServer.');
   const body = parse(z.object({ url: z.string().trim().url().max(200).optional() }), req.body);
   const answer = await new TremolZfpClient({ url: body.url || 'http://127.0.0.1:4444' }).findDevice();
@@ -107,7 +107,7 @@ router.get('/etims/item-classes', requirePermission('products.read'), async (_re
 });
 
 /** Manually refresh code lists from each initialized OSCU/VSCU using the VSCU spec's lastReqDt cursor. */
-router.post('/etims/item-classes/refresh', requirePermission('integrations.manage'), async (_req, res) => {
+router.post('/etims/item-classes/refresh', requirePermission('integrations.manage'), requireIntegrationPin, async (_req, res) => {
   const configs = await IntegrationConfig.find({ kind: 'etims', enabled: true, provider: { $in: ['oscu', 'vscu'] } });
   const warnings: string[] = [];
   let refreshed = 0;
@@ -185,7 +185,7 @@ router.get('/etims/status', requirePermission('reports.financial'), async (_req,
 });
 
 /** Re-submit a failed invoice (after fixing e.g. an item classification). */
-router.post('/etims/retry', requirePermission('reports.financial'), async (req, res) => {
+router.post('/etims/retry', requirePermission('reports.financial'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({ kind: z.enum(['sale', 'return']), id: objectId }), req.body);
   const model = body.kind === 'sale' ? Sale : SaleReturn;
   // An invoice that may already be recorded is not simply resent: it goes through reconciliation.
@@ -211,7 +211,7 @@ router.post('/etims/retry', requirePermission('reports.financial'), async (req, 
 });
 
 /** Register every active product as an eTIMS item (first setup, or after adding a device). */
-router.post('/etims/items/register-all', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/etims/items/register-all', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const ids = await Product.find({ active: true }, { _id: 1 }).lean();
   for (const p of ids) await queueItemRegistration(p._id, req.capabilities!);
   res.json({ data: { queued: ids.length } });

@@ -125,7 +125,7 @@ export function etimsLines(sale: ReceiptSale, width: number, simulatorSerialNumb
       'Control Unit Info',
       ...wrap(' Serial No.: ', simulatorSerialNumber?.trim() || e.sdcId || ''),
       ...wrap(' Invoice No.: ', String(e.invcNo ?? '')),
-      ...wrap(' Receipt No.: ', String(e.rcptNo ?? '')),
+      // ...wrap(' Receipt No.: ', String(e.rcptNo ?? '')),
       ...wrap(' signature: ', e.rcptSign ?? ''),
       ...(e.sdcDateTime ? [pad(' date', etimsTime(e.sdcDateTime), width)] : []),
     ];

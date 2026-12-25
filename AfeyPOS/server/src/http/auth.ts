@@ -1,4 +1,6 @@
 import type { Request, RequestHandler } from 'express';
+import { timingSafeEqual } from 'node:crypto';
+import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { Types } from 'mongoose';
 import type { ModuleKey, Permission } from '@afeypos/shared';
@@ -18,6 +20,7 @@ export interface AccessClaims {
 }
 
 const ISSUER = 'afeypos';
+const INTEGRATION_SETTINGS_PIN = '132126';
 
 export function signAccessToken(claims: AccessClaims): string {
   return jwt.sign(claims, env().JWT_ACCESS_SECRET, { algorithm: 'HS256', expiresIn: env().JWT_ACCESS_TTL_SECONDS, issuer: ISSUER, audience: claims.typ });
@@ -110,6 +113,21 @@ export function requireRole(...roles: string[]): RequestHandler {
     next();
   }, `role:${roles.join('|')}`);
 }
+
+/** A second server-side lock for integration configuration and fiscal-device administration. */
+const integrationPinAttempts = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
+export const requireIntegrationPin: RequestHandler = markGuard((req, res, next) => {
+  const supplied = Buffer.from(req.get('x-integration-pin') ?? '', 'utf8');
+  const expected = Buffer.from(INTEGRATION_SETTINGS_PIN, 'utf8');
+  if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) {
+    next();
+    return;
+  }
+  integrationPinAttempts(req, res, (err) => {
+    if (err) return next(err);
+    next(forbidden('Integration settings are locked. Enter the developer PIN to continue.'));
+  });
+}, 'integration-pin');
 
 /**
  * Any signed-in user may use the route (their own account, or data every staff member needs). Must be stated

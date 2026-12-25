@@ -7,7 +7,7 @@ import {
   AuditLog, Branch, Counter, IntegrationConfig, NotificationLog, NotificationTemplate, Tenant, Till, User, Warehouse, RepairTicket, Shift,
 } from '../../models/index.js';
 import { idParam, objectId, pagination, parse, positiveCents } from '../../http/validate.js';
-import { requireModule, requirePermission, signedIn } from '../../http/auth.js';
+import { requireIntegrationPin, requireModule, requirePermission, signedIn } from '../../http/auth.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit, auditSignature, auditSigningText } from '../../lib/audit.js';
 import { hashPassword, pinLookupHash, verifyPassword } from '../../lib/crypto.js';
@@ -213,7 +213,7 @@ const rulesSchema = z.object({
   discounts: z.object({ allowed: z.boolean(), lineLimitBp: bp, saleLimitBp: bp, universalLimitBp: bp, maxAmountCents: positiveCents }).partial(),
   shifts: z.object({ required: z.boolean(), minOpeningFloatCents: positiveCents, blindClose: z.boolean(), closeNeedsApproval: z.boolean(), maxCashInDrawerCents: positiveCents, oneOpenShiftPerCashier: z.boolean() }).partial(),
   mpesa: z.object({ watchTillPayments: z.boolean(), autoComplete: z.boolean() }).partial(),
-  pricing: z.object({ wholesaleAtTill: z.boolean(), cashierDeskAtWholesale: z.boolean(), cashierDeskAtTill: z.boolean(), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
+  pricing: z.object({ wholesaleAtTill: z.boolean(), cashierDeskAtWholesale: z.boolean(), cashierDeskAtTill: z.boolean(), cashierOrderMode: z.enum(['record', 'print']), wholesaleNeedsApproval: z.boolean(), wholesaleByQuantity: z.boolean(), roundToWholeShilling: z.boolean() }).partial(),
   kra: z.object({ waitSeconds: z.number().int().min(0).max(120), printUnsigned: z.boolean() }).partial(),
   security: z.object({ lockAfterMinutes: z.number().int().min(0).max(240) }).partial(),
   display: z.object({ productGrid: z.boolean() }).partial(),
@@ -569,7 +569,7 @@ async function assertNoOpenTimsDocuments(configId: Types.ObjectId) {
   if (sales + returns) throw new AppError(409, 'TIMS_DOCUMENTS_PENDING', 'Resolve or reconcile invoices assigned to this TIMS control unit before disabling or replacing it.');
 }
 
-router.get('/settings/integrations', requirePermission('integrations.manage'), async (req, res) => {
+router.get('/settings/integrations', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const rows = await IntegrationConfig.find({}).sort({ kind: 1, createdAt: 1 });
   const t = await runAsPlatform(() => Tenant.findById(req.tenant!._id).lean());
   res.json({
@@ -579,7 +579,7 @@ router.get('/settings/integrations', requirePermission('integrations.manage'), a
   });
 });
 
-router.post('/settings/integrations', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/integrations', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(integrationSchema, req.body);
   // Device readback is written only by the fiscal handshake endpoint, never by a settings form.
   delete body.settings.lastDeviceVatRates;
@@ -635,7 +635,7 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
   res.status(201).json({ data: presentConfig(cfg) });
 });
 
-router.patch('/settings/integrations/:id', requirePermission('integrations.manage'), async (req, res) => {
+router.patch('/settings/integrations/:id', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(integrationSchema.partial().omit({ kind: true }), req.body);
   // Preserve the server's last verified CU readback when the form submits its full settings object.
   if (body.settings) delete body.settings.lastDeviceVatRates;
@@ -726,7 +726,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
  * keys with it and is only for owners and administrators; payments already taken keep working, as each one
  * remembers what it was paid into.
  */
-router.delete('/settings/integrations/:id', requirePermission('integrations.manage'), async (req, res) => {
+router.delete('/settings/integrations/:id', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const id = idParam(req.params.id);
   if (req.query.remove === 'true') {
     if (!req.auth!.roles.includes('tenant_owner') && !req.auth!.roles.includes('business_admin')) throw forbidden('Only owners and administrators can remove an integration');
@@ -755,7 +755,7 @@ router.delete('/settings/integrations/:id', requirePermission('integrations.mana
 });
 
 /** Test connection: verifies credentials (and optionally sends a test message). */
-router.post('/settings/integrations/:id/test', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/integrations/:id/test', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({ to: z.string().max(120).optional() }), req.body ?? {});
   const cfg = await IntegrationConfig.findById(idParam(req.params.id));
   if (!cfg) throw notFound('Integration');
@@ -879,7 +879,7 @@ async function c2bPlan(req: any, cfg: InstanceType<typeof IntegrationConfig>, sh
   return { tenant: t!, shortCode, confirmationUrl: urls.c2bConfirmation, validationUrl: urls.c2bValidation, problems, blocking };
 }
 
-router.get('/settings/integrations/:id/register-c2b', requirePermission('integrations.manage'), async (req, res) => {
+router.get('/settings/integrations/:id/register-c2b', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'mpesa' });
   if (!cfg) throw notFound('Integration');
   const { tenant: _t, ...plan } = await c2bPlan(req, cfg);
@@ -887,7 +887,7 @@ router.get('/settings/integrations/:id/register-c2b', requirePermission('integra
 });
 
 /** Registers this business's C2B confirmation and validation URLs with Safaricom for the short code. */
-router.post('/settings/integrations/:id/register-c2b', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/integrations/:id/register-c2b', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({ shortCode: z.string().trim().regex(/^\d{5,7}$/, 'Short codes are 5-7 digits').optional() }), req.body ?? {});
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'mpesa' });
   if (!cfg) throw notFound('Integration');
@@ -919,7 +919,7 @@ router.post('/settings/integrations/:id/register-c2b', requirePermission('integr
  * Proves C2B end to end. Sandbox: Safaricom sends a test payment to the registered URLs. Simulator: the same
  * confirmation is processed directly. Live accounts cannot simulate: pay KES 1 to the Paybill/Till instead.
  */
-router.post('/settings/integrations/:id/test-c2b', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/settings/integrations/:id/test-c2b', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({ amount: z.number().int().min(1).max(1000).default(1), phone: z.string().regex(/^2547\d{8}$|^2541\d{8}$/).default('254708374149') }), req.body ?? {});
   const cfg = await IntegrationConfig.findOne({ _id: idParam(req.params.id), kind: 'mpesa' });
   if (!cfg) throw notFound('Integration');
@@ -942,11 +942,11 @@ router.post('/settings/integrations/:id/test-c2b', requirePermission('integratio
 });
 
 // ---------- notification templates & logs ----------
-router.get('/settings/notifications/templates', requirePermission('integrations.manage'), async (_req, res) => {
+router.get('/settings/notifications/templates', requirePermission('integrations.manage'), requireIntegrationPin, async (_req, res) => {
   const overrides = await NotificationTemplate.find({}).lean();
   res.json({ data: { defaults: DEFAULT_TEMPLATES, overrides } });
 });
-router.put('/settings/notifications/templates', requirePermission('integrations.manage'), async (req, res) => {
+router.put('/settings/notifications/templates', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({
     key: z.enum(Object.keys(DEFAULT_TEMPLATES) as [string, ...string[]]), channel: z.enum(['sms', 'email', 'whatsapp']),
     subject: z.string().max(200).optional(), body: z.string().max(5000).default(''),
@@ -959,7 +959,7 @@ router.put('/settings/notifications/templates', requirePermission('integrations.
   const t = await NotificationTemplate.findOneAndUpdate({ key: body.key, channel: body.channel }, { $set: { subject: body.subject, body: body.body, templateName: body.templateName, language: body.language ?? 'en_US', parameterKeys: body.parameterKeys } }, { upsert: true, new: true });
   res.json({ data: t });
 });
-router.get('/settings/notifications/logs', requirePermission('integrations.manage'), async (req, res) => {
+router.get('/settings/notifications/logs', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const q = parse(pagination.extend({ status: z.string().optional(), channel: z.string().optional() }), req.query);
   const filter: Record<string, unknown> = { tenantId: req.tenant!._id };
   if (q.status) filter.status = q.status;

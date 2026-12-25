@@ -1,11 +1,44 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import type { ModuleKey, Permission } from '@afeypos/shared';
 import { useAuth } from './lib/auth';
+import { api, setIntegrationPin } from './lib/api';
 import { AppShell } from './layouts/AppShell';
-import { Loading, EmptyState } from './components/ui';
+import { Button, Card, EmptyState, Field, Input, Loading } from './components/ui';
 
 const lazyNamed = (load: () => Promise<any>, name: string) => lazy(async () => ({ default: (await load())[name] as ComponentType<any> }));
+
+function IntegrationPinGate({ checkPath, children }: { checkPath: string; children: ReactNode }) {
+  const [pin, setPin] = useState('');
+  const [unlocked, setUnlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => setIntegrationPin(null), []);
+  const unlock = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api(checkPath, { headers: { 'X-Integration-Pin': pin } });
+      setIntegrationPin(pin);
+      setUnlocked(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'PIN verification failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (unlocked) return <>{children}</>;
+  return <div className="mx-auto mt-12 max-w-md px-4">
+    <Card title="Integrations locked">
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void unlock(); }}>
+        <p className="text-sm text-ink-600">Enter the developer PIN to open integration settings.</p>
+        <Field label="Developer PIN"><Input type="password" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} autoFocus /></Field>
+        {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
+        <Button type="submit" loading={busy} disabled={pin.length !== 6}>Unlock integrations</Button>
+      </form>
+    </Card>
+  </div>;
+}
 const ForgotPasswordPage = lazyNamed(() => import('./pages/Auth'), 'ForgotPasswordPage');
 const LoginPage = lazyNamed(() => import('./pages/Auth'), 'LoginPage');
 const SetupPage = lazyNamed(() => import('./pages/Auth'), 'SetupPage');
@@ -187,7 +220,7 @@ export function App() {
         <Route path="hr/settings" element={<Gate perm="settings.manage" module="hr"><HROperationsPage feature="settings" /></Gate>} />
         <Route path="hr/reports" element={<Gate perm="hr.manage" module="hr"><HRReportsPage /></Gate>} />
         <Route path="hr/devices" element={<Gate perm="hardware.manage" module="hr"><BiometricDevicesPage /></Gate>} />
-        <Route path="etims" element={<Gate perm="reports.financial" module="etims"><EtimsPage /></Gate>} />
+        <Route path="etims" element={<Gate perm="reports.financial" module="etims"><IntegrationPinGate checkPath="/fiscal/devices"><EtimsPage /></IntegrationPinGate></Gate>} />
         <Route path="audit" element={<Gate perm="audit.read"><AuditPage /></Gate>} />
         <Route path="settings" element={<Gate perm="settings.manage"><BusinessSettingsPage /></Gate>} />
         <Route path="settings/software-updates" element={<Gate perm="settings.manage"><SoftwareUpdatesPage /></Gate>} />
@@ -202,12 +235,12 @@ export function App() {
         <Route path="settings/roles" element={<Gate perm="users.manage"><RolesPage /></Gate>} />
         <Route path="settings/locations" element={<Gate perm="branches.manage"><LocationsPage /></Gate>} />
         <Route path="settings/sync" element={<Gate perm="settings.manage"><SyncPage /></Gate>} />
-        <Route path="settings/integrations" element={<Gate perm="integrations.manage"><IntegrationsPage /></Gate>} />
+        <Route path="settings/integrations" element={<Gate perm="integrations.manage"><IntegrationPinGate checkPath="/settings/integrations"><IntegrationsPage /></IntegrationPinGate></Gate>} />
         <Route path="settings/hardware" element={<Gate perm="hardware.manage"><HardwarePage /></Gate>} />
  <Route path="assistant" element={<Gate perm="assistant.use"><AssistantPage /></Gate>} />
         <Route path="settings/hardware/scales" element={<Gate perm="hardware.manage"><ScalesPage /></Gate>} />
         <Route path="settings/hardware/compatibility" element={<Gate perm="hardware.manage"><HardwareCentrePage /></Gate>} />
-        <Route path="settings/fiscal" element={<Gate perm="reports.financial" module="etims"><FiscalDevicesPage /></Gate>} />
+        <Route path="settings/fiscal" element={<Gate perm="reports.financial" module="etims"><IntegrationPinGate checkPath="/fiscal/devices"><FiscalDevicesPage /></IntegrationPinGate></Gate>} />
         <Route path="account" element={<AccountPage />} />
         <Route path="support" element={<SupportPage />} />
         <Route path="*" element={<EmptyState title="Page not found" />} />

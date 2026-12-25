@@ -119,7 +119,7 @@ router.post('/cashier-orders', requireModule('pos'), requirePermission('sales.cr
     taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0), status: 'sent', createdBy: req.auth!.userId,
   });
   await audit(req, { action: 'cashier_order.created', entity: 'SalesDocument', entityId: order._id, details: { number, totalCents: order.totalCents, customerName: order.customerName } });
-  res.status(201).json({ data: order });
+  res.status(201).json({ data: order, printWorkTicket: rules.pricing.cashierOrderMode === 'print' });
 });
 
 export const cashierDeskRoutes = router;

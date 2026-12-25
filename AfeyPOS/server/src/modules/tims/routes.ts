@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 import { IntegrationConfig, Sale, SaleReturn, Till } from '../../models/index.js';
-import { requirePermission, assertBranchAccess } from '../../http/auth.js';
+import { requireIntegrationPin, requirePermission, assertBranchAccess } from '../../http/auth.js';
 import { idParam, objectId, parse } from '../../http/validate.js';
 import { forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit } from '../../lib/audit.js';
@@ -14,7 +14,7 @@ import { timsDevicesForTill, retryTimsDocument, runTimsReport } from './service.
 
 const router = Router();
 
-router.post('/tims/reports/:type', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/tims/reports/:type', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const type = z.enum(['X', 'Z']).parse(String(req.params.type).toUpperCase());
   const body = parse(z.object({ configId: objectId }), req.body);
   const cfg = await IntegrationConfig.findOne({ _id: body.configId, kind: 'tims' }).lean();
@@ -110,7 +110,7 @@ router.get('/tims/transactions', requirePermission('reports.financial'), async (
   ].sort((a, b) => new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime()).slice(0, q.limit) });
 });
 
-router.post('/tims/retry', requirePermission('reports.financial'), async (req, res) => {
+router.post('/tims/retry', requirePermission('reports.financial'), requireIntegrationPin, async (req, res) => {
   const body = parse(z.object({ kind: z.enum(['sale', 'return']), id: objectId }), req.body);
   const doc: any = body.kind === 'sale'
     ? await Sale.findById(body.id).lean()
@@ -129,7 +129,7 @@ const reconcile = z.discriminatedUnion('action', [
   z.object({ action: z.literal('mark_failed'), note: z.string().trim().min(5).max(500) }),
 ]);
 
-router.post('/tims/transactions/:kind/:id/reconcile', requirePermission('integrations.manage'), async (req, res) => {
+router.post('/tims/transactions/:kind/:id/reconcile', requirePermission('integrations.manage'), requireIntegrationPin, async (req, res) => {
   const kind = z.enum(['sale', 'return']).parse(req.params.kind);
   const body = parse(reconcile, req.body);
   const id = idParam(req.params.id);
