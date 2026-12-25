@@ -55,6 +55,14 @@ export class EscPosBuilder {
       GS, 0x28, 0x6b, 3, 0, 49, 81, 48,
     ]);
   }
+  /** Monochrome raster image, MSB first, as supported by ESC/POS GS v 0 printers. */
+  raster(width: number, height: number, data: Buffer) {
+    const rowBytes = Math.ceil(width / 8);
+    if (width < 1 || height < 1 || data.length !== rowBytes * height) return this;
+    this.raw([GS, 0x76, 0x30, 0, rowBytes & 0xff, rowBytes >> 8, height & 0xff, height >> 8]);
+    this.chunks.push(data);
+    return this;
+  }
   build(): Buffer {
     return Buffer.concat(this.chunks);
   }

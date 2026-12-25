@@ -40,12 +40,16 @@ export const mimeFor = (id: string) => TYPES.find((t) => id.endsWith(t.ext))?.mi
 
 const router = Router();
 
-router.post('/files', requireAnyPermission('products.manage', 'hr.manage', 'suppliers.manage', 'expenses.manage'), async (req, res) => {
-  const body = parse(z.object({ base64: z.string().min(8).max(Math.ceil((MAX_BYTES * 4) / 3) + 8), purpose: z.enum(['product_image', 'attachment']).default('product_image') }), req.body);
+router.post('/files', requireAnyPermission('products.manage', 'hr.manage', 'suppliers.manage', 'expenses.manage', 'settings.manage'), async (req, res) => {
+  const body = parse(z.object({ base64: z.string().min(8).max(Math.ceil((MAX_BYTES * 4) / 3) + 8), purpose: z.enum(['product_image', 'attachment', 'simulated_receipt_qr']).default('product_image') }), req.body);
+  if (body.purpose === 'simulated_receipt_qr' && (!req.auth!.permissions.has('settings.manage') || !req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin'))) {
+    throw forbidden('Only owners and business administrators can upload a simulator receipt QR');
+  }
   const data = Buffer.from(body.base64, 'base64');
   if (data.length > MAX_BYTES) throw badRequest('File is larger than 3 MB');
   const type = TYPES.find((t) => t.magic.every((b, i) => data[i] === b));
   if (!type) throw badRequest('Only PNG, JPEG, WEBP images and PDF files are allowed');
+  if (body.purpose === 'simulated_receipt_qr' && type.ext !== 'png') throw badRequest('Simulator receipt QR images must be PNG');
   const id = `${crypto.randomBytes(16).toString('hex')}.${type.ext}`;
   const dir = tenantDir(String(req.tenant!._id));
   await fs.promises.mkdir(dir, { recursive: true });

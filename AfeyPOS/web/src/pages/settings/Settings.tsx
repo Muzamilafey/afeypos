@@ -46,7 +46,7 @@ export function BusinessSettingsPage() {
       // The installed app's icon is made from the logo (once per logo).
       const appIcon = !s.logoFileId ? null : s.appIcon?.source === s.logoFileId ? s.appIcon : await makeAppIcons(s.logoFileId).catch(() => s.appIcon ?? null);
       if (appIcon !== (s.appIcon ?? null)) setS('appIcon', appIcon);
-      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
+      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', ...(isAdmin ? { simulatorReceiptQrFileId: s.simulatorReceiptQrFileId ?? '' } : {}), appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
       await reload();
       toast.success('Settings saved');
     } catch (e) { toast.error(e); }
@@ -106,6 +106,7 @@ export function BusinessSettingsPage() {
           <div className="rounded-md border border-dashed border-ink-200 p-3 text-sm dark:border-ink-700 sm:col-span-2"><Icon name="receipt" className="mr-1.5 inline h-4 w-4 text-ink-400" />Receipt header, footer, template and fields: <Link className="font-semibold text-brand-600 hover:underline" to="/settings/receipts">Settings &gt; Receipts</Link></div>
           <Field label="Tagline" hint="Shown under your name on the sign-in page"><Input maxLength={120} value={s.tagline ?? ''} onChange={(e) => setS('tagline', e.target.value)} placeholder="e.g. Quality building materials since 2005" /></Field>
           <div className="sm:col-span-2"><BusinessLogoField fileId={s.logoFileId} onChange={(id) => setS('logoFileId', id)} /></div>
+          {isAdmin && <div className="sm:col-span-2"><SimulatorReceiptQrField fileId={s.simulatorReceiptQrFileId} onChange={(id) => setS('simulatorReceiptQrFileId', id)} /></div>}
         </div></Card>
       )}
       {tab === 'sales' && (
@@ -1240,6 +1241,58 @@ function BusinessLogoField({ fileId, onChange }: { fileId?: string; onChange: (i
         {fileId && <Button variant="ghost" size="sm" onClick={() => onChange('')}>Remove</Button>}
       </div>
       <p className="mt-1 text-xs text-ink-500">Shown on the sign-in page, documents and receipts, and used as the icon of the installed app (desktop, taskbar, phone). A square image of at least 512 × 512 pixels looks best.</p>
+    </div>
+  );
+}
+
+function SimulatorReceiptQrField({ fileId, onChange }: { fileId?: string; onChange: (id: string) => void }) {
+  const toast = useToast();
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    let url: string | null = null;
+    setPreview(null);
+    if (!fileId) return;
+    api<Response>(`/files/${fileId}`, { raw: true })
+      .then(async (r) => { if (r.ok) { url = URL.createObjectURL(await r.blob()); setPreview(url); } })
+      .catch(() => undefined);
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [fileId]);
+  const upload = async (file: File) => {
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast.error('Choose a PNG, JPEG or WEBP QR image');
+    let base64: string;
+    try {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
+        const scale = Math.min(1, 768 / Math.max(img.naturalWidth || 768, img.naturalHeight || 768));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round((img.naturalWidth || 768) * scale));
+        canvas.height = Math.max(1, Math.round((img.naturalHeight || 768) * scale));
+        canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+        base64 = canvas.toDataURL('image/png').split(',')[1]!;
+      } finally { URL.revokeObjectURL(url); }
+    } catch {
+      return toast.error('That QR image could not be read. Save it as PNG or JPEG and try again.');
+    }
+    try {
+      const r = await api<{ data: { id: string } }>('/files', { body: { base64, purpose: 'simulated_receipt_qr' } });
+      onChange(r.data.id);
+      toast.info('Simulator QR uploaded. Press Save to apply it.');
+    } catch (e) { toast.error(e); }
+  };
+  return (
+    <div>
+      <div className="label">Simulator receipt QR</div>
+      <div className="flex items-center gap-4">
+        <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded border border-ink-200 bg-white dark:border-ink-700">
+          {preview ? <img src={preview} alt="Uploaded simulated QR code" className="h-full w-full object-contain p-1" /> : <span className="px-2 text-center text-xs text-ink-400">No QR uploaded</span>}
+        </div>
+        <label className="cursor-pointer"><span className="inline-flex rounded-lg border border-ink-300 px-3 py-2 text-sm hover:bg-ink-50 dark:border-ink-700 dark:hover:bg-ink-800">Upload QR image</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        </label>
+        {fileId && <Button variant="ghost" size="sm" onClick={() => onChange('')}>Remove</Button>}
+      </div>
+      <p className="mt-1 text-xs text-ink-500">Printed only on eTIMS simulator receipts and marked “SIMULATED QR - NOT VALID FOR KRA”.</p>
     </div>
   );
 }

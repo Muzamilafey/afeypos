@@ -50,6 +50,8 @@ const tenantSettingsSchema = new Schema(
     stkPendingTimeoutSeconds: { type: Number, default: 180 },
     /** Uploaded file id (see modules/files) shown on the sign-in page and documents. */
     logoFileId: { type: String },
+    /** Admin-uploaded QR artwork shown only on eTIMS simulator receipts; never a KRA verification QR. */
+    simulatorReceiptQrFileId: { type: String },
     /** Square PNG app icons made from the logo (desktop / phone app icon); `source` is the logo they were made from. */
     appIcon: { source: { type: String }, i192: { type: String }, i512: { type: String }, m512: { type: String } },
     tagline: { type: String },
