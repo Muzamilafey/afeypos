@@ -38,7 +38,9 @@ export function TremolHsCodePicker({ value, onChange, label = 'G03 HS code' }: {
   const codes = catalog.data?.codes ?? [];
   const found = value ? codes.find((item) => item.code === value) : undefined;
   const noHsLabel = catalog.data?.available
-    ? `NO HS CODE · class A · ${catalog.data.noHsCode.vatRate}%${catalog.data.noHsCode.available ? '' : ' (not programmed on CU)'}`
+    ? catalog.data.noHsCode.available
+      ? `NO HS CODE · CU blank row ${catalog.data.noHsCode.vatRate}% ${catalog.data.noHsCode.exempt ? 'exempt' : 'taxable'}`
+      : 'NO HS CODE · no blank row programmed on CU'
     : 'NO HS CODE';
   const options = [
     ...(catalog.data?.available ? [{ value: NO_HS_CODE, label: noHsLabel }] : []),
@@ -51,7 +53,7 @@ export function TremolHsCodePicker({ value, onChange, label = 'G03 HS code' }: {
   const selectValue = value === undefined ? '' : value || NO_HS_CODE;
 
   return <div>
-    <Field label={label} hint="Optional during import. For fiscal signing, the selected code and VAT rate must match the connected G03. NO HS CODE requires a programmed blank-code 16% row on the CU.">
+    <Field label={label} hint="Optional during import. For fiscal signing, the product's VAT rate and tax treatment must match its G03 HS row. Without a code, the CU must have a blank-code row matching the product's rate and treatment.">
       <div className="flex flex-wrap gap-2">
         <Select className="min-w-64 flex-1" value={selectValue} disabled={catalog.isFetching || catalog.data?.available === false} onChange={(event) => {
           if (event.target.value === NO_HS_CODE) { onChange(null); return; }

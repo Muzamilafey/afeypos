@@ -43,13 +43,13 @@ router.get('/tims/hs-codes', requirePermission('products.read'), async (req, res
     return;
   }
   const { codes, vatRates } = await new EtrProgramTimsAdapter(cfg as any).readHSCodes();
-  const noHsRow = codes.find((item) => !item.code && !item.exempt);
+  const noHsRow = codes.find((item) => !item.code);
   res.json({ data: {
     available: true,
     configId: String(cfg._id), configName: cfg.name, cuSerial: cfg.settings?.cuSerial ?? '',
     noHsCode: {
-      code: '', name: 'NO HS CODE', vatRate: noHsRow?.vatRate ?? vatRates.A, exempt: false,
-      available: Boolean(noHsRow && Math.abs(noHsRow.vatRate - vatRates.A) < 0.001),
+      code: '', name: 'NO HS CODE', vatRate: noHsRow?.vatRate ?? vatRates.A, exempt: noHsRow?.exempt ?? false,
+      available: Boolean(noHsRow),
     },
     vatRates,
     codes: codes.filter((item) => /^\d{4}\.\d{2}\.\d{2}$/.test(item.code)),

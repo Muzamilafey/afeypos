@@ -424,12 +424,19 @@ export class TremolZfpClient {
   private g03HsConfigurationSupportsInvoice(invoice: EtrInvoice, groups: G03VatClass[], codes: G03HsCode[]) {
     return invoice.items.every((line, index) => {
       const code = String(line.hsCode ?? '').trim();
-      if (!code) return groups[index] === 'A' && codes.some((hs) => !hs.code && !hs.exempt && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001);
+      if (!code) return this.g03BlankHsSupportsLine(line, groups[index]!, codes);
       if (!/^\d{4}\.\d{2}\.\d{2}$/.test(code)) return false;
       const hs = codes.find((item) => item.code.toUpperCase() === code.toUpperCase());
       return Boolean(hs && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001 && hs.exempt === (groups[index] === 'E'));
     });
   }
+  /** A blank HS is usable only when the CU has a matching blank-code row for this rate/treatment. */
+  private g03BlankHsSupportsLine(line: EtrInvoice['items'][number], group: G03VatClass, codes: G03HsCode[]) {
+    return codes.some((hs) => !hs.code
+      && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001
+      && hs.exempt === (group === 'E'));
+  }
+
   async readPlu(plu: string) { return this.command('ReadPLUallData', { PLUNum: plu }); }
   async readPayments() { return this.command('ReadPayments'); }
   async readCurrentReceiptInfo() { return this.command('ReadCurrentReceiptInfo'); }
@@ -670,11 +677,11 @@ export class TremolZfpClient {
     if (!this.g03HsConfigurationSupportsInvoice(invoice, deviceGroupByLine, hsConfiguration.codes)) {
       hsConfiguration = await this.readHSCodesExclusive();
     }
-    // TSL's configured list includes "16: NO HS CODE". A blank HSCode is valid
-    // for class A only when the CU itself has a blank-code 16% taxable row.
+    // A blank HSCode is valid only when the CU itself has a blank-code row
+    // with the product's exact rate and taxable/exempt treatment.
     const invalidHsIndex = invoice.items.findIndex((line, index) => {
       const code = String(line.hsCode ?? '').trim();
-      if (!code) return deviceGroupByLine[index] !== 'A' || !hsConfiguration.codes.some((hs) => !hs.code && !hs.exempt && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001);
+      if (!code) return !this.g03BlankHsSupportsLine(line, deviceGroupByLine[index]!, hsConfiguration.codes);
       if (!/^\d{4}\.\d{2}\.\d{2}$/.test(code)) return true;
       const hs = hsConfiguration.codes.find((item) => item.code.toUpperCase() === code.toUpperCase());
       if (!hs || Math.abs(hs.vatRate - Number(line.taxRate)) > 0.001) return true;
@@ -686,7 +693,7 @@ export class TremolZfpClient {
       const hsCode = String(invalidHs.hsCode ?? '').trim();
       const actualHs = hsConfiguration.codes.find((item) => item.code.toUpperCase() === hsCode.toUpperCase());
       const explanation = !hsCode
-        ? `The CU has no blank-code taxable HS row programmed at ${Number(invalidHs.taxRate).toFixed(2)}%.`
+        ? `The CU has no blank-code ${group === 'E' ? 'exempt' : 'taxable'} HS row programmed at ${Number(invalidHs.taxRate).toFixed(2)}% for class ${group}.`
         : !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)
           ? `HS code ${hsCode} is not in XXXX.XX.XX format.`
           : !actualHs
