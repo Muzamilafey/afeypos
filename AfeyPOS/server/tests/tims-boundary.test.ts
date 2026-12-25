@@ -35,7 +35,11 @@ const g03State = {
   calls: [] as G03Call[], serial: 'KRAMW0122026001234', closeTimeouts: 0,
   isOpen: false, initiallyOpen: false, zReportRequired: false, dateOffsetMs: 0, receiptSequence: 0,
   rejectSell: false,
-  vatRates: { A: 0, B: 16, C: 0, D: 0, E: 8 } as Record<string, number>,
+  hsClassByCode: {
+    '3004.10.00': 'A',
+    '0001.00.01': 'E', '0002.00.02': 'A', '0003.00.03': 'C', '0004.00.04': 'D', '0005.00.05': 'B',
+  } as Record<string, string>,
+  vatRates: { A: 16, B: 8, C: 0, D: 0, E: 0 } as Record<string, number>,
   grossByClass: { A: 0, B: 0, C: 0, D: 0, E: 0 } as Record<string, number>,
 };
 
@@ -47,7 +51,11 @@ function resetG03State() {
   g03State.zReportRequired = false;
   g03State.dateOffsetMs = 0;
   g03State.rejectSell = false;
-  g03State.vatRates = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+  g03State.hsClassByCode = {
+    '3004.10.00': 'A',
+    '0001.00.01': 'E', '0002.00.02': 'A', '0003.00.03': 'C', '0004.00.04': 'D', '0005.00.05': 'B',
+  };
+  g03State.vatRates = { A: 16, B: 8, C: 0, D: 0, E: 0 };
   g03State.grossByClass = { A: 0, B: 0, C: 0, D: 0, E: 0 };
 }
 
@@ -111,11 +119,11 @@ beforeAll(async () => {
       g03State.isOpen = true;
       return ok();
     }
-    if (call.name === 'SellPLUfromExtDB') {
+    if (call.name === 'SellPLUfromExtDB' || call.name === 'SellPLUfromExtDB_HS') {
       if (g03State.rejectSell) return res.end(xmlResult({}, 42, { ste1: '00', ste2: '00', message: 'test item rejected' }));
-      const taxClass = call.params.OptionVATClass!;
+      const taxClass = call.params.OptionVATClass ?? g03State.hsClassByCode[call.params.HSCode ?? ''];
       const gross = Number(call.params.Price) * Number(call.params.Quantity ?? '1') * (1 + Number(call.params.DiscAddP ?? '0') / 100);
-      g03State.grossByClass[taxClass] = (g03State.grossByClass[taxClass] ?? 0) + gross;
+      if (taxClass) g03State.grossByClass[taxClass] = (g03State.grossByClass[taxClass] ?? 0) + gross;
       return ok();
     }
     if (call.name === 'CancelReceipt') {
@@ -154,7 +162,7 @@ afterAll(async () => {
   await teardown();
 });
 
-async function createG03Config(kraApproved: boolean) {
+async function createG03Config(kraApproved: boolean, deviceType: 'G03_TYPE_B' | 'G03_TYPE_C' = 'G03_TYPE_B') {
   const serial = `KRAMW0122026${String(++serialSequence).padStart(7, '0')}`;
   g03State.serial = serial;
   const cfg = await tenant.client.post('/settings/integrations', {
@@ -162,7 +170,7 @@ async function createG03Config(kraApproved: boolean) {
     settings: {
       tin: 'P051234567X', cuSerial: serial, connection: 'tremol_g03', url: g03Url,
       deviceLink: 'serial', comPort: 'COM3', baudRate: 115200,
-      deviceType: 'G03_TYPE_B', kraApproved, timeoutSeconds: 5,
+      deviceType, kraApproved, timeoutSeconds: 5,
     },
   });
   expect(cfg.status).toBe(201);
@@ -218,11 +226,20 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     g03State.dateOffsetMs = 6 * 60_000;
     const configId = await createG03Config(true);
     const test = await tenant.client.post(`/settings/integrations/${configId}/test`, {});
-    expect(test.body.data).toMatchObject({ ok: true, contacted: true, health: { cuSerialNumber: g03State.serial, firmwareVersion: 'G03 3.4.1', clockWarning: true, vatRates: { A: 0, B: 16, C: 0, D: 0, E: 8 } } });
+    expect(test.body.data).toMatchObject({ ok: true, contacted: true, health: { cuSerialNumber: g03State.serial, firmwareVersion: 'G03 3.4.1', clockWarning: true, vatRates: { A: 16, B: 8, C: 0, D: 0, E: 0 } } });
     expect(g03State.calls.map((call) => call.name)).toEqual(['settings', 'ReadStatus', 'ReadCUnumbers', 'ReadVersion', 'ReadDateTime', 'ReadCurrentReceiptInfo', 'ReadVATrates']);
     const cfg = await runInTenant(new Types.ObjectId(String(tenant.tenant.id ?? tenant.tenant._id)), () => IntegrationConfigModel.findById(configId).lean());
     expect(cfg?.settings).toMatchObject({ cuSerial: g03State.serial, firmwareVersion: 'G03 3.4.1' });
     expect(cfg?.settings?.lastHandshakeAt).toBeTruthy();
+  });
+
+  it('accepts G03 Type C and runs the same documented read-only device handshake', async () => {
+    resetG03State();
+    const configId = await createG03Config(true, 'G03_TYPE_C');
+    const test = await tenant.client.post(`/settings/integrations/${configId}/test`, {});
+    expect(test.body.data).toMatchObject({ ok: true, contacted: true, health: { model: 'G03 Type C', cuSerialNumber: g03State.serial } });
+    expect(g03State.calls.map((call) => call.name)).toEqual(['settings', 'ReadStatus', 'ReadCUnumbers', 'ReadVersion', 'ReadDateTime', 'ReadCurrentReceiptInfo', 'ReadVATrates']);
+    expect(g03State.calls.some((call) => call.name === 'OpenReceipt' || call.name === 'CloseReceipt')).toBe(false);
   });
 
   it('shows G03 TIMS capabilities on the fiscal devices page and tests the real adapter', async () => {
@@ -234,12 +251,12 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     expect(device.warnings.some((warning: string) => warning.includes('G03 does not expose a safe invoice status lookup'))).toBe(true);
 
     const result = await tenant.client.post(`/fiscal/devices/${configId}/test`, {});
-    expect(result.body.data).toMatchObject({ state: 'online', vatRates: { A: 0, B: 16, C: 0, D: 0, E: 8 }, capabilities: { submitInvoice: true, transactionStatus: false, safeResend: false } });
-    expect(result.body.data.message).toContain('VAT groups A 0%, B 16%, C 0%, D 0%, E 8%');
+    expect(result.body.data).toMatchObject({ state: 'online', vatRates: { A: 16, B: 8, C: 0, D: 0, E: 0 }, capabilities: { submitInvoice: true, transactionStatus: false, safeResend: false } });
+    expect(result.body.data.message).toContain('VAT groups A 16%, B 8%, C 0%, D 0%, E 0%');
     expect(g03State.calls.map((call) => call.name)).toContain('ReadCUnumbers');
   });
 
-  it('opens a B2C sale, sends SellPLUfromExtDB fields, validates VAT groups and reads CloseReceipt invoice/QR', async () => {
+  it('opens a B2C sale, sends the supported HS command, validates VAT groups and reads CloseReceipt invoice/QR', async () => {
     resetG03State();
     const configId = await createG03Config(true);
     const sale = await sell(configId);
@@ -248,7 +265,7 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     expect(persisted).toMatchObject({ status: 'signed', cuSerial: g03State.serial, qrUrl: expect.stringContaining('itax.kra.go.ke'), cuInvoiceNo: expect.any(String) });
     expect(persisted).not.toHaveProperty('rcptNo');
     expect(g03State.calls.find((call) => call.name === 'OpenReceipt')?.params).toMatchObject({ OptionReceiptFormat: '1' });
-    expect(g03State.calls.find((call) => call.name === 'SellPLUfromExtDB')?.params).toMatchObject({ NamePLU: 'Amoxicillin 500mg', OptionVATClass: 'B', Price: '250.00', MeasureUnit: 'pc', HSCode: '3004.10.00', HSName: 'Medicine', VATGrRate: '16.00', Quantity: '2.000', DiscAddP: '0.00' });
+    expect(g03State.calls.find((call) => call.name === 'SellPLUfromExtDB_HS')?.params).toMatchObject({ NamePLU: 'Amoxicillin 500mg', Price: '250.00', HSCode: '3004.10.00', Quantity: '2.000', DiscAddP: '0.00' });
     expect(g03State.calls.map((call) => call.name).indexOf('ReadVATrates')).toBeLessThan(g03State.calls.map((call) => call.name).indexOf('OpenReceipt'));
     expect(g03State.calls.some((call) => call.name === 'SellPLUwithSpecifiedVAT')).toBe(false);
     expect(g03State.calls.filter((call) => call.name === 'CloseReceipt')).toHaveLength(1);
@@ -274,18 +291,25 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     expect(g03State.calls.filter((call) => call.name === 'CloseReceipt')).toHaveLength(1);
   });
 
-  it('uses documented B2B and credit-note open calls and maps KRA types to configured G03 groups', async () => {
+  it('uses documented B2B and credit-note open calls and selects G03 classes from product VAT rates', async () => {
     resetG03State();
-    const client = new TremolZfpClient({ url: g03Url, cuSerial: g03State.serial });
-    const lines = [item('A', 0), item('B', 16), item('C', 0), item('D', 0), item('E', 8)];
+    const client = new TremolZfpClient({
+      url: g03Url,
+      cuSerial: g03State.serial,
+    });
+    const lines = [item('A', 0), item('B', 16), item('C', 0), item('D', 0), item('E', 8)].map((line, index) => ({
+      ...line,
+      hsCode: ['0001.00.01', '0002.00.02', '0003.00.03', '0004.00.04', '0005.00.05'][index]!,
+    }));
     const byTax = lines.map((line) => ({ code: line.taxCode, rate: line.taxRate, taxable: line.total - line.taxAmount, tax: line.taxAmount }));
     await client.signG03Invoice(invoice({
       invoiceNumber: 'POSG03B2B01', buyer: { pin: 'P051234567X', name: 'ACME HEALTH CLINIC LTD', phone: '0712345678' }, items: lines,
       totals: { taxable: byTax.reduce((s, x) => s + x.taxable, 0), tax: byTax.reduce((s, x) => s + x.tax, 0), total: 5 * 487.5, byTax },
     }));
     expect(g03State.calls.find((call) => call.name === 'OpenInvoiceWithFreeCustomerData')?.params).toMatchObject({ ClientPINnum: 'P051234567X', CompanyName: 'ACME HEALTH CLINIC LTD' });
-    const sells = g03State.calls.filter((call) => call.name === 'SellPLUfromExtDB');
-    expect(sells.map((call) => call.params.OptionVATClass)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    const sells = g03State.calls.filter((call) => call.name === 'SellPLUfromExtDB_HS');
+    expect(sells.map((call) => call.params.HSCode)).toEqual(['0001.00.01', '0002.00.02', '0003.00.03', '0004.00.04', '0005.00.05']);
+    expect(sells.some((call) => call.params.OptionVATClass)).toBe(false);
     expect(sells[0]?.params).toMatchObject({ Price: '250.00', Quantity: '2.000', DiscAddP: '-2.50' });
 
     resetG03State();
@@ -326,18 +350,23 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     expect(log.some((row) => row.outcome === 'requires_reconciliation')).toBe(true);
   });
 
-  it('rejects a KRA category and VAT rate mismatch before contacting or opening the G03', async () => {
+  it('uses the product VAT percentage for G03 class selection without a KRA-to-G03 map', async () => {
     resetG03State();
     const client = new TremolZfpClient({ url: g03Url, cuSerial: g03State.serial });
-    await expect(client.signG03Invoice(invoice({ items: [item('A', 16)] }))).rejects.toThrow(/KRA tax type A.*does not match.*16%/);
-    expect(g03State.calls).toHaveLength(0);
+    const line = item('A', 16);
+    await client.signG03Invoice(invoice({
+      items: [line],
+      totals: { taxable: line.total - line.taxAmount, tax: line.taxAmount, total: line.total, byTax: [{ code: 'A', rate: 16, taxable: line.total - line.taxAmount, tax: line.taxAmount }] },
+    }));
+    expect(g03State.calls.find((call) => call.name === 'SellPLUfromExtDB_HS')?.params.HSCode).toBe('3004.10.00');
+    expect(g03State.calls.filter((call) => call.name === 'CloseReceipt')).toHaveLength(1);
   });
 
-  it('blocks before OpenReceipt when the device does not have a unique group for the required rate', async () => {
+  it('blocks before OpenReceipt when the product percentage differs from the fixed TSL class rate', async () => {
     resetG03State();
     g03State.vatRates = { A: 0, B: 8, C: 0, D: 0, E: 0 };
     const client = new TremolZfpClient({ url: g03Url, cuSerial: g03State.serial });
-    await expect(client.signG03Invoice(invoice())).rejects.toThrow(/No unambiguous Tremol VAT group is configured at 16%/);
+    await expect(client.signG03Invoice(invoice())).rejects.toThrow(/connected CU has class A set to 0%/i);
     expect(g03State.calls.map((call) => call.name)).not.toContain('OpenReceipt');
   });
 

@@ -701,15 +701,8 @@ export function IntegrationsPage() {
       if (edit.kind === 'mpesa' && scope === 'tills' && !usedBy.tillIds?.length) throw new Error('Choose at least one till, or "All branches and tills"');
       const settings = { ...(edit.settings ?? {}) };
       if (edit.kind === 'tims' && settings.connection === 'tremol_g03') {
-        settings.g03LineCommand = 'explicit_vat';
-        const rates = settings.lastDeviceVatRates as Record<string, number> | undefined;
-        const mapping = { ...(settings.g03VatGroupByTaxCode ?? {}) };
-        const expected = { A: 0, B: 16, C: 0, D: 0, E: 8 } as const;
-        for (const code of ['A', 'B', 'C', 'D', 'E'] as const) {
-          const group = mapping[code] as string | undefined;
-          if (group && typeof rates?.[group] === 'number' && Math.abs(rates[group]! - expected[code]) >= 0.001) delete mapping[code];
-        }
-        settings.g03VatGroupByTaxCode = mapping;
+        delete settings.g03LineCommand;
+        delete settings.g03VatGroupByTaxCode;
       }
       const body = { provider: edit.provider, name: edit.name, enabled: edit.enabled, isDefault: edit.isDefault, environment: edit.environment, settings, secrets: edit.secrets, ...usedBy };
       if (edit.id) await api(`/settings/integrations/${edit.id}`, { method: 'PATCH', body });
@@ -949,25 +942,11 @@ export function IntegrationsPage() {
                   <Field label="Control-unit model"><Input value={edit.settings?.model ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, model: e.target.value } })} /></Field>
                   <Field label="Manufacturer API / SDK documentation reference" hint="For the approved adapter review. A reference alone does not enable fiscal requests."><Input value={edit.settings?.vendorDocumentationReference ?? ''} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, vendorDocumentationReference: e.target.value } })} /></Field>
                   <Field label="G03 device type"><Select value={edit.settings?.deviceType ?? 'G03_TYPE_B'} onChange={(e) => setEdit({ ...edit, settings: { ...edit.settings, deviceType: e.target.value } })} options={[{ value: 'G03_TYPE_B', label: 'G03 Type B (retail)' }, { value: 'G03_TYPE_C', label: 'G03 Type C (ERP/back office)' }]} /></Field>
-                  {edit.settings?.connection === 'tremol_g03' && <Field label="G03 item command" hint="Afey uses SellPLUfromExtDB and sends the tested VAT group and rate with each line. The legacy HS command is disabled because it depends on separate CU-programmed HS mappings."><Input value="SellPLUfromExtDB · explicit VAT group" readOnly /></Field>}
-                  {edit.settings?.connection === 'tremol_g03' && <div className="sm:col-span-2 rounded-lg border border-ink-200 p-3 dark:border-ink-700">
-                    <p className="text-xs font-semibold">KRA tax type to G03 VAT group</p>
-                    <p className="mt-1 text-xs text-ink-500">Afey checks the CU rates before opening and again before closing a receipt. A stale mapping is corrected automatically only when exactly one CU group has the required rate; duplicate 0% groups still need an explicit mapping. With A=16%, B=8%, C/D/E=0%, KRA standard 16% maps to G03 A, and KRA 8% maps to G03 B.</p>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-5">
-                      {([
-                        ['A', 'A exempt · 0%'], ['B', 'B standard · 16%'], ['C', 'C zero-rated · 0%'], ['D', 'D non-VAT · 0%'], ['E', 'E reduced · 8%'],
-                      ] as const).map(([taxCode, label]) => {
-                        const kraRate = ({ A: 0, B: 16, C: 0, D: 0, E: 8 } as const)[taxCode];
-                        const deviceRates = edit.settings?.lastDeviceVatRates as Record<string, number> | undefined;
-                        const compatibleGroups = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => {
-                          const rate = deviceRates?.[group];
-                          return typeof rate !== 'number' || Math.abs(rate - kraRate) < 0.001;
-                        });
-                        const configuredGroup = edit.settings?.g03VatGroupByTaxCode?.[taxCode] ?? '';
-                        const selectedGroup = compatibleGroups.includes(configuredGroup) ? configuredGroup : '';
-                        return <Field key={taxCode} label={label}><Select value={selectedGroup} onChange={(e) => setEdit((current: any) => ({ ...current, settings: { ...current.settings, g03VatGroupByTaxCode: { ...(current.settings?.g03VatGroupByTaxCode ?? {}), [taxCode]: e.target.value } } }))} options={[{ value: '', label: 'Auto by rate' }, ...compatibleGroups.map((group) => ({ value: group, label: `Group ${group}${typeof deviceRates?.[group] === 'number' ? ` · ${deviceRates[group]}%` : ''}` }))]} /></Field>;
-                      })}
-                    </div>
+                  {edit.settings?.connection === 'tremol_g03' && <Field label="G03 item command" hint="Uses the supported HS-code command from your previous POS. The G03 applies its programmed HS-to-VAT class; Afey checks product rates and CU subtotals before closing."><Input value="SellPLUfromExtDB_HS (CU-programmed HS mapping)" readOnly /></Field>}
+                  {edit.settings?.connection === 'tremol_g03' && <div className="sm:col-span-2 rounded-lg border border-ink-200 p-3 text-xs dark:border-ink-700">
+                    <p className="font-semibold">TSL G03 product VAT classes</p>
+                    <p className="mt-1 text-ink-500">A = 16% | B = 8% | C = 0% zero-rated | D = other CU-programmed rate | E = exempt. Set each product percentage and HS code. The HS code must be programmed on the G03 for that class.</p>
+                    {edit.settings?.lastDeviceVatRates && <p className="mt-2 text-ink-600">Last CU readback: {(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group} ${Number((edit.settings.lastDeviceVatRates as any)[group]).toFixed(2)}%`).join(' | ')}. If a product percentage differs, G03 refuses the sale before receipt opening.</p>}
                   </div>}
                   <div className="pt-6"><Checkbox label="KRA approval confirmed for this control unit" checked={edit.settings?.kraApproved === true} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, kraApproved: v } })} /></div>
                 </>}
@@ -1024,7 +1003,7 @@ export function IntegrationsPage() {
                 <p className="mt-1">Set the local ZFPLabServer URL and serial or TCP link, then save and press Test. For a ZFPLabServer TCP setup like the pictured one, use the shop PC bridge at http://127.0.0.1:4444, the CU LAN IP, TCP port 8000, its device password and Keep port open. The read-only handshake reads the CU serial, firmware, date/time, device status, open-receipt state and configured VAT groups. A test does not fiscalize a sale. Enable KRA approval only after the supplier confirms this unit is configured and approved.</p>
               </div>}
               {edit.provider === 'etr' && edit.settings?.connection === 'http' && edit.settings?.protocol === 'imaster_v2' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Maulex configuration confirms the local print server port 8080 and response markers res=OK, DeviceInvoiceNo, and qrcode. Afey sends its standard ETR JSON by HTTP POST and requires res=OK plus a device invoice number. The Maulex folder does not document the endpoint path or request schema: get those from the iMaster vendor before production and enter the confirmed invoice path above. Without a documented status endpoint, an unanswered sale stays in reconciliation and is never blindly resent.</p>}
-              {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Afey uses SellPLUfromExtDB with the CU VAT group and rate sent on every line. SellPLUwithSpecifiedVAT is not in this installed definition set. The legacy SellPLUfromExtDB_HS command depends on CU-programmed HS mappings and is not used by Afey's production G03 adapter. Afey checks the actual CU rates and receipt subtotals before CloseReceipt. A response with an all-zero CU invoice number or blank QR is never treated as signed. After an uncertain close, inspect the electronic journal and reconcile before retrying.</p>}
+              {edit.provider === 'etr' && edit.settings?.connection === 'tremol_g03' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Afey uses SellPLUfromExtDB_HS, the command confirmed by the previous POS. The CU applies its programmed HS-to-VAT class; Afey checks the product percentage against the TSL A/B/C/D/E rates and verifies the CU receipt subtotal before CloseReceipt. The supplied SDK declares only class A for plain SellPLUfromExtDB, so Afey does not use that command for production. If the CU subtotal is zero, the HS code is missing or mapped to the wrong VAT class; Afey cancels before closing. An uncertain close must be checked in the electronic journal before retrying.</p>}
               {edit.provider === 'etr' && edit.settings?.connection === 'tremol' && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">Products need a matching 1–5 digit PLU programmed on the fiscal unit. Map each used KRA tax code to the unit’s VAT class. For non-cash tenders, its payment slot label must include the matching method (card, bank, mobile/M-Pesa, credit/account, or other). Afey checks the device status, PLUs, VAT rates, and receipt total before closing. The bundled ZFP SDK does not define KRA signatures; use a Kenya KRA-enabled program that returns the CU invoice number and QR fields.</p>}
               {edit.kind === 'etims' && edit.provider === 'mock' && <p className="rounded-md bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">Initialise this local simulator, then use it to test item setup, sales, credit notes, retries, and receipt printing. It needs no KRA PIN, serial number, VSCU address, or keys. Simulated receipts show a scannable local Afey POS QR and are marked as simulations; the QR is not a KRA verification link.</p>}
               {edit.kind === 'mpesa' && edit.provider === 'daraja' && <Checkbox label="Double-check every callback with an STK status query" checked={Boolean(edit.settings?.verifyCallbacksWithQuery)} onChange={(v) => setEdit({ ...edit, settings: { ...edit.settings, verifyCallbacksWithQuery: v } })} />}

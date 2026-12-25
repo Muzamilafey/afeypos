@@ -2,7 +2,7 @@
  * Tremol fiscal units through Tremol ZFP Lab Server's Direct API.
  *
  * The Kenya G03 profile follows the supplied TSL workflow and KE CU protocol:
- * OpenReceipt/OpenInvoiceWithFreeCustomerData, SellPLUfromExtDB, a read of the
+ * OpenReceipt/OpenInvoiceWithFreeCustomerData, SellPLUfromExtDB_HS, a read of the
  * configured G03 VAT groups, receipt-total checks, then CloseReceipt. Generic non-Kenya Tremol ETR behavior stays separate.
  */
 import { IntegrationError } from '../http.js';
@@ -14,7 +14,6 @@ import type { TimsSignature } from '../tims/adapter.js';
 type TaxCode = 'A' | 'B' | 'C' | 'D' | 'E';
 type VatClass = '1' | '2' | '3' | '4' | '5';
 type G03VatClass = 'A' | 'B' | 'C' | 'D' | 'E';
-type G03LineCommand = 'explicit_vat' | 'hs_code';
 
 export interface TremolConfig {
   url?: string;
@@ -42,10 +41,6 @@ export interface TremolConfig {
   fieldQr?: string;
   fieldDate?: string;
   deviceType?: 'G03_TYPE_B' | 'G03_TYPE_C';
-  /** Selects one of the two commands present in the installed ZFPLabServer definitions. */
-  g03LineCommand?: G03LineCommand;
-  /** Optional explicit KRA tax type -> G03 VAT group map. Required when multiple G03 groups have the same rate. */
-  g03VatGroupByTaxCode?: Partial<Record<TaxCode, G03VatClass>>;
   /** The server callback is used to durably record recovery before a new invoice is opened. */
   onRecovery?: (event: { step: string; response?: unknown }) => Promise<void>;
 }
@@ -510,24 +505,32 @@ export class TremolZfpClient {
   }
 
   private g03VatGroupFor(line: EtrInvoice['items'][number], rates: Record<G03VatClass, number>): G03VatClass {
-    const code = String(line.taxCode ?? '').toUpperCase() as TaxCode;
-    const expectedRate = TAX_RATE[code];
+    const taxCode = String(line.taxCode ?? '').trim().toUpperCase();
     const rate = Number(line.taxRate);
-    if (expectedRate === undefined || !Number.isFinite(rate) || Math.abs(rate - expectedRate) > 0.001) {
-      throw new IntegrationError(`KRA tax type ${code || '(missing)'} for ${line.name || 'item'} does not match its configured ${line.taxRate}% rate. No invoice was opened.`, 422, undefined, false);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      throw new IntegrationError(`Product ${line.name || 'item'} has an invalid VAT percentage (${String(line.taxRate)}%). No invoice was opened.`, 422, { taxCode, rate: line.taxRate }, false);
     }
-    const configured = this.cfg.g03VatGroupByTaxCode?.[code];
-    if (configured) {
-      if ('ABCDE'.includes(configured) && Math.abs(rates[configured] - expectedRate) <= 0.001) return configured;
-      // Older saved settings can map KRA B (16%) to G03 B (8%). Correct it only when
-      // the device has exactly one group at the required rate; 0% remains ambiguous.
+
+    // TSL G03 profile (page 20): A=16%, B=8%, C=0% zero-rated,
+    // D=other programmed rates, E=exempt. Only the zero-percent classes need
+    // the product tax treatment to distinguish C, D and E. This is not a KRA
+    // tax-code-to-device mapping; positive percentages select by the product rate.
+    let group: G03VatClass;
+    if (Math.abs(rate - 16) < 0.001) group = 'A';
+    else if (Math.abs(rate - 8) < 0.001) group = 'B';
+    else if (rate > 0) group = 'D';
+    else if (taxCode === 'A') group = 'E'; // exempt product
+    else if (taxCode === 'C') group = 'C'; // zero-rated product
+    else if (taxCode === 'D') group = 'D'; // non-VAT/other product
+    else {
+      throw new IntegrationError(`Product ${line.name || 'item'} is set to 0% but its tax treatment is not identified as zero-rated, exempt, or other. Set the product tax category before sending it to the G03. No invoice was opened.`, 422, { taxCode, rate }, false);
     }
-    const matches = (['A', 'B', 'C', 'D', 'E'] as const).filter((group) => Math.abs(rates[group] - expectedRate) <= 0.001);
-    if (matches.length === 1) return matches[0]!;
-    if (configured) {
-      throw new IntegrationError(`Configured Tremol group ${configured} for KRA tax type ${code} is ${rates[configured] ?? 'unknown'}%, but this item requires ${expectedRate}%. ${matches.length ? `Groups ${matches.join(', ')} have the required rate, so choose the correct group explicitly.` : 'No G03 group has the required rate.'} No invoice was opened.`, 409, { taxCode: code, configured, rates, expectedRate, matchingGroups: matches }, false);
+
+    const deviceRate = rates[group];
+    if (!Number.isFinite(deviceRate) || Math.abs(deviceRate - rate) > 0.001) {
+      throw new IntegrationError(`Product ${line.name || 'item'} is set to ${rate}% VAT, which selects G03 class ${group}; the connected CU has class ${group} set to ${Number.isFinite(deviceRate) ? `${deviceRate}%` : 'an unreadable rate'}. Set the G03 class rate to ${rate}% in the approved device configuration, then run Test again. No invoice was opened.`, 409, { group, productRate: rate, deviceRate, deviceRates: rates, taxCode }, false);
     }
-    throw new IntegrationError(`No unambiguous Tremol VAT group is configured at ${expectedRate}% for KRA tax type ${code} (${line.name || 'item'}). Device groups: ${(['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group}=${rates[group]}%`).join(', ')}. Set the KRA tax type to G03 group mapping after confirming the G03 setup; no invoice was opened.`, 409, { rates, taxCode: code, expectedRate }, false);
+    return group;
   }
 
   private validateG03Amounts(invoice: EtrInvoice) {
@@ -544,9 +547,8 @@ export class TremolZfpClient {
     for (const line of invoice.items) {
       const price = Number(line.unitPrice), quantity = Number(line.quantity), discount = Number(line.discount ?? 0), total = Number(line.total), tax = Number(line.taxAmount), rate = Number(line.taxRate);
       const code = String(line.taxCode ?? '').toUpperCase() as TaxCode;
-      const configuredRate = TAX_RATE[code];
-      if (configuredRate === undefined || Math.abs(configuredRate - rate) > 0.001) {
-        throw new IntegrationError(`KRA tax type ${code || '(missing)'} for ${line.name || 'item'} does not match its ${rate}% VAT rate. No invoice was opened.`, 422, undefined, false);
+      if (!/^[ABCDE]$/.test(code)) {
+        throw new IntegrationError(`Product ${line.name || 'item'} has no recognized tax treatment. No invoice was opened.`, 422, { taxCode: code, rate }, false);
       }
       const calculatedGross = Math.round((price * quantity - discount) * 100) / 100;
       const calculatedTax = Math.round((total - total / (1 + rate / 100)) * 100) / 100;
@@ -554,19 +556,21 @@ export class TremolZfpClient {
         throw new IntegrationError(`Tremol G03 amounts for ${line.name || 'item'} do not balance. Check its unit price, quantity, discount, tax rate and VAT-inclusive total. No invoice was opened.`, 422, undefined, false);
       }
     }
-    const grouped = new Map<string, { rate: number; taxable: number; tax: number }>();
+    const grouped = new Map<string, { code: string; rate: number; taxable: number; tax: number }>();
     for (const line of invoice.items) {
-      const existing = grouped.get(line.taxCode) ?? { rate: line.taxRate, taxable: 0, tax: 0 };
+      const key = `${line.taxCode}:${Number(line.taxRate).toFixed(2)}`;
+      const existing = grouped.get(key) ?? { code: line.taxCode, rate: line.taxRate, taxable: 0, tax: 0 };
       existing.taxable += line.total - line.taxAmount;
       existing.tax += line.taxAmount;
-      grouped.set(line.taxCode, existing);
+      grouped.set(key, existing);
     }
     for (const row of invoice.totals.byTax) {
-      const actual = grouped.get(row.code);
-      if (!actual || Math.abs(actual.rate - row.rate) > 0.001 || Math.abs(actual.taxable - row.taxable) > 0.02 || Math.abs(actual.tax - row.tax) > 0.02) {
+      const key = `${row.code}:${Number(row.rate).toFixed(2)}`;
+      const actual = grouped.get(key);
+      if (!actual || Math.abs(actual.taxable - row.taxable) > 0.02 || Math.abs(actual.tax - row.tax) > 0.02) {
         throw new IntegrationError(`Tremol G03 VAT breakdown for KRA tax type ${row.code} does not match the invoice lines. No invoice was opened.`, 422, undefined, false);
       }
-      grouped.delete(row.code);
+      grouped.delete(key);
     }
     if (grouped.size) throw new IntegrationError('Tremol G03 invoice VAT breakdown is missing one or more tax groups. No invoice was opened.', 422, undefined, false);
   }
@@ -601,14 +605,12 @@ export class TremolZfpClient {
     if (flags.openReceipt) throw new FiscalUncertainError('The Tremol G03 already has an open receipt. Afey POS did not cancel it or start another invoice. Check the electronic journal and reconcile before retrying.', { code: 'ERR_OPEN_RECEIPT' });
     // Keep the G03's KRA timestamp in sync with the shop computer before opening an irreversible fiscal receipt.
     assertG03ClockInRange(attr((await this.command('ReadDateTime')).attrs, 'DateTime'));
-    // Read the actual G03 rates before OpenReceipt. KRA tax types and device VAT groups are
-    // different namespaces; use a matching configured group and never alter device VAT rates.
+    // Read actual G03 rates before OpenReceipt. Select the documented class from each
+    // product's own percentage and refuse to open if the CU's programmed rate differs.
     const deviceVatRates = await this.g03VatGroups();
     const deviceGroupByLine = invoice.items.map((line) => this.g03VatGroupFor(line, deviceVatRates));
-    if ((this.cfg.g03LineCommand ?? 'explicit_vat') === 'hs_code') {
-      const invalid = invoice.items.find((line) => !/^\d{4}\.\d{2}\.\d{2}$/.test(String(line.hsCode ?? '').trim()));
-      if (invalid) throw new IntegrationError(`The legacy SellPLUfromExtDB_HS command needs a valid, preconfigured HS code (XXXX.XX.XX) for ${invalid.name || 'each item'}. No invoice was opened.`, 422, undefined, false);
-    }
+    const invalidHs = invoice.items.find((line) => !/^\d{4}\.\d{2}\.\d{2}$/.test(String(line.hsCode ?? '').trim()));
+    if (invalidHs) throw new IntegrationError(`The supported SellPLUfromExtDB_HS command needs a valid, G03-programmed HS code (XXXX.XX.XX) for ${invalidHs.name || 'each item'}. Set the product HS code and its VAT class in the G03 before retrying. No invoice was opened.`, 422, { item: invalidHs.name, hsCode: invalidHs.hsCode ?? null }, false);
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {
       for (const [index, line] of invoice.items.entries()) {
@@ -616,49 +618,24 @@ export class TremolZfpClient {
         const price = Math.round(Number(line.unitPrice) * 100) / 100;
         const quantity = Number(Number(line.quantity).toFixed(3));
         const discountAmount = Math.round(Number(line.discount ?? 0) * 100) / 100;
-        const vatClass = deviceGroupByLine[index]!;
-        const vatRate = deviceVatRates[vatClass];
-        const measureUnit = safeText(line.unit || 'pcs', 3) || 'pcs';
         const hsCode = String(line.hsCode ?? '').trim().replace(/[^\d.]/g, '').slice(0, 10);
-        const hsName = safeText(line.hsName || '', 20);
         if (!name || !Number.isFinite(price) || price < 0 || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(discountAmount) || discountAmount < 0) {
           throw new IntegrationError(`Tremol G03 received an invalid line item (${line.name || 'unnamed item'}).`, 422, undefined, false);
-        }
-        if (!'ABCDE'.includes(vatClass) || vatClass.length !== 1 || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 99.99) throw new IntegrationError(`Tremol G03 VAT class or rate for ${name} is invalid.`, 422, undefined, false);
-        const lineCommand = this.cfg.g03LineCommand ?? 'explicit_vat';
-        // The explicit command sends the VAT group and rate. For non-standard VAT
-        // groups it also needs the product HS classification; standard 16% Group A
-        // lines do not depend on the CU's legacy HS-to-VAT lookup table.
-        if (lineCommand === 'explicit_vat' && vatClass !== 'A' && (!/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode) || !hsName)) {
-          throw new IntegrationError(`Tremol G03 requires a valid HS code (XXXX.XX.XX) and HS description for item ${name} in VAT group ${vatClass}.`, 422, undefined, false);
         }
         if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw new IntegrationError(`Tremol G03 HS code for ${name} must use XXXX.XX.XX format.`, 422, undefined, false);
         const gross = Math.round(price * quantity * 100) / 100;
         const discountPercent = gross > 0 ? Number((discountAmount / gross * 100).toFixed(2)) : 0;
         if (discountPercent > 100) throw new IntegrationError(`Tremol G03 discount for ${name} exceeds the line total.`, 422, undefined, false);
-        if (lineCommand === 'hs_code') {
-          // Legacy G03 command derives the VAT group from its programmed HS-code table.
-          // Receipt VAT totals are checked against the explicitly mapped expected group before CloseReceipt.
-          await this.command('SellPLUfromExtDB_HS', {
-            NamePLU: name,
-            Price: price.toFixed(2),
-            HSCode: hsCode,
-            Quantity: quantity.toFixed(3),
-            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
-          });
-        } else {
-          await this.command('SellPLUfromExtDB', {
-            NamePLU: name,
-            OptionVATClass: vatClass,
-            Price: price.toFixed(2),
-            MeasureUnit: measureUnit,
-            HSCode: hsCode,
-            HSName: hsName,
-            VATGrRate: vatRate.toFixed(2),
-            Quantity: quantity.toFixed(3),
-            DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
-          });
-        }
+        // This is the working Kenya command used by the previous POS. The CU's
+        // programmed HS-to-VAT table chooses the class; the SDK's plain variant
+        // only declares class A. The readback below verifies each resulting class.
+        await this.command('SellPLUfromExtDB_HS', {
+          NamePLU: name,
+          Price: price.toFixed(2),
+          HSCode: hsCode,
+          Quantity: quantity.toFixed(3),
+          DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
+        });
       }
       // TSL's workflow requires ReadStatus after the line loop, followed by the
       // VAT read and current-receipt totals check before CloseReceipt.
@@ -678,10 +655,20 @@ export class TremolZfpClient {
         !Number.isFinite(actualByClass[code]) || Math.abs(actualByClass[code] - expectedByClass[code]) > 0.02,
       );
       if (mismatchedGroups.length) {
+        const mappingChecks = mismatchedGroups
+          .filter((code) => expectedByClass[code] > 0)
+          .map((code) => {
+            const items = invoice.items
+              .map((line, index) => ({ line, group: deviceGroupByLine[index] }))
+              .filter((entry) => entry.group === code)
+              .map(({ line }) => `${safeText(line.name, 36) || 'item'} [HS ${String(line.hsCode ?? '').trim() || 'missing'}, product VAT ${Number(line.taxRate).toFixed(2)}%]`)
+              .join('; ');
+            return `Class ${code} expected ${money(expectedByClass[code])} from ${items || 'invoice lines'}, but the CU read ${Number.isFinite(actualByClass[code]) ? money(actualByClass[code]) : 'no value'}`;
+          });
         throw new IntegrationError(
-          `Tremol VAT totals do not match before CloseReceipt. Expected by group: ${g03TotalsSummary(expectedByClass)}; CU readback: ${g03TotalsSummary(actualByClass)}. The receipt will be cancelled.`,
+          `Tremol VAT totals do not match before CloseReceipt. Expected by group: ${g03TotalsSummary(expectedByClass)}; CU readback: ${g03TotalsSummary(actualByClass)}. ${mappingChecks.join('. ')}. ZFPLabServer may return Code 0 while the CU does not add the item; verify each listed HS code is programmed to the expected G03 VAT class and that the CU is using the matching configuration. The receipt will be cancelled.`,
           422,
-          { mismatchedGroups, expectedByClass, actualByClass, receipt: current.attrs },
+          { mismatchedGroups, expectedByClass, actualByClass, mappingChecks, items: invoice.items.map((line, index) => ({ name: safeText(line.name, 36), hsCode: line.hsCode ?? '', productVatRate: line.taxRate, expectedG03Class: deviceGroupByLine[index] })), receipt: current.attrs },
           false,
         );
       }
@@ -751,8 +738,9 @@ export class TremolZfpClient {
       if (actualClass !== vatClass) throw new IntegrationError(`PLU ${Number(plu)} (${line.itemNm}) uses Tremol VAT class ${actualClass ?? 'unknown'}, but KRA tax code ${line.taxTyCd} is configured for class ${vatClass}`, 422, item, false);
       const taxClassName: Record<VatClass, string> = { '1': 'A', '2': 'E', '3': 'J', '4': 'K', '5': 'M' };
       const deviceRate = numberValue(attr(rates, `VATrate${taxClassName[vatClass]}`));
-      if (!Number.isFinite(deviceRate) || Math.abs(deviceRate - TAX_RATE[line.taxTyCd as TaxCode]) > 0.001) {
-        throw new IntegrationError(`Tremol VAT rate for class ${taxClassName[vatClass]} (${Number.isFinite(deviceRate) ? `${deviceRate}%` : 'unavailable'}) does not match KRA tax code ${line.taxTyCd} (${TAX_RATE[line.taxTyCd as TaxCode]}%)`, 422, rates, false);
+      const expectedRate = TAX_RATE[line.taxTyCd as TaxCode];
+      if (!Number.isFinite(deviceRate) || expectedRate === undefined || Math.abs(deviceRate - expectedRate) > 0.001) {
+        throw new IntegrationError(`Tremol VAT rate for class ${taxClassName[vatClass]} (${Number.isFinite(deviceRate) ? `${deviceRate}%` : 'unavailable'}) does not match KRA tax code ${line.taxTyCd} (${expectedRate ?? 'unknown'}%)`, 422, rates, false);
       }
     }
 

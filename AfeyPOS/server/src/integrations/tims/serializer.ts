@@ -4,8 +4,8 @@ import { runAsPlatform } from '../../lib/context.js';
 import { IntegrationError } from '../http.js';
 import type { EtrInvoice } from '../etims/etr.js';
 
-/** KRA eTIMS tax types (OSCU/VSCU spec): A exempt, B standard 16%, C zero-rated, D non-VAT, E reduced. */
-const KRA_TAX_RATE: Record<string, number> = { A: 0, B: 16, C: 0, D: 0, E: 8 };
+/** Product tax treatment is retained to distinguish zero-rated, exempt and other 0% lines. */
+const KNOWN_TAX_CODES = new Set(['A', 'B', 'C', 'D', 'E']);
 /** Values stored by the old TIMS product selector; translate them without rewriting historical product records. */
 const LEGACY_TIMS_TO_KRA: Record<string, string> = { A: 'B', B: 'E', C: 'C', D: 'D', E: 'A' };
 const LEGACY_TIMS_RATE: Record<string, number | null> = { A: 1600, B: 800, C: 0, D: 0, E: 0 };
@@ -16,32 +16,34 @@ function taxCode(product: any, rateBp: number) {
   const productName = product?.name ?? 'this item';
   const kraCode = String(product?.etims?.taxTyCd ?? '').trim().toUpperCase();
   if (kraCode) {
-    if ('ABCDE'.includes(kraCode) && kraCode.length === 1 && KRA_TAX_RATE[kraCode]! * 100 === rateBp) return kraCode;
-    throw new IntegrationError(`KRA tax type ${kraCode} on ${productName} does not match its ${rateBp / 100}% AfeyPOS VAT rate. For standard 16% VAT, use KRA tax type B.`, undefined, undefined, false);
+    if (KNOWN_TAX_CODES.has(kraCode)) return kraCode;
+    throw new IntegrationError(`Unknown product tax treatment ${kraCode} on ${productName}. Choose a valid product tax category before sending it to the G03.`, undefined, undefined, false);
   }
 
   const legacy = String(product?.tims?.taxCode ?? '').trim().toUpperCase();
   if (legacy) {
     const converted = LEGACY_TIMS_TO_KRA[legacy];
-    if (converted && LEGACY_TIMS_RATE[legacy] === rateBp) return converted;
-    throw new IntegrationError(`Legacy TIMS category ${legacy} on ${productName} does not match its ${rateBp / 100}% AfeyPOS VAT rate; set the KRA tax type on the product.`, undefined, undefined, false);
+    if (converted && LEGACY_TIMS_RATE[legacy] !== null) return converted;
+    throw new IntegrationError(`Unknown legacy product tax treatment ${legacy} on ${productName}; set a supported product tax category.`, undefined, undefined, false);
   }
 
   if (rateBp === 1600) return 'B';
   if (rateBp === 800) return 'E';
+  if (rateBp > 0 && rateBp <= 10000) return 'D';
   if (rateBp === 0) {
     throw new IntegrationError(`Set the KRA tax type for ${productName} (exempt, zero-rated or non-VAT) before sending it to the control unit.`, undefined, undefined, false);
   }
-  throw new IntegrationError(`TIMS does not have a KRA tax type for ${rateBp / 100}% VAT on ${productName}.`, undefined, undefined, false);
+  throw new IntegrationError(`Set a valid product VAT percentage for ${productName}.`, undefined, undefined, false);
 }
 
 function taxRows(lines: EtrInvoice['items']) {
   const by = new Map<string, { code: string; rate: number; taxable: number; tax: number }>();
   for (const line of lines) {
-    const row = by.get(line.taxCode) ?? { code: line.taxCode, rate: line.taxRate, taxable: 0, tax: 0 };
+    const key = `${line.taxCode}:${line.taxRate.toFixed(2)}`;
+    const row = by.get(key) ?? { code: line.taxCode, rate: line.taxRate, taxable: 0, tax: 0 };
     row.taxable += line.total - line.taxAmount;
     row.tax += line.taxAmount;
-    by.set(line.taxCode, row);
+    by.set(key, row);
   }
   return [...by.values()].map((row) => ({ ...row, taxable: Math.round(row.taxable * 100) / 100, tax: Math.round(row.tax * 100) / 100 }));
 }
@@ -88,7 +90,8 @@ async function invoiceItems(lines: any[]) {
       discount: money(discountCents),
       total,
       taxCode: code,
-      taxRate: KRA_TAX_RATE[code]!,
+      // The G03 class is selected from the exact rate stored on the product/sale line.
+      taxRate: rateBp / 100,
       taxAmount: money(taxCents),
     });
   }

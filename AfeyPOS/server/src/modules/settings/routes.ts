@@ -525,6 +525,8 @@ router.post('/settings/integrations', requirePermission('integrations.manage'), 
   const body = parse(integrationSchema, req.body);
   // Device readback is written only by the fiscal handshake endpoint, never by a settings form.
   delete body.settings.lastDeviceVatRates;
+  // G03 class selection is driven by each product's own VAT percentage, not a saved KRA mapping.
+  if (body.kind === 'tims') delete body.settings.g03VatGroupByTaxCode;
   if (!PROVIDERS[body.kind].includes(body.provider)) throw badRequest(`Unknown ${body.kind} provider`);
   if (isSimulator(body) && body.environment === 'production') throw badRequest('The simulator cannot be used in production mode');
   if (body.kind === 'payment') assertGatewayFields(body.provider, body.settings, body.secrets ?? {});
@@ -586,6 +588,7 @@ router.patch('/settings/integrations/:id', requirePermission('integrations.manag
   const { secrets, ...rest } = body;
   if (rest.provider && !PROVIDERS[cfg.kind].includes(rest.provider)) throw badRequest(`Unknown ${cfg.kind} provider`);
   const nextSettings = rest.settings ? { ...(cfg.settings ?? {}), ...rest.settings } : undefined;
+  if (cfg.kind === 'tims' && nextSettings) delete nextSettings.g03VatGroupByTaxCode;
   if (cfg.kind === 'whatsapp') assertWhatsAppSettings(nextSettings ?? cfg.settings ?? {}, { ...openSecrets(cfg), ...(secrets ?? {}) });
   if (cfg.kind === 'etims' && cfg.settings?.initializedAt) {
     const nextProvider = rest.provider ?? cfg.provider;
