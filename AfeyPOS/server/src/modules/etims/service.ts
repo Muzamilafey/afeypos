@@ -159,7 +159,7 @@ export function etimsQrUrl(cfg: Cfg, rcptSign: string, details: { invoiceNo?: nu
       cuSerial: details.cuSerial ?? cfg.settings?.cuSerial ?? cfg.settings?.sdcId ?? 'SIMULATOR',
       signature: rcptSign,
     });
-    return `https://etims.kra.go.ke/receipt?${data.toString()}`;
+    return `https://itax.kra.go.ke/KRA-portal/invoiceChk.htm?actionCode=loadPage&invoiceNo=?${data.toString()}`;
   }
   const host = cfg.environment === 'production' ? 'https://etims.kra.go.ke' : 'https://etims-sbx.kra.go.ke';
   return `${host}/common/link/etims/receipt/indexEtimsReceiptData?Data=${cfg.settings?.tin ?? ''}${cfg.settings?.bhfId ?? '00'}${rcptSign}`;

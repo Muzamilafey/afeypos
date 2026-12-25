@@ -40,7 +40,6 @@ import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
 import { logFiscal } from '../etims/fiscal.js';
 
 const showKeys = ['logo', 'tagline', 'address', 'phone', 'email', 'taxPin', 'cashier', 'till', 'branch', 'customer', 'sku', 'unitPrice', 'itemCount', 'taxSummary', 'savings', 'loyalty', 'barcode', 'qr', 'poweredBy'] as const;
-const salesHistoryClearBlockedStatuses = ['pending', 'processing', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation', 'signed'];
 const salesHistoryPinLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many PIN attempts. Wait 15 minutes and try again.' } } });
 const receiptSchema = z.object({
   template: z.enum(RECEIPT_TEMPLATES),
@@ -150,16 +149,14 @@ function requireSalesHistoryAdmin(req: Request) {
 }
 
 async function salesHistoryClearPreview() {
-  const [sales, returns, linkedDocuments] = await Promise.all([
+  const [sales, returns, linkedDocuments, fiscalSales, fiscalReturns] = await Promise.all([
     Sale.countDocuments({}),
     SaleReturn.countDocuments({}),
     SalesDocument.countDocuments({ $or: [{ saleId: { $type: 'objectId' } }, { convertedSaleId: { $type: 'objectId' } }] }),
+    Sale.countDocuments({ $or: [{ 'etims.status': { $exists: true } }, { 'tims.status': { $exists: true } }] }),
+    SaleReturn.countDocuments({ $or: [{ 'etims.status': { $exists: true } }, { 'tims.status': { $exists: true } }] }),
   ]);
-  const [blockedSales, blockedReturns] = await Promise.all([
-    Sale.countDocuments({ $or: [{ 'etims.status': { $in: salesHistoryClearBlockedStatuses } }, { 'tims.status': { $in: salesHistoryClearBlockedStatuses } }] }),
-    SaleReturn.countDocuments({ $or: [{ 'etims.status': { $in: salesHistoryClearBlockedStatuses } }, { 'tims.status': { $in: salesHistoryClearBlockedStatuses } }] }),
-  ]);
-  return { sales, returns, linkedDocuments, fiscalRecordsToReconcile: blockedSales + blockedReturns };
+  return { sales, returns, linkedDocuments, fiscalAttachments: fiscalSales + fiscalReturns };
 }
 
 router.get('/settings/sales-history/clear-preview', requirePermission('settings.manage'), async (req, res) => {
@@ -177,9 +174,6 @@ router.post('/settings/sales-history/clear', requirePermission('settings.manage'
   let cleared = { sales: 0, returns: 0 };
   await withTransaction(async () => {
     const preview = await salesHistoryClearPreview();
-    if (preview.fiscalRecordsToReconcile) {
-      throw new AppError(409, 'SALES_HISTORY_FISCAL_RECORDS', preview.fiscalRecordsToReconcile + ' sales or returns still have a signed, queued, or uncertain TIMS/eTIMS status. Reconcile those first; their records cannot be removed safely.');
-    }
     if (preview.linkedDocuments) {
       throw new AppError(409, 'SALES_HISTORY_LINKED_DOCUMENTS', preview.linkedDocuments + ' sales orders or invoices are linked to sales. Resolve those document links before clearing sales history.');
     }
@@ -187,7 +181,7 @@ router.post('/settings/sales-history/clear', requirePermission('settings.manage'
     cleared = { sales: saleDelete.deletedCount ?? 0, returns: returnDelete.deletedCount ?? 0 };
     await audit(req, {
       action: 'settings.sales_history_deleted', entity: 'Sale',
-      details: { salesDeleted: cleared.sales, returnsDeleted: cleared.returns, fiscalRecordsPreserved: true, cashAndStockLedgersPreserved: true, zReportsPreserved: true },
+      details: { salesDeleted: cleared.sales, returnsDeleted: cleared.returns, fiscalAttachmentsDeleted: preview.fiscalAttachments, cashAndStockLedgersPreserved: true, zReportsPreserved: true, fiscalDeviceAndKraJournalsUntouched: true },
     });
   });
   res.json({ data: cleared });

@@ -1553,8 +1553,9 @@ export function PaymentModal({ cart, total, till, shift, initialMethod, initialV
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || override) return;
       const tag = (document.activeElement as HTMLElement | null)?.tagName ?? '';
-      if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(tag)) return;
-    if (canComplete && !busy) { e.preventDefault(); complete(); }
+      if (e.defaultPrevented || /^(TEXTAREA|SELECT|BUTTON)$/.test(tag)) return;
+      if (tag === 'INPUT' && !(cart.cashierDeskOrder && canComplete)) return;
+      if (canComplete && !busy) { e.preventDefault(); complete(); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);

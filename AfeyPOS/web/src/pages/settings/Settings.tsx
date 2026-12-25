@@ -35,7 +35,7 @@ export function BusinessSettingsPage() {
   const isAdmin = Boolean(me?.user.roles.some((r: string) => r === 'tenant_owner' || r === 'business_admin'));
   const clearSalesPreview = useQuery({
     queryKey: ['sales-history-clear-preview'],
-    queryFn: () => api<{ data: { sales: number; returns: number; linkedDocuments: number; fiscalRecordsToReconcile: number } }>('/settings/sales-history/clear-preview').then((r) => r.data),
+    queryFn: () => api<{ data: { sales: number; returns: number; linkedDocuments: number; fiscalAttachments: number } }>('/settings/sales-history/clear-preview').then((r) => r.data),
     enabled: isAdmin,
   });
   if (!q.data || !f) return <Loading />;
@@ -160,8 +160,8 @@ export function BusinessSettingsPage() {
           <p className="text-sm text-ink-600 dark:text-ink-300">Starts future receipt numbers at 1 while keeping earlier receipts unchanged. The system tracks the new series separately for safe syncing and records the reset in the audit trail.</p>
         </Card>}
         {isAdmin && <Card title="Delete sales history" actions={<Button variant="danger" disabled={clearSalesPreview.isLoading || !clearSalesPreview.data || (!clearSalesPreview.data.sales && !clearSalesPreview.data.returns)} onClick={() => { setClearSalesError(null); setClearSalesOpen(true); }}>Delete all sales history</Button>}>
-          <p className="text-sm text-ink-600 dark:text-ink-300">Permanently removes local sale and return details from Sales history. Cash movements, printed Z reports, stock and accounting ledgers, fiscal journal references, and the audit trail are retained.</p>
-          {clearSalesPreview.data && <p className="mt-2 text-sm font-medium">{clearSalesPreview.data.sales} sales · {clearSalesPreview.data.returns} returns to remove{clearSalesPreview.data.linkedDocuments ? ' · ' + clearSalesPreview.data.linkedDocuments + ' linked sales documents' : ''}{clearSalesPreview.data.fiscalRecordsToReconcile ? ' · ' + clearSalesPreview.data.fiscalRecordsToReconcile + ' fiscal records must be reconciled first' : ''}</p>}
+          <p className="text-sm text-ink-600 dark:text-ink-300">Permanently removes local sale and return details, including any TIMS/eTIMS status stored on them. Cash movements, printed Z reports, stock and accounting ledgers, and the audit trail remain. The fiscal device and KRA journals are not changed.</p>
+          {clearSalesPreview.data && <p className="mt-2 text-sm font-medium">{clearSalesPreview.data.sales} sales · {clearSalesPreview.data.returns} returns to remove{clearSalesPreview.data.linkedDocuments ? ' · ' + clearSalesPreview.data.linkedDocuments + ' linked sales documents' : ''}{clearSalesPreview.data.fiscalAttachments ? ' · ' + clearSalesPreview.data.fiscalAttachments + ' have fiscal details that will be removed from local history' : ''}</p>}
           <ErrorBox error={clearSalesPreview.error} />
         </Card>}
         </div>
@@ -183,7 +183,7 @@ export function BusinessSettingsPage() {
       {tab === 'data' && <DataSettings />}
       {isAdmin && <Modal open={clearSalesOpen} onClose={() => setClearSalesOpen(false)} title="Delete all sales history" variant="center" dismissable={!clearSalesBusy}>
         <div className="space-y-3">
-          <p className="text-sm text-ink-600 dark:text-ink-300">This permanently deletes local sale and return detail records. Existing stock/cash/accounting ledgers and Z reports remain. Signed or unresolved TIMS/eTIMS records block deletion.</p>
+          <p className="text-sm text-ink-600 dark:text-ink-300">This permanently deletes local sale and return details, including TIMS/eTIMS status and invoice references stored on those records. It does not cancel or erase a receipt from the fiscal device or KRA journal. Deleted local references cannot be reconciled in Afey POS afterward. Stock/cash/accounting ledgers and Z reports remain.</p>
           <Field label="Type DELETE SALES HISTORY to confirm"><Input value={clearSalesPhrase} autoComplete="off" onChange={(e) => setClearSalesPhrase(e.target.value)} /></Field>
           <Field label="Your administrator PIN"><Input type="password" inputMode="numeric" autoComplete="off" value={clearSalesPin} onChange={(e) => setClearSalesPin(e.target.value.replace(/\D/g, '').slice(0, 8))} /></Field>
           <ErrorBox error={clearSalesError} />
