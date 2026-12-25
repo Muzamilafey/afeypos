@@ -345,7 +345,7 @@ export class EtrGateway implements EtimsGateway {
       const serial = this.cfg.cuSerial || 'KRAMW000SIM0001';
       const no = `${serial.replace(/\D/g, '').padStart(10, '0').slice(-10)}${String(sequence).padStart(9, '0')}`;
       const qr = new URLSearchParams({ mode: 'etr-simulator', cuInvoice: no, cuSerial: serial, dateTime: invoice.dateTime });
-      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `afeypos-sim://receipt?${qr.toString()}`, dateTime: invoice.dateTime }, this.cfg);
+      const sig = readEtrSignature({ cuInvoiceNumber: no, cuSerialNumber: serial, qrCode: `https://etims.kra.go.ke/receipt?${qr.toString()}`, dateTime: invoice.dateTime }, this.cfg);
       EtrGateway.simulatedSigned.set(invoice.invoiceNumber, sig);
       return sig;
     }
