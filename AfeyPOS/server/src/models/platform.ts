@@ -52,6 +52,8 @@ const tenantSettingsSchema = new Schema(
     logoFileId: { type: String },
     /** Admin-uploaded QR artwork shown only on eTIMS simulator receipts; never a KRA verification QR. */
     simulatorReceiptQrFileId: { type: String },
+    /** Admin-selected display serial for clearly marked eTIMS simulator receipts only. */
+    simulatorReceiptSerialNumber: { type: String, maxlength: 40 },
     /** Square PNG app icons made from the logo (desktop / phone app icon); `source` is the logo they were made from. */
     appIcon: { source: { type: String }, i192: { type: String }, i512: { type: String }, m512: { type: String } },
     tagline: { type: String },

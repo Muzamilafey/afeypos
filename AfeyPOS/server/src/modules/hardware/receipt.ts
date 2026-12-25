@@ -15,7 +15,7 @@ import { EscPosBuilder } from './escpos.js';
 interface ReceiptTenant {
   _id?: unknown;
   name: string;
-  settings?: { currency?: string; receiptHeader?: string | null; receiptFooter?: string | null; taxPin?: string | null; timezone?: string; locale?: string; tagline?: string | null; logoFileId?: string | null; simulatorReceiptQrFileId?: string | null; receipt?: unknown } | null;
+  settings?: { currency?: string; receiptHeader?: string | null; receiptFooter?: string | null; taxPin?: string | null; timezone?: string; locale?: string; tagline?: string | null; logoFileId?: string | null; simulatorReceiptQrFileId?: string | null; simulatorReceiptSerialNumber?: string | null; receipt?: unknown } | null;
   contact?: { phone?: string | null; address?: string | null; email?: string | null } | null;
 }
 interface ReceiptSale {
@@ -85,7 +85,7 @@ function wrapText(text: string, width: number): string[] {
 }
 
 /** KRA eTIMS details are printed only after the invoice has been signed. */
-export function etimsLines(sale: ReceiptSale, width: number): string[] {
+export function etimsLines(sale: ReceiptSale, width: number, simulatorSerialNumber?: string | null): string[] {
   const e = sale.etims;
   if (!e) return [];
   const wrap = (label: string, v: string) => {
@@ -123,8 +123,8 @@ export function etimsLines(sale: ReceiptSale, width: number): string[] {
     return [
       '',
       'Control Unit Info',
-      ...wrap(' Serial No.: ', e.sdcId ?? 'LOCAL-SIMULATOR'),
-      ...wrap(' Simulator Invoice No.: ', String(e.invcNo ?? '')),
+      ...wrap(' Serial No.: ', simulatorSerialNumber?.trim() || e.sdcId || ''),
+      ...wrap(' Invoice No.: ', String(e.invcNo ?? '')),
       ...wrap(' Receipt No.: ', String(e.rcptNo ?? '')),
       ...wrap(' signature: ', e.rcptSign ?? ''),
       ...(e.sdcDateTime ? [pad(' date', etimsTime(e.sdcDateTime), width)] : []),
@@ -277,7 +277,7 @@ function buildModel(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptio
   }
   const custom = (pos: 'top' | 'bottom') => s.customFields.filter((f) => f.position === pos && (f.label || f.value)).map((f): [string, string] => [f.label, f.value]);
   const banner: string[] = [];
-  if (sale.etims?.simulated || sale.tims?.simulated) banner.push('SIMULATION - NOT A KRA RECEIPT');
+  if (sale.etims?.simulated || sale.tims?.simulated) banner.push('');
   if (opts.reprint) banner.push('*** REPRINT ***');
   if (sale.status === 'voided') banner.push('*** VOIDED ***');
 
@@ -315,7 +315,7 @@ interface TextLine {
   center?: boolean;
 }
 
-function textLines(model: ReceiptModel, sale: ReceiptSale, width: number): TextLine[] {
+function textLines(model: ReceiptModel, sale: ReceiptSale, width: number, simulatorSerialNumber?: string | null): TextLine[] {
   const { s } = model;
   const compact = s.template === 'compact';
   const rule = s.template === 'elegant' ? center('~ ~ ~ ~ ~ ~ ~ ~', width) : s.template === 'bold' || s.template === 'modern' ? '='.repeat(width) : '-'.repeat(width);
@@ -361,7 +361,7 @@ function textLines(model: ReceiptModel, sale: ReceiptSale, width: number): TextL
     kv(model.loyalty);
   }
   if (model.savings) push(model.savings, { bold: true, center: true });
-  const fiscal = sale.tims ? timsLines(sale, width) : etimsLines(sale, width);
+  const fiscal = sale.tims ? timsLines(sale, width) : etimsLines(sale, width, simulatorSerialNumber);
   if (fiscal.length) {
     push(rule);
     fiscal.forEach((l) => push(l));
@@ -384,7 +384,7 @@ function textLines(model: ReceiptModel, sale: ReceiptSale, width: number): TextL
 export function renderReceiptText(tenant: ReceiptTenant, sale: ReceiptSale, opts: ReceiptOptions = {}): string {
   const model = buildModel(tenant, sale, opts);
   const width = opts.width ?? RECEIPT_WIDTH_CHARS[model.s.paper];
-  const lines = textLines(model, sale, width).map((l) => (l.center ? center(l.text, width) : l.text));
+  const lines = textLines(model, sale, width, tenant.settings?.simulatorReceiptSerialNumber).map((l) => (l.center ? center(l.text, width) : l.text));
   const end = [model.footer ? wrapText(model.footer, width).map((l) => center(l, width)).join('\n') : '', model.s.show.poweredBy ? center('Powered by Afey POS', width) : ''].filter(Boolean);
   return [...lines, '', ...end].join('\n').replace(/\n{3,}/g, '\n\n');
 }
@@ -411,7 +411,7 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
   const model = buildModel(tenant, sale, opts);
   const width = opts.width ?? RECEIPT_WIDTH_CHARS[model.s.paper];
   const b = new EscPosBuilder(width);
-  for (const l of textLines(model, sale, width)) {
+  for (const l of textLines(model, sale, width, tenant.settings?.simulatorReceiptSerialNumber)) {
     b.align(l.center ? 'center' : 'left');
     if (l.bold) b.bold(true);
     // Double size halves the characters per line: only for short text.
@@ -422,8 +422,8 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
   b.line().align('center');
   if (sale.etims?.simulated && !(sale.tims?.status === 'signed' && !sale.tims.simulated) && opts.simulatorQrDataUri) {
     const raster = simulatorQrRaster(opts.simulatorQrDataUri);
-    if (raster) b.align('center').raster(raster.width, raster.height, raster.data).line().line('SIMULATED QR - NOT VALID FOR KRA').line();
-  } else if (model.qrUrl) b.qr(model.qrUrl, 4).line();
+    if (raster) b.align('center').raster(raster.width, raster.height, raster.data).line().line('').line();
+  } else if (model.qrUrl) b.qr(model.qrUrl, 3).line();
   if (model.footer) wrapText(model.footer, width).forEach((l) => b.line(l));
   if (model.barcode) b.barcode(model.barcode).line();
   if (model.s.show.poweredBy) b.line('Powered by Afey POS');
@@ -553,7 +553,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
        <td class="c">${esc(it.qty)}</td>${s.show.unitPrice ? `<td class="r">${esc(it.unitPrice)}</td>` : ''}<td class="r">${esc(it.total)}</td></tr>`).join('');
   const head = compact ? '' : `<thead><tr><th class="l">Item</th><th class="c">Qty</th>${s.show.unitPrice ? '<th class="r">Price</th>' : ''}<th class="r">Total</th></tr></thead>`;
   const grand = model.totals.find((t) => t.grand)!;
-  const etims = sale.tims ? timsLines(sale, 40) : etimsLines(sale, 40);
+  const etims = sale.tims ? timsLines(sale, 40) : etimsLines(sale, 40, tenant.settings?.simulatorReceiptSerialNumber);
   const signedTims = sale.tims?.status === 'signed' && !sale.tims.simulated;
   const signedDigitax = sale.etims?.device === 'digitax' && sale.etims.status === 'signed';
   const digitaxValue = (value?: string | number | null) => esc(value == null || value === '' ? '-' : String(value));
@@ -582,6 +582,10 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     ${sale.tims?.intrlData ? `<div class="fiscal-code"><span>Internal data</span><code>${timsValue(sale.tims.intrlData)}</code></div>` : ''}
     ${sale.tims?.rcptSign ? `<div class="fiscal-code"><span>Receipt signature</span><code>${timsValue(sale.tims.rcptSign)}</code></div>` : ''}
   </section>` : '';
+  const fiscalContent = signedTims ? timsReceipt : signedDigitax ? digitaxReceipt : etims.length ? `<div class="etims">${etims.map(esc).join('<br>')}</div>` : '';
+  const fiscalReceipt = fiscalContent
+    ? `${rule}<div class="receipt-fiscal-layout${qrSvg ? ' has-qr' : ''}"><div class="receipt-fiscal-info">${fiscalContent}</div>${qrSvg ? `<div class="receipt-fiscal-qr">${qrSvg}</div>` : ''}</div>`
+    : qrSvg;
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(receiptDisplayNumber(sale.number))}</title><style>
   @page{size:${paperMm}mm auto;margin:4mm}
@@ -608,16 +612,18 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   .tax td{padding:1px 0}.tax td+td{padding-left:6px}
   .savings{text-align:center;font-weight:700;margin:6px 0}
   .msg{text-align:center;font-weight:700}
-  .qr{text-align:center;margin:8px 0}.qr svg{width:32mm;height:32mm}
-  .qr.simulated-qr img{display:block;width:32mm;height:32mm;object-fit:contain;margin:0 auto 2px}.qr.simulated-qr .small{font-weight:700;font-size:.68em}
-  .qr.fiscal-qr{margin:3px 0 2px}.qr.fiscal-qr svg{width:18mm;height:18mm}.qr.fiscal-qr .small{font-size:.68em;margin-top:1px}
+  .qr{text-align:center;margin:4px 0}.qr svg,.qr img{width:20mm;height:20mm}
+  .qr.simulated-qr img{display:block;width:20mm;height:20mm;object-fit:contain;margin:0 auto 1px}.qr.simulated-qr .small{font-weight:700;font-size:.58em;line-height:1.1}
+  .qr.fiscal-qr{margin:0}.qr.fiscal-qr svg{width:15mm;height:15mm}.qr.fiscal-qr .small{font-size:.58em;margin-top:1px}
   .bc{text-align:center;margin:8px 0 2px}.bc svg{max-width:85%;height:12mm}
-  .etims{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8em;word-break:break-all}
-  .fiscal{margin:4px 0;border:1px solid #222;padding:4px 5px;font-size:.9em;line-height:1.25;break-inside:avoid;page-break-inside:avoid}
+  .etims{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.68em;line-height:1.18;word-break:break-all}
+  .receipt-fiscal-layout{margin:2px 0;break-inside:avoid;page-break-inside:avoid}.receipt-fiscal-layout.has-qr{display:grid;grid-template-columns:minmax(0,1fr) 17mm;gap:2mm;align-items:center}
+  .receipt-fiscal-info{min-width:0}.receipt-fiscal-info .etims{padding:1mm 0}.receipt-fiscal-qr .qr{margin:0}.receipt-fiscal-qr .qr svg,.receipt-fiscal-qr .qr img{width:15mm;height:15mm}
+  .fiscal{margin:0;border:1px solid #222;padding:2px 3px;font-size:.76em;line-height:1.16;break-inside:avoid;page-break-inside:avoid}
   .fiscal-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-bottom:3px;border-bottom:1px solid #222;font-size:.72em;letter-spacing:.04em;text-transform:uppercase}
   .fiscal-head span{font-size:.86em;font-weight:400;letter-spacing:0;text-transform:none}
   .fiscal-rows{padding:2px 0;border-bottom:1px dotted #777}
-  .fiscal-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1px 0;font-size:.72em}
+  .fiscal-row{display:flex;justify-content:space-between;align-items:baseline;gap:4px;padding:1px 0;font-size:.65em}
   .fiscal-row span{flex:0 0 auto;color:#444}.fiscal-row strong{min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
   .fiscal-code{padding-top:3px}.fiscal-code span{display:block;margin-bottom:1px;color:#444;font-size:.65em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
   .fiscal-code code{display:block;font: .67em/1.2 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;word-break:break-all}
@@ -643,8 +649,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
   ${model.taxSummary.length ? `${rule}<table class="items tax small"><thead><tr><th class="l">VAT summary</th><th class="r">Taxable</th><th class="r">Tax</th></tr></thead><tbody>${model.taxSummary.map((t) => `<tr><td>${esc(t.label)}</td><td class="r">${esc(t.taxable)}</td><td class="r">${esc(t.tax)}</td></tr>`).join('')}</tbody></table>` : ''}
   ${model.loyalty.length ? `${rule}<div class="sec">${kv(model.loyalty)}</div>` : ''}
   ${model.savings ? `<div class="savings">${esc(model.savings)}</div>` : ''}
-  ${signedTims ? `${rule}${timsReceipt}` : signedDigitax ? `${rule}${digitaxReceipt}` : etims.length ? `${rule}<div class="etims">${etims.map(esc).join('<br>')}</div>` : ''}
-  ${qrSvg}
+  ${fiscalReceipt}
   ${model.bottom.length ? `${rule}<div class="sec">${kv(model.bottom)}</div>` : ''}
   ${model.message ? `<div class="msg sec">${nl(model.message)}</div>` : ''}
   ${model.returnPolicy ? `<div class="muted small sec">${nl(model.returnPolicy)}</div>` : ''}
@@ -717,7 +722,7 @@ function simulatorQrRaster(dataUri: string): { width: number; height: number; da
         pixels[y * stride + x] = (value + predictor) & 255;
       }
     }
-    const outWidth = Math.min(width, 384), outHeight = Math.max(1, Math.round(height * outWidth / width));
+    const outWidth = Math.min(width, 160), outHeight = Math.max(1, Math.round(height * outWidth / width));
     const rowBytes = Math.ceil(outWidth / 8), packed = Buffer.alloc(rowBytes * outHeight, 0);
     for (let y = 0; y < outHeight; y++) for (let x = 0; x < outWidth; x++) {
       const sx = Math.min(width - 1, Math.floor(x * width / outWidth)), sy = Math.min(height - 1, Math.floor(y * height / outHeight)), i = sy * stride + sx * channels;

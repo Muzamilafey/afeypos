@@ -79,6 +79,7 @@ const settingsSchema = z.object({
       dailyReportEmails: z.array(z.string().email()).max(5),
       logoFileId: z.string().regex(/^[a-f0-9]{32}\.(png|jpg|webp)$/).or(z.literal('')),
       simulatorReceiptQrFileId: z.string().regex(/^[a-f0-9]{32}\.png$/).or(z.literal('')),
+      simulatorReceiptSerialNumber: z.string().trim().max(40),
       appIcon: z.object({ source: z.string().regex(/^[a-f0-9]{32}\.(png|jpg|webp)$/), i192: z.string().regex(/^[a-f0-9]{32}\.png$/), i512: z.string().regex(/^[a-f0-9]{32}\.png$/), m512: z.string().regex(/^[a-f0-9]{32}\.png$/) }).nullable(),
       tagline: z.string().max(120),
       creditReminders: z.object({ enabled: z.boolean(), overdueDays: z.number().int().min(1).max(180) }).partial(),
@@ -98,8 +99,8 @@ router.get('/settings/business', requirePermission('settings.manage'), async (re
 
 router.patch('/settings/business', requirePermission('settings.manage'), async (req, res) => {
   const body = parse(settingsSchema, req.body);
-  if (body.settings && Object.prototype.hasOwnProperty.call(body.settings, 'simulatorReceiptQrFileId') && !req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin')) {
-    throw forbidden('Only owners and business administrators can change the simulator receipt QR');
+  if (body.settings && (Object.prototype.hasOwnProperty.call(body.settings, 'simulatorReceiptQrFileId') || Object.prototype.hasOwnProperty.call(body.settings, 'simulatorReceiptSerialNumber')) && !req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin')) {
+    throw forbidden('Only owners and business administrators can change simulator receipt details');
   }
   const set: Record<string, unknown> = {};
   if (body.name) set.name = body.name;

@@ -46,7 +46,7 @@ export function BusinessSettingsPage() {
       // The installed app's icon is made from the logo (once per logo).
       const appIcon = !s.logoFileId ? null : s.appIcon?.source === s.logoFileId ? s.appIcon : await makeAppIcons(s.logoFileId).catch(() => s.appIcon ?? null);
       if (appIcon !== (s.appIcon ?? null)) setS('appIcon', appIcon);
-      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', ...(isAdmin ? { simulatorReceiptQrFileId: s.simulatorReceiptQrFileId ?? '' } : {}), appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
+      await api('/settings/business', { method: 'PATCH', body: { name: f.name, contact: { email: f.contact.email || undefined, phone: f.contact.phone || undefined, address: f.contact.address || undefined }, settings: { currency: s.currency, timezone: s.timezone, locale: s.locale, taxPin: s.taxPin ?? '', defaultTaxRateBp: s.defaultTaxRateBp, pricesIncludeTax: s.pricesIncludeTax, allowNegativeStock: s.allowNegativeStock, logoFileId: s.logoFileId ?? '', ...(isAdmin ? { simulatorReceiptQrFileId: s.simulatorReceiptQrFileId ?? '', simulatorReceiptSerialNumber: s.simulatorReceiptSerialNumber ?? '' } : {}), appIcon, tagline: s.tagline ?? '', stkPendingTimeoutSeconds: s.stkPendingTimeoutSeconds, variableWeight: s.variableWeight, loyalty: s.loyalty, restrictedSaleHours: { start: s.restrictedSaleHours?.start ?? '', end: s.restrictedSaleHours?.end ?? '' }, dailyReportEmails: s.dailyReportEmails ?? [], creditReminders: s.creditReminders, returns: { windowDays: s.returns?.windowDays ?? 14, approvalAboveCents: s.returns?.approvalAboveCents ?? 0, restockByDefault: s.returns?.restockByDefault ?? true }, staffLogin: { cardRequiresPin: s.staffLogin?.cardRequiresPin ?? true }, ...(s.crm?.birthdayGreeting ? { crm: { birthdayGreeting: { enabled: Boolean(s.crm.birthdayGreeting.enabled), channel: s.crm.birthdayGreeting.channel ?? 'sms', offer: s.crm.birthdayGreeting.offer ?? '' } } } : {}) } } });
       await reload();
       toast.success('Settings saved');
     } catch (e) { toast.error(e); }
@@ -106,7 +106,7 @@ export function BusinessSettingsPage() {
           <div className="rounded-md border border-dashed border-ink-200 p-3 text-sm dark:border-ink-700 sm:col-span-2"><Icon name="receipt" className="mr-1.5 inline h-4 w-4 text-ink-400" />Receipt header, footer, template and fields: <Link className="font-semibold text-brand-600 hover:underline" to="/settings/receipts">Settings &gt; Receipts</Link></div>
           <Field label="Tagline" hint="Shown under your name on the sign-in page"><Input maxLength={120} value={s.tagline ?? ''} onChange={(e) => setS('tagline', e.target.value)} placeholder="e.g. Quality building materials since 2005" /></Field>
           <div className="sm:col-span-2"><BusinessLogoField fileId={s.logoFileId} onChange={(id) => setS('logoFileId', id)} /></div>
-          {isAdmin && <div className="sm:col-span-2"><SimulatorReceiptQrField fileId={s.simulatorReceiptQrFileId} onChange={(id) => setS('simulatorReceiptQrFileId', id)} /></div>}
+          {isAdmin && <div className="sm:col-span-2"><SimulatorReceiptQrField fileId={s.simulatorReceiptQrFileId} onChange={(id) => setS('simulatorReceiptQrFileId', id)} serialNumber={s.simulatorReceiptSerialNumber ?? ''} onSerialNumberChange={(value) => setS('simulatorReceiptSerialNumber', value)} /></div>}
         </div></Card>
       )}
       {tab === 'sales' && (
@@ -1245,7 +1245,7 @@ function BusinessLogoField({ fileId, onChange }: { fileId?: string; onChange: (i
   );
 }
 
-function SimulatorReceiptQrField({ fileId, onChange }: { fileId?: string; onChange: (id: string) => void }) {
+function SimulatorReceiptQrField({ fileId, onChange, serialNumber, onSerialNumberChange }: { fileId?: string; onChange: (id: string) => void; serialNumber: string; onSerialNumberChange: (value: string) => void }) {
   const toast = useToast();
   const [preview, setPreview] = useState<string | null>(null);
   useEffect(() => {
@@ -1283,6 +1283,9 @@ function SimulatorReceiptQrField({ fileId, onChange }: { fileId?: string; onChan
   return (
     <div>
       <div className="label">Simulator receipt QR</div>
+      <Field label="Simulator control unit serial number" hint="Printed only on eTIMS simulator receipts. Example: KRACU0100000001">
+        <Input maxLength={40} value={serialNumber} onChange={(e) => onSerialNumberChange(e.target.value)} placeholder="KRACU0100000001" />
+      </Field>
       <div className="flex items-center gap-4">
         <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded border border-ink-200 bg-white dark:border-ink-700">
           {preview ? <img src={preview} alt="Uploaded simulated QR code" className="h-full w-full object-contain p-1" /> : <span className="px-2 text-center text-xs text-ink-400">No QR uploaded</span>}
