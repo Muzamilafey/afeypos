@@ -443,7 +443,7 @@ export function renderReceiptEscPos(tenant: ReceiptTenant, sale: ReceiptSale, op
   b.line().align('center');
   if (model.qrUrl) {
     b.qr(model.qrUrl, 3).line();
-    if (hasSimulatorSignature(sale)) b.bold(true).line('SIMULATOR').bold(false);
+    if (hasSimulatorSignature(sale)) b.bold(true).line('').bold(false);
   }
   if (model.footer) wrapText(model.footer, width).forEach((l) => b.line(l));
   if (model.barcode) b.barcode(model.barcode).line();
@@ -562,7 +562,7 @@ export function renderReceiptHtml(tenant: ReceiptTenant, sale: ReceiptSale, opts
     const qr = qrcode(0, 'M');
     qr.addData(model.qrUrl);
     qr.make();
-    const qrCaption = hasSimulatorSignature(sale) ? 'SIMULATOR' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
+    const qrCaption = hasSimulatorSignature(sale) ? '' : sale.etims?.device === 'digitax' && sale.etims.status !== 'signed' ? 'DigiTax status' : 'Scan to verify with KRA';
     qrSvg = `<div class="qr${signedFiscalReceipt ? ' fiscal-qr' : ''}">${qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true })}<div class="small">${esc(qrCaption)}</div></div>`;
   }
   const compact = s.template === 'compact';

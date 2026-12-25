@@ -581,7 +581,7 @@ const OTHER_PROVIDERS: Record<string, string> = {
 };
 const TILE_COLORS = ['#4a9be3', '#62b86f', '#9b7fd6', '#e8625b', '#f3c24c', '#3fb8b0'];
 const NAMES: Record<string, string> = { talksasa: 'Talk Sasa', africastalking: "Africa's Talking", smtp: 'SMTP email (any mail service)' };
-const providerTitle = (kind: IntegrationKind, p: string) => (kind === 'tims' && p === 'etr' ? 'TIMS control unit (manufacturer adapter)' : NAMES[p] ? NAMES[p]! : kind === 'mpesa' ? (p === 'mock' ? 'M-Pesa simulator' : 'M-Pesa (Safaricom Daraja)') : kind === 'etims' && p === 'mock' ? 'KRA eTIMS simulator' : kind === 'sms' && p === 'console' ? 'SMS to the server log' : kind === 'email' && p === 'console' ? 'Email to the server log' : providerLabel(kind, p));
+const providerTitle = (kind: IntegrationKind, p: string) => (kind === 'tims' && p === 'etr' ? 'TIMS control unit (manufacturer adapter)' : NAMES[p] ? NAMES[p]! : kind === 'mpesa' ? (p === 'mock' ? 'M-Pesa simulator' : 'M-Pesa (Safaricom Daraja)') : kind === 'etims' && p === 'mock' ? 'KRA eTIMS connect' : kind === 'sms' && p === 'console' ? 'SMS to the server log' : kind === 'email' && p === 'console' ? 'Email to the server log' : providerLabel(kind, p));
 
 function ProviderAvatar({ name, size = 'md' }: { name: string; size?: 'md' | 'lg' }) {
   const color = TILE_COLORS[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % TILE_COLORS.length];
@@ -701,7 +701,7 @@ export function IntegrationsPage() {
     setError(null);
     setEtrDiscovery(null);
     setTremolDiscovery(null);
-    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS simulator' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'tcp', deviceIp: '', devicePort: 8000, keepPortOpen: true, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : provider === 'meta_cloud' ? { phoneNumberId: '', businessAccountId: '', graphApiVersion: 'v27.0' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
+    setEdit({ kind, provider, name: kind === 'payment' ? PAYMENT_PROVIDER_INFO[provider as PaymentProviderKey].label : kind === 'etims' ? (provider === 'mock' ? 'KRA eTIMS connect' : 'KRA eTIMS') : providerTitle(kind, provider), enabled: true, isDefault: !rows.some((r) => r.kind === kind), environment: kind === 'tims' ? 'production' : 'sandbox', settings: kind === 'tims' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00', cuSerial: '', connection: 'tremol_g03', deviceType: 'G03_TYPE_B', kraApproved: false, deviceLink: 'tcp', deviceIp: '', devicePort: 8000, keepPortOpen: true, url: 'http://127.0.0.1:4444' } : kind === 'etims' && provider === 'digitax' ? { tin: me?.tenant.settings?.taxPin || '' } : provider === 'meta_cloud' ? { phoneNumberId: '', businessAccountId: '', graphApiVersion: 'v27.0' } : kind === 'etims' && provider !== 'mock' ? { tin: me?.tenant.settings?.taxPin || '', bhfId: '00' } : {}, secrets: {} });
   };
   const discoverEtr = async () => {
     setDiscoveringEtr(true); setEtrDiscovery(null);

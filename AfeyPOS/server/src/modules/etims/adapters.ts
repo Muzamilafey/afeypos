@@ -126,7 +126,7 @@ class ConfiguredAdapter implements FiscalAdapter {
     if (this.kind === 'digitax' && !openSecrets(this.cfg).apiKey) problems.push('DigiTax X-API-Key is missing');
     if (this.kind === 'digitax' && !s.digitaxBusinessId) problems.push('Test the connection to retrieve DigiTax business and branch details');
     if ((this.kind === 'mock' || this.kind === 'etr_simulator') && this.cfg.environment === 'production') problems.push('A simulator cannot be used in production');
-    if (this.kind === 'mock' && !s.initializedAt) problems.push('KRA eTIMS simulator is not initialised yet (press Initialise device)');
+    if (this.kind === 'mock' && !s.initializedAt) problems.push('KRA eTIMS connect is not initialised yet (press Initialise device)');
     if (this.kind === 'oscu' || this.kind === 'vscu') {
       const initialized = this.kind === 'vscu' ? Boolean(s.initializedAt) : Boolean(openSecrets(this.cfg).cmcKey);
       if (!initialized) problems.push('Not initialised with KRA yet (press Initialise)');
