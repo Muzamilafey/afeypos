@@ -481,7 +481,14 @@ export function ProductWizardPage() {
                 <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Choose only for 0% products" options={[{ value: 'C', label: 'Zero-rated' }, { value: 'E', label: 'Exempt' }, { value: 'D', label: 'Other / non-VAT' }]} />
               </Field>
               <Field label="G03 HS description" hint="Optional; 20 characters maximum"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} /></Field>
-              <div className="sm:col-span-2"><TremolHsCodePicker value={timsHsCode} onChange={(choice) => { setTimsHsCode(choice?.code ?? ''); setTimsHsName(choice?.name ?? ''); }} /></div>
+              <div className="sm:col-span-2"><TremolHsCodePicker value={timsHsCode} onChange={(choice) => {
+                setTimsHsCode(choice?.code ?? '');
+                setTimsHsName(choice?.name ?? '');
+                if (choice) {
+                  setTaxPct(String(choice.vatRate));
+                  setTimsTaxCode(choice.vatRate === 0 ? (choice.exempt ? 'E' : 'C') : '');
+                }
+              }} /></div>
             </div>
           </div>
           {plu && (labelScales.data ?? []).length > 0 && (

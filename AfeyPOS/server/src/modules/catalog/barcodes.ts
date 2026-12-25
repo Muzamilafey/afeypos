@@ -7,7 +7,7 @@ import {
 } from '@afeypos/shared';
 import {
   Category, Counter, CustomerPrice, Product, Promotion, RemoteStockRequest, ScaleSyncJob, SerialItem, StockBatch,
-  StockLevel, Tenant,
+  StockLevel, Tenant, IntegrationConfig,
 } from '../../models/index.js';
 import { escapeRegex, idParam, objectId, parse } from '../../http/validate.js';
 import { requirePermission } from '../../http/auth.js';
@@ -18,6 +18,7 @@ import { runAsPlatform } from '../../lib/context.js';
 import { env } from '../../config/env.js';
 import { withTransaction } from '../../db/connection.js';
 import { recordTombstone } from '../sync/hq.js';
+import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
 
 /** Scale label formats in force for this business (configured list, else the older single layout). */
 export function scaleFormatsFor(req: Request): ScaleBarcodeFormat[] {
@@ -286,13 +287,33 @@ router.post('/catalog/bulk', requirePermission('products.manage'), async (req, r
     const hsCode = /^(?:NO\s*HS\s*CODE|NONE|N\/A)$/i.test(body.hsCode) ? '' : body.hsCode;
     if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw badRequest('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00; choose NO HS CODE or leave it blank to clear the code');
     if (!hsCode && body.hsName) throw badRequest('Enter an HS code before its description, or leave both fields blank');
+    let hsRate: { vatRate: number; exempt: boolean; name: string } | undefined;
+    if (hsCode) {
+      const configs = await IntegrationConfig.find({ kind: 'tims', provider: 'etr', enabled: true, 'settings.connection': 'tremol_g03' }).sort({ isDefault: -1, createdAt: 1 }).lean();
+      const config = configs.find((cfg) => !req.auth!.branchIds.length || !cfg.branchIds?.length || cfg.branchIds.some((id: any) => req.auth!.branchIds.some((branch) => String(branch) === String(id))));
+      if (!config) throw badRequest('No enabled Tremol G03 is available for this branch. Connect the G03 and refresh its HS list before assigning a code.');
+      const catalog = await new EtrProgramTimsAdapter(config as any).readHSCodes();
+      const programmed = catalog.codes.find((entry) => entry.code.toUpperCase() === hsCode.toUpperCase());
+      if (!programmed) throw badRequest(`HS code ${hsCode} is not programmed in the connected G03.`);
+      hsRate = { vatRate: programmed.vatRate, exempt: programmed.exempt, name: programmed.name };
+    }
+    const effectiveHsName = hsRate?.name || body.hsName;
+    const vatRateBp = hsRate ? Math.round(hsRate.vatRate * 100) : undefined;
     const update = hsCode
-      ? { $set: { 'tims.hsCode': hsCode, 'tims.hsName': body.hsName } }
+      ? {
+          $set: {
+            'tims.hsCode': hsCode,
+            'tims.hsName': effectiveHsName,
+            taxRateBp: vatRateBp,
+            ...(hsRate!.vatRate === 0 ? { 'tims.taxCode': hsRate!.exempt ? 'E' : 'C' } : {}),
+          },
+          ...(hsRate!.vatRate > 0 ? { $unset: { 'tims.taxCode': 1 } } : {}),
+        }
       : { $unset: { 'tims.hsCode': 1, 'tims.hsName': 1 } };
     await Product.updateMany({ _id: { $in: ids } }, update);
     for (const p of products) {
-      await audit(req, { action: 'product.updated', entity: 'Product', entityId: p._id, details: { bulk: true, timsHsCode: hsCode || null, timsHsName: hsCode ? body.hsName : null } });
-      out.push({ productId: String(p._id), name: p.name, result: hsCode ? `HS ${hsCode} assigned` : 'NO HS CODE assigned' });
+      await audit(req, { action: 'product.updated', entity: 'Product', entityId: p._id, details: { bulk: true, timsHsCode: hsCode || null, timsHsName: hsCode ? effectiveHsName : null, ...(hsCode ? { previousTaxRateBp: p.taxRateBp ?? null, taxRateBp: vatRateBp, exempt: hsRate!.exempt } : {}) } });
+      out.push({ productId: String(p._id), name: p.name, result: hsCode ? `HS ${hsCode} assigned; VAT set to ${hsRate!.vatRate}%` : 'NO HS CODE assigned' });
     }
   } else if (body.action === 'set-fiscal') {
     if (!req.capabilities!.modules.includes('etims')) throw new AppError(403, 'MODULE_NOT_ENABLED', 'KRA eTIMS is not enabled for this business');

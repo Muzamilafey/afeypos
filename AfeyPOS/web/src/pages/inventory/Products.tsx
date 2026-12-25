@@ -10,7 +10,7 @@ import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, MoneyInput, PageHeader, Select, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
-import { TremolHsCodePicker } from '../../components/TremolHsCodePicker';
+import { TremolHsCodePicker, type TremolHsCodeChoice } from '../../components/TremolHsCodePicker';
 
 const FIELD_LABELS: Partial<Record<ProductField, string>> = {
   brand: 'Brand', dimensions: 'Dimensions', grade: 'Grade', specifications: 'Specifications', size: 'Size', color: 'Colour', material: 'Material', model: 'Model',
@@ -240,8 +240,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const [pct, setPct] = useState('');
   const [itemClsCd, setItemClsCd] = useState('');
-  const [timsHsCode, setTimsHsCode] = useState<string | undefined>();
-  const [timsHsName, setTimsHsName] = useState('');
+  const [timsHsChoice, setTimsHsChoice] = useState<TremolHsCodeChoice | null | undefined>();
   const [preview, setPreview] = useState<any[] | null>(null);
   const run = async (body: Record<string, unknown>, label?: string) => {
     try {
@@ -287,8 +286,8 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: false }, 'Selected products excluded from KRA fiscal requests')}>Exclude selected from KRA</Button>
       </div>}
       <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-ink-100 pt-3 dark:border-ink-800">
-        <div className="min-w-64 flex-1"><TremolHsCodePicker value={timsHsCode} onChange={(choice) => { setTimsHsCode(choice?.code ?? ''); setTimsHsName(choice?.name ?? ''); }} /></div>
-        <Button size="sm" variant="secondary" disabled={timsHsCode === undefined} onClick={() => run({ action: 'set-tims-hs', hsCode: timsHsCode ?? '', hsName: timsHsName }, timsHsCode ? 'TIMS HS code assigned' : 'NO HS CODE assigned to selected products')}>Apply to {ids.length} selected</Button>
+        <div className="min-w-64 flex-1"><TremolHsCodePicker value={timsHsChoice?.code} onChange={setTimsHsChoice} /></div>
+        <Button size="sm" variant="secondary" disabled={timsHsChoice === undefined} onClick={() => run({ action: 'set-tims-hs', hsCode: timsHsChoice?.code ?? '', hsName: timsHsChoice?.name ?? '' }, timsHsChoice?.code ? `HS code and ${timsHsChoice.vatRate}% VAT assigned` : 'NO HS CODE assigned to selected products')}>Apply HS code and VAT to {ids.length}</Button>
       </div>
       {preview && (
         <div className="mt-3">
@@ -443,7 +442,12 @@ export function ProductEditPage() {
                 options={[{ value: 'C', label: 'Zero-rated' }, { value: 'E', label: 'Exempt' }, { value: 'D', label: 'Other / non-VAT' }]} />
             </Field>
             <Field label="G03 HS description" hint="Optional; 20 characters maximum"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
-            <div className="sm:col-span-2"><TremolHsCodePicker value={p.tims?.hsCode} onChange={(choice) => set('tims', { ...p.tims, hsCode: choice?.code ?? '', hsName: choice?.name ?? '' })} /></div>
+            <div className="sm:col-span-2"><TremolHsCodePicker value={p.tims?.hsCode} onChange={(choice) => {
+              set('tims', choice
+                ? { ...p.tims, hsCode: choice.code, hsName: choice.name, taxCode: choice.vatRate === 0 ? (choice.exempt ? 'E' : 'C') : undefined }
+                : { ...p.tims, hsCode: '', hsName: '' });
+              if (choice) set('taxRateBp', Math.round(choice.vatRate * 100));
+            }} /></div>
           </div>
           <p className="mt-2 text-xs text-ink-500">This is independent of the eTIMS settings above. The G03 class comes from the product VAT percentage and its CU-programmed HS entry, not a saved KRA-to-G03 group mapping.</p>
         </Card>

@@ -698,6 +698,7 @@ export class TremolZfpClient {
     }
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {
+      const sentLines: { name: string; hsCode: string; price: string; quantity: string; discountPercent: string; response: Record<string, string> }[] = [];
       for (const [index, line] of invoice.items.entries()) {
         const name = safeText(line.name, 36);
         const price = Math.round(Number(line.unitPrice) * 100) / 100;
@@ -714,13 +715,19 @@ export class TremolZfpClient {
         // This is the working Kenya command used by the previous POS. The CU's
         // programmed HS-to-VAT table chooses the class; the SDK's plain variant
         // only declares class A. The readback below verifies each resulting class.
-        await this.command('SellPLUfromExtDB_HS', {
+        const priceArg = decimal(price, 2);
+        const quantityArg = decimal(quantity, 3);
+        const discountArg = discountPercent > 0 ? decimal(-discountPercent, 2) : '0';
+        const lineAnswer = await this.command('SellPLUfromExtDB_HS', {
           NamePLU: name,
-          Price: price.toFixed(2),
+          Price: priceArg,
           HSCode: hsCode,
-          Quantity: quantity.toFixed(3),
-          DiscAddP: discountPercent > 0 ? (-discountPercent).toFixed(2) : '0.00',
+          Quantity: quantityArg,
+          DiscAddP: discountArg,
         });
+        // Use the vendor SDK's decimal-string style (e.g. Price=2, Quantity=1, DiscAddP=0)
+        // and retain each acknowledgement so a Code 0 / no-line CU mismatch is diagnosable.
+        sentLines.push({ name, hsCode, price: priceArg, quantity: quantityArg, discountPercent: discountArg, response: lineAnswer.attrs });
       }
       // TSL's workflow requires ReadStatus after the line loop, followed by the
       // VAT read and current-receipt totals check before CloseReceipt.
@@ -753,7 +760,7 @@ export class TremolZfpClient {
         throw new IntegrationError(
           `Tremol VAT totals do not match before CloseReceipt. Expected by group: ${g03TotalsSummary(expectedByClass)}; CU readback: ${g03TotalsSummary(actualByClass)}. ${mappingChecks.join('. ')}. ZFPLabServer may return Code 0 while the CU does not add the item; verify each listed HS code is programmed to the expected G03 VAT class and that the CU is using the matching configuration. The receipt will be cancelled.`,
           422,
-          { mismatchedGroups, expectedByClass, actualByClass, mappingChecks, items: invoice.items.map((line, index) => ({ name: safeText(line.name, 36), hsCode: line.hsCode ?? '', productVatRate: line.taxRate, expectedG03Class: deviceGroupByLine[index] })), receipt: current.attrs },
+          { mismatchedGroups, expectedByClass, actualByClass, mappingChecks, items: invoice.items.map((line, index) => ({ name: safeText(line.name, 36), hsCode: line.hsCode ?? '', productVatRate: line.taxRate, expectedG03Class: deviceGroupByLine[index] })), lineAcknowledgements: sentLines, receipt: current.attrs },
           false,
         );
       }

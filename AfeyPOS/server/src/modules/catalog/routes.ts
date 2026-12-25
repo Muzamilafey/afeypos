@@ -18,6 +18,7 @@ import { productBarcodeFamily, relatedBarcodeProducts } from './barcodeFamily.js
 import { parseCsv, toCsv } from '../../lib/csv.js';
 import { recordTombstone } from '../sync/hq.js';
 import { queueItemRegistration } from '../etims/service.js';
+import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
 import { env } from '../../config/env.js';
 
 const router = Router();
@@ -622,6 +623,21 @@ router.post('/products-import', requirePermission('products.manage'), async (req
   const rows = body.rows ?? parseCsv(body.csv!);
   if (rows.length > 10000) throw badRequest('Import at most 10,000 rows at a time');
   if (!rows.length) throw badRequest('The file has no products');
+  const normalizedHs = (value: string) => /^(?:NO\s*HS\s*CODE|NONE|N\/A)$/i.test(value.trim()) ? '' : value.trim();
+  const importedHsCodes = [...new Set(rows.map((r) => normalizedHs((r.timsHsCode ?? r.hsCode ?? '').trim())).filter(Boolean))];
+  let g03HsByCode: Map<string, { vatRate: number; exempt: boolean; name: string }> | null = null;
+  if (importedHsCodes.length) {
+    const g03Configs = await IntegrationConfig.find({ kind: 'tims', provider: 'etr', enabled: true, 'settings.connection': 'tremol_g03' }).sort({ isDefault: -1, createdAt: 1 }).lean();
+    const g03Config = g03Configs.find((cfg) => !req.auth!.branchIds.length || !cfg.branchIds?.length || cfg.branchIds.some((id: any) => req.auth!.branchIds.some((branch) => String(branch) === String(id))));
+    if (g03Config) {
+      try {
+        const { codes } = await new EtrProgramTimsAdapter(g03Config as any).readHSCodes();
+        g03HsByCode = new Map(codes.filter((item) => item.code).map((item) => [item.code.toUpperCase(), { vatRate: item.vatRate, exempt: item.exempt, name: item.name }]));
+      } catch {
+        // Product import remains available while the device is offline; rows keep their supplied rate and get a review warning.
+      }
+    }
+  }
   const cats = new Map((await Category.find({}).lean()).map((c) => [c.name.toLowerCase(), c._id]));
   const brands = new Map((await Brand.find({}).lean()).map((b) => [b.name.toLowerCase(), b._id]));
   // Resolve existing SKUs and barcode owners in two bulk reads instead of one query per spreadsheet row.
@@ -746,11 +762,21 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       const active = (r.active ?? '').toLowerCase();
       const hasTimsHsFields = Object.hasOwn(r, 'timsHsCode') || Object.hasOwn(r, 'timsHsName') || Object.hasOwn(r, 'hsCode') || Object.hasOwn(r, 'hsName');
       const requestedHsCode = (r.timsHsCode ?? r.hsCode ?? '').trim();
-      const timsHsCode = /^(?:NO\s*HS\s*CODE|NONE|N\/A)$/i.test(requestedHsCode) ? '' : requestedHsCode;
+      const timsHsCode = normalizedHs(requestedHsCode);
       const requestedHsName = (r.timsHsName ?? r.hsName ?? '').trim();
-      const timsHsName = timsHsCode ? requestedHsName : '';
+      let timsHsName = timsHsCode ? requestedHsName : '';
       if (timsHsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(timsHsCode)) throw new Error('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00');
       if (timsHsName.length > 20) throw new Error('TIMS HS description can contain at most 20 characters');
+      const g03Hs = timsHsCode && g03HsByCode ? g03HsByCode.get(timsHsCode.toUpperCase()) : undefined;
+      if (timsHsCode && g03HsByCode && !g03Hs) throw new Error(`HS code ${timsHsCode} is not programmed in the connected G03; choose one from the device list or leave the code blank`);
+      if (g03Hs && !timsHsName) timsHsName = g03Hs.name;
+      if (timsHsCode && !g03HsByCode) warnings.push('Could not read the connected G03 HS list; the spreadsheet VAT rate was kept. Refresh the device list and confirm this product rate before fiscal signing.');
+      if (g03Hs && r.taxRatePercent !== undefined && r.taxRatePercent !== '' && Math.abs(Number(r.taxRatePercent) - g03Hs.vatRate) > 0.001) {
+        warnings.push(`VAT rate changed from ${Number(r.taxRatePercent).toFixed(2)}% to the connected G03 HS rate ${g03Hs.vatRate.toFixed(2)}%.`);
+      }
+      const effectiveTaxRateBp = g03Hs
+        ? Math.round(g03Hs.vatRate * 100)
+        : r.taxRatePercent === undefined || r.taxRatePercent === '' ? null : Math.round(Number(r.taxRatePercent) * 100);
       const data: Record<string, unknown> = {
         name: r.name, barcodeFamily: productBarcodeFamily(r.name), type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
         ...(units ? { units } : {}),
@@ -758,8 +784,12 @@ router.post('/products-import', requirePermission('products.manage'), async (req
         ...(req.auth!.permissions.has('products.cost') && r.cost !== undefined && r.cost !== '' ? { costCents: toMoney(r.cost) } : {}),
         'prices.retail': toMoney(r.retail),
         ...(r.wholesale ? { 'prices.wholesale': toMoney(r.wholesale) } : {}), ...(r.contractor ? { 'prices.contractor': toMoney(r.contractor) } : {}),
-        taxRateBp: r.taxRatePercent === undefined || r.taxRatePercent === '' ? null : Math.round(Number(r.taxRatePercent) * 100),
-        ...(hasTimsHsFields ? { 'tims.hsCode': timsHsCode, 'tims.hsName': timsHsName } : {}),
+        taxRateBp: effectiveTaxRateBp,
+        ...(hasTimsHsFields ? {
+          'tims.hsCode': timsHsCode,
+          'tims.hsName': timsHsName,
+          ...(g03Hs ? { 'tims.taxCode': g03Hs.vatRate === 0 ? (g03Hs.exempt ? 'E' : 'C') : '' } : {}),
+        } : {}),
         reorderLevel: Number(r.reorderLevel || 0),
         active: !['false', 'no', 'n', '0', 'inactive'].includes(active),
         ...(fractionalText ? { allowFractional } : {}),
@@ -789,8 +819,8 @@ router.post('/products-import', requirePermission('products.manage'), async (req
           ...(hasClassification ? { $unset: { 'etims.registeredAt': 1, 'etims.error': 1 } } : {}),
         });
         else {
-          const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, 'tims.hsCode': timsHsCode, 'tims.hsName': timsHsName, ...rest } = p.data as any;
-          if (timsHsCode !== undefined || timsHsName !== undefined) rest.tims = { hsCode: timsHsCode ?? '', hsName: timsHsName ?? '' };
+          const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, 'tims.hsCode': timsHsCode, 'tims.hsName': timsHsName, 'tims.taxCode': timsTaxCode, ...rest } = p.data as any;
+          if (timsHsCode !== undefined || timsHsName !== undefined || timsTaxCode !== undefined) rest.tims = { hsCode: timsHsCode ?? '', hsName: timsHsName ?? '', ...(timsTaxCode !== undefined ? { taxCode: timsTaxCode } : {}) };
           const [product] = await Product.create([{ sku: p.sku, units: (p.data.units as any[]) ?? [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1, isDefaultSale: true, isDefaultPurchase: true }], prices: { retail, wholesale, contractor }, ...rest, ...(hasClassification ? { etims: etimsDefaults } : {}) }]);
           if (p.openingStock > 0 && body.openingWarehouseId) {
             const stockInput = { productId: product._id, warehouseId: body.openingWarehouseId, qty: p.openingStock, unitCostCents: product.costCents ?? 0, reason: 'Opening stock from product import', ref: { type: 'Product', id: product._id, number: product.sku }, userId: req.auth!.userId };
