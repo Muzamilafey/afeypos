@@ -239,6 +239,8 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const [pct, setPct] = useState('');
   const [itemClsCd, setItemClsCd] = useState('');
+  const [timsHsCode, setTimsHsCode] = useState('');
+  const [timsHsName, setTimsHsName] = useState('');
   const [preview, setPreview] = useState<any[] | null>(null);
   const run = async (body: Record<string, unknown>, label?: string) => {
     try {
@@ -283,6 +285,11 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: true }, 'Selected products included in KRA fiscal requests')}>Send selected to KRA</Button>
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: false }, 'Selected products excluded from KRA fiscal requests')}>Exclude selected from KRA</Button>
       </div>}
+      <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-ink-100 pt-3 dark:border-ink-800">
+        <Field className="w-40" label="TIMS HS code" hint="XXXX.XX.XX; blank clears it or uses NO HS CODE for class A"><Input maxLength={20} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value)} placeholder="0039.11.00" /></Field>
+        <Field className="min-w-48 flex-1" label="TIMS HS description" hint="Optional; maximum 20 characters"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} placeholder="G03 HS description" /></Field>
+        <Button size="sm" variant="secondary" disabled={Boolean(timsHsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(timsHsCode.trim())) || Boolean(!timsHsCode.trim() && timsHsName.trim())} onClick={() => run({ action: 'set-tims-hs', hsCode: timsHsCode.trim(), hsName: timsHsName.trim() }, timsHsCode.trim() ? 'TIMS HS code assigned' : 'TIMS HS code cleared')}>Apply to {ids.length} selected</Button>
+      </div>
       {preview && (
         <div className="mt-3">
           <table className="w-full text-sm" data-testid="price-preview"><tbody>
@@ -417,8 +424,8 @@ export function ProductEditPage() {
                     <Select value={p.tims?.taxCode ?? ''} onChange={(e) => set('tims', { ...p.tims, taxCode: e.target.value || undefined })} placeholder="Choose for zero-rated VAT"
                       options={[{ value: 'A', label: 'A: VAT 16%' }, { value: 'B', label: 'B: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'E', label: 'E: exempt' }, { value: 'D', label: 'D: other/custom rate' }]} />
                   </Field>
-                  <Field label="TIMS HS code" hint="Required for items not in VAT class A; XXXX.XX.XX"><Input maxLength={10} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
-                  <Field label="TIMS HS description" hint="Required for non-16% items; 20 characters max"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
+                  <Field label="TIMS HS code" hint="Optional for standard 16% G03 class A (NO HS CODE); otherwise use an exact G03 code like 0039.11.00"><Input maxLength={20} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
+                  <Field label="TIMS HS description" hint="Optional G03 label; 20 characters max"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
                   <Field label="DigiTax item type" hint="Raw material, finished product, or service without stock.">
                     <Select value={p.etims?.itemTyCd ?? (p.type === 'service' ? '3' : '2')} onChange={(e) => set('etims', { ...p.etims, itemTyCd: e.target.value })} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
                   </Field>

@@ -17,6 +17,7 @@ const PAGE = 50;
 const EDITABLE: { key: string; label: string; width: string; money?: boolean }[] = [
   { key: 'name', label: 'Product name', width: 'min-w-[220px]' }, { key: 'sku', label: 'SKU', width: 'w-28' }, { key: 'barcode', label: 'Barcode', width: 'w-36' },
   { key: 'category', label: 'Category', width: 'w-32' }, { key: 'baseUnit', label: 'Base unit', width: 'w-20' }, { key: 'unitConversions', label: 'Additional units (code=factor)', width: 'min-w-[220px]' }, { key: 'defaultSaleUnit', label: 'Default sale unit', width: 'w-28' }, { key: 'allowFractional', label: 'Allow fractional', width: 'w-28' }, { key: 'openingStock', label: 'Opening stock', width: 'w-24' },
+  { key: 'timsHsCode', label: 'TIMS HS code', width: 'w-36' }, { key: 'timsHsName', label: 'TIMS HS description', width: 'min-w-[180px]' },
 ];
 
 function calculatedUnitPrices(raw: string, baseUnit: string, retail: string, cost: string, showCost: boolean): string[] {

@@ -214,6 +214,7 @@ const bulkSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('update-prices'), productIds: z.array(objectId).min(1).max(500), mode: z.enum(['percent', 'amount']), value: z.number().int().min(-100000000).max(100000000), roundTo: z.number().int().min(1).max(10000).default(1), dryRun: z.boolean().default(true) }),
   z.object({ action: z.literal('set-category'), productIds: z.array(objectId).min(1).max(500), categoryId: objectId.nullable() }),
   z.object({ action: z.literal('set-etims-class'), productIds: z.array(objectId).min(1).max(500), itemClsCd: z.string().trim().regex(/^\d{1,32}$/, 'Item classification must contain 1 to 32 digits') }),
+  z.object({ action: z.literal('set-tims-hs'), productIds: z.array(objectId).min(1).max(500), hsCode: z.string().trim().max(20), hsName: z.string().trim().max(20).default('') }),
   z.object({ action: z.literal('set-fiscal'), productIds: z.array(objectId).min(1).max(500), sendToFiscal: z.boolean() }),
   z.object({ action: z.enum(['delete', 'archive', 'activate']), productIds: z.array(objectId).min(1).max(500) }),
 ]);
@@ -281,6 +282,17 @@ router.post('/catalog/bulk', requirePermission('products.manage'), async (req, r
     // for simulator workflows and are blocked by live invoice validation with a clear product-level error.
     if (/^\d{10}$/.test(body.itemClsCd)) await Promise.all(products.map((p) => queueItemRegistration(p._id, req.capabilities!)));
     for (const p of products) out.push({ productId: String(p._id), name: p.name, result: /^\d{10}$/.test(body.itemClsCd) ? 'classification set' : 'saved for simulator; live KRA VSCU requires 10 digits' });
+  } else if (body.action === 'set-tims-hs') {
+    if (body.hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(body.hsCode)) throw badRequest('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00; leave it blank to clear the code');
+    if (!body.hsCode && body.hsName) throw badRequest('Enter an HS code before its description, or leave both fields blank');
+    const update = body.hsCode
+      ? { $set: { 'tims.hsCode': body.hsCode, 'tims.hsName': body.hsName } }
+      : { $unset: { 'tims.hsCode': 1, 'tims.hsName': 1 } };
+    await Product.updateMany({ _id: { $in: ids } }, update);
+    for (const p of products) {
+      await audit(req, { action: 'product.updated', entity: 'Product', entityId: p._id, details: { bulk: true, timsHsCode: body.hsCode || null, timsHsName: body.hsName || null } });
+      out.push({ productId: String(p._id), name: p.name, result: body.hsCode ? `HS ${body.hsCode} assigned` : 'TIMS HS code cleared' });
+    }
   } else if (body.action === 'set-fiscal') {
     if (!req.capabilities!.modules.includes('etims')) throw new AppError(403, 'MODULE_NOT_ENABLED', 'KRA eTIMS is not enabled for this business');
     await Product.updateMany({ _id: { $in: ids } }, { $set: { 'fiscal.doNotSend': !body.sendToFiscal, 'etims.doNotSend': !body.sendToFiscal } });

@@ -609,8 +609,18 @@ export class TremolZfpClient {
     // product's own percentage and refuse to open if the CU's programmed rate differs.
     const deviceVatRates = await this.g03VatGroups();
     const deviceGroupByLine = invoice.items.map((line) => this.g03VatGroupFor(line, deviceVatRates));
-    const invalidHs = invoice.items.find((line) => !/^\d{4}\.\d{2}\.\d{2}$/.test(String(line.hsCode ?? '').trim()));
-    if (invalidHs) throw new IntegrationError(`The supported SellPLUfromExtDB_HS command needs a valid, G03-programmed HS code (XXXX.XX.XX) for ${invalidHs.name || 'each item'}. Set the product HS code and its VAT class in the G03 before retrying. No invoice was opened.`, 422, { item: invalidHs.name, hsCode: invalidHs.hsCode ?? null }, false);
+    // TSL's configured list includes "16: NO HS CODE". A blank HSCode is valid
+    // for the standard 16% class A path; other classes must be identified by an
+    // HS code programmed on the CU so its HS-to-VAT table selects the right group.
+    const invalidHsIndex = invoice.items.findIndex((line, index) => {
+      const code = String(line.hsCode ?? '').trim();
+      return code ? !/^\d{4}\.\d{2}\.\d{2}$/.test(code) : deviceGroupByLine[index] !== 'A';
+    });
+    if (invalidHsIndex >= 0) {
+      const invalidHs = invoice.items[invalidHsIndex]!;
+      const group = deviceGroupByLine[invalidHsIndex];
+      throw new IntegrationError(`Tremol G03 needs a valid, G03-programmed HS code (XXXX.XX.XX) for ${invalidHs.name || 'this item'} in VAT class ${group}. Only standard 16% class A supports the configured NO HS CODE option. No invoice was opened.`, 422, { item: invalidHs.name, hsCode: invalidHs.hsCode ?? null, expectedG03Class: group }, false);
+    }
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {
       for (const [index, line] of invoice.items.entries()) {

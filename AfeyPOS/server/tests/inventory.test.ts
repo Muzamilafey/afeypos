@@ -74,6 +74,22 @@ describe('products and units', () => {
     const exp = await t.client.get('/products-export.csv');
     expect(exp.text).toContain('IMP1');
   });
+
+  it('imports, exports and bulk assigns TIMS HS codes', async () => {
+    const csv = 'sku,name,baseUnit,retail,taxRatePercent,timsHsCode,timsHsName\nHS1,Cereal flour,kg,100,0,0039.11.00,Cereals chapter 10';
+    const dry = await t.client.post('/products-import', { csv });
+    expect(dry.body.data.results[0].action).toBe('create');
+    const imported = await t.client.post('/products-import', { csv, commit: true });
+    expect(imported.body.data.committed).toBe(true);
+    const product = (await t.client.get('/products?q=Cereal flour')).body.data[0];
+    const stored = await t.client.get(`/products/${product._id}`);
+    expect(stored.body.data.tims).toMatchObject({ hsCode: '0039.11.00', hsName: 'Cereals chapter 10' });
+    const bulk = await t.client.post('/catalog/bulk', { action: 'set-tims-hs', productIds: [product._id], hsCode: '0039.11.00', hsName: 'Cereals chapter 10' });
+    expect(bulk.body.data[0].result).toBe('HS 0039.11.00 assigned');
+    expect((await t.client.get('/products-export.csv')).text).toContain('0039.11.00');
+    const invalid = await t.client.post('/products-import', { rows: [{ name: 'Bad', sku: 'HS2', retail: '100', timsHsCode: '3911' }] });
+    expect(invalid.body.data.results[0].error).toMatch(/XXXX\.XX\.XX/);
+  });
 });
 
 describe('goods receiving and weighted average cost', () => {
@@ -217,7 +233,7 @@ describe('Inventory → Receive stock', () => {
     const before = (await t.client.get(`/suppliers/${supplierId}`)).body.data.balanceCents;
     const r = await t.client.post('/inventory/receive', { clientRequestId: rid(), warehouseId: wh, supplierInvoiceNo: 'DN-77', lines: [{ productId: p._id, qty: 12 }] });
     expect(r.status).toBe(201);
-    expect(r.body.data.number).toMatch(/^GRN-/);
+    expect(r.body.data.number).toMatch(/^GRN\/\d+\/2026\/\d{6}$/);
     expect(r.body.data.supplierId).toBeUndefined();
     expect(r.body.data.lines[0]).toMatchObject({ qty: 12, unitCostCents: 15000 });
     expect((await level(p._id)).qty).toBe(16);

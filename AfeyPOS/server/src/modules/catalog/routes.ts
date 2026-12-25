@@ -589,6 +589,7 @@ router.get('/products-export.csv', requirePermission('products.read'), async (re
     barcode: p.barcodes.find((b) => b.unitCode === p.baseUnit)?.code ?? '', ...(showCost ? { cost: (p.costCents ?? 0) / 100 } : {}),
     retail: (p.prices?.retail ?? 0) / 100, wholesale: p.prices?.wholesale ? p.prices.wholesale / 100 : '', contractor: p.prices?.contractor ? p.prices.contractor / 100 : '',
     taxRatePercent: p.taxRateBp === null || p.taxRateBp === undefined ? '' : p.taxRateBp / 100, reorderLevel: p.reorderLevel, active: p.active,
+    timsHsCode: p.tims?.hsCode ?? '', timsHsName: p.tims?.hsName ?? '',
   }));
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="products.csv"');
@@ -743,6 +744,14 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       if (openingStock > 0 && !['stock', ''].includes(type)) throw new Error('Opening stock can only be set for stock items');
       if (openingStock > 0 && !Number.isInteger(openingStock) && !(allowFractional || existing?.allowFractional)) throw new Error('Fractional opening stock requires Allow fractional = Yes');
       const active = (r.active ?? '').toLowerCase();
+      const hasTimsHsFields = Object.hasOwn(r, 'timsHsCode') || Object.hasOwn(r, 'timsHsName') || Object.hasOwn(r, 'hsCode') || Object.hasOwn(r, 'hsName');
+      const timsHsCode = (r.timsHsCode ?? r.hsCode ?? '').trim();
+      const timsHsName = (r.timsHsName ?? r.hsName ?? '').trim();
+      const importedVatRate = r.taxRatePercent === undefined || r.taxRatePercent === '' ? undefined : Number(r.taxRatePercent);
+      if (timsHsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(timsHsCode)) throw new Error('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00');
+      if (timsHsName && !timsHsCode) throw new Error('Enter a TIMS HS code before its description, or leave both fields blank');
+      if (timsHsName.length > 20) throw new Error('TIMS HS description can contain at most 20 characters');
+      if (!timsHsCode && importedVatRate !== undefined && Math.abs(importedVatRate - 16) > 0.001) throw new Error('A G03-programmed TIMS HS code is required for VAT rates other than standard 16% class A; blank is only for the device’s NO HS CODE option');
       const data: Record<string, unknown> = {
         name: r.name, barcodeFamily: productBarcodeFamily(r.name), type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
         ...(units ? { units } : {}),
@@ -751,6 +760,7 @@ router.post('/products-import', requirePermission('products.manage'), async (req
         'prices.retail': toMoney(r.retail),
         ...(r.wholesale ? { 'prices.wholesale': toMoney(r.wholesale) } : {}), ...(r.contractor ? { 'prices.contractor': toMoney(r.contractor) } : {}),
         taxRateBp: r.taxRatePercent === undefined || r.taxRatePercent === '' ? null : Math.round(Number(r.taxRatePercent) * 100),
+        ...(hasTimsHsFields ? { 'tims.hsCode': timsHsCode, 'tims.hsName': timsHsName } : {}),
         reorderLevel: Number(r.reorderLevel || 0),
         active: !['false', 'no', 'n', '0', 'inactive'].includes(active),
         ...(fractionalText ? { allowFractional } : {}),
@@ -780,7 +790,8 @@ router.post('/products-import', requirePermission('products.manage'), async (req
           ...(hasClassification ? { $unset: { 'etims.registeredAt': 1, 'etims.error': 1 } } : {}),
         });
         else {
-          const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, ...rest } = p.data as any;
+          const { 'prices.retail': retail, 'prices.wholesale': wholesale, 'prices.contractor': contractor, 'tims.hsCode': timsHsCode, 'tims.hsName': timsHsName, ...rest } = p.data as any;
+          if (timsHsCode !== undefined || timsHsName !== undefined) rest.tims = { hsCode: timsHsCode ?? '', hsName: timsHsName ?? '' };
           const [product] = await Product.create([{ sku: p.sku, units: (p.data.units as any[]) ?? [{ code: p.data.baseUnit, name: p.data.baseUnit, factor: 1, isDefaultSale: true, isDefaultPurchase: true }], prices: { retail, wholesale, contractor }, ...rest, ...(hasClassification ? { etims: etimsDefaults } : {}) }]);
           if (p.openingStock > 0 && body.openingWarehouseId) {
             const stockInput = { productId: product._id, warehouseId: body.openingWarehouseId, qty: p.openingStock, unitCostCents: product.costCents ?? 0, reason: 'Opening stock from product import', ref: { type: 'Product', id: product._id, number: product.sku }, userId: req.auth!.userId };

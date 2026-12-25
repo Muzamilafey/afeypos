@@ -24,6 +24,8 @@ export const COLUMNS = (showCost: boolean): SheetColumn[] => [
   ...(showCost ? [{ key: 'cost', header: 'Cost price', width: 13, money: true, note: 'What one unit costs you to buy (without VAT you can claim back).' }] : []),
   { key: 'retail', header: 'Selling price', width: 13, required: true, money: true, note: 'Price per unit at the till, including VAT.' },
   { key: 'taxRatePercent', header: 'VAT %', width: 8, note: '16, 8 or 0. Leave blank to use the business default.' },
+  { key: 'timsHsCode', header: 'TIMS HS code', width: 17, note: 'Optional for standard 16% G03 class A (NO HS CODE). For other VAT classes, enter the exact code programmed on the G03, format XXXX.XX.XX, e.g. 0039.11.00.' },
+  { key: 'timsHsName', header: 'TIMS HS description', width: 24, note: 'Optional G03 description, maximum 20 characters. Keep it consistent with the selected G03 HS code.' },
   { key: 'reorderLevel', header: 'Reorder level', width: 12, note: 'Optional. Shown in Stock alerts when stock falls to this.' },
   { key: 'active', header: 'Active', width: 9, note: 'Yes or No. Leave blank for Yes.' },
   { key: 'description', header: 'Description', width: 36, note: 'Optional. Shown in the online shop.' },
@@ -40,7 +42,7 @@ function keyFor(header: string, cols: SheetColumn[]): string | undefined {
   const h = header.replace(/\*/g, '').trim().toLowerCase();
   const direct = cols.find((c) => c.header.toLowerCase() === h || c.key.toLowerCase() === h);
   if (direct) return direct.key;
-  const alias: Record<string, string> = { name: 'name', 'item name': 'name', 'product': 'name', code: 'sku', 'item code': 'sku', price: 'retail', 'retail price': 'retail', 'selling price': 'retail', cost: 'cost', 'buying price': 'cost', unit: 'baseUnit', 'base unit': 'baseUnit', vat: 'taxRatePercent', 'tax %': 'taxRatePercent', picture: 'image', image: 'image', photo: 'image', wholesale: 'wholesale', contractor: 'contractor', stock: 'openingStock', 'item balance': 'openingStock', 'opening balance': 'openingStock', 'initial stock': 'openingStock', 'opening quantity': 'openingStock' };
+  const alias: Record<string, string> = { name: 'name', 'item name': 'name', 'product': 'name', code: 'sku', 'item code': 'sku', price: 'retail', 'retail price': 'retail', 'selling price': 'retail', cost: 'cost', 'buying price': 'cost', unit: 'baseUnit', 'base unit': 'baseUnit', vat: 'taxRatePercent', 'tax %': 'taxRatePercent', picture: 'image', image: 'image', photo: 'image', wholesale: 'wholesale', contractor: 'contractor', stock: 'openingStock', 'item balance': 'openingStock', 'opening balance': 'openingStock', 'initial stock': 'openingStock', 'opening quantity': 'openingStock', 'hs code': 'timsHsCode', 'hs description': 'timsHsName', 'hs name': 'timsHsName' };
   return alias[h];
 }
 
@@ -125,6 +127,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   help.getRow(1).height = 28;
   const steps = [
     ['1. One row per product', 'Fill the "Products" sheet from row 4 down. Green headings (*) are required: product name, SKU and selling price.'],
+    ['2. TIMS HS codes', 'Use the exact HS code configured on the G03 in XXXX.XX.XX format. The code may be blank for standard 16% class A products that use the device’s NO HS CODE option. Descriptions are optional and limited to 20 characters.'],
     ['2. Use the lists', 'Unit, type, fractional quantity, VAT, category and brand have dropdowns. A category or brand not in the list is created when you import.'],
     ['3. Pack conversions', 'Additional units use code=factor; separate packs with semicolons. Example: base unit kg, selling price 100, Additional units bag=50 gives a calculated price of KSh 5,000 per bag. Add @price only for a deliberate override, e.g. bag=50@4900.'],
     ['3. Opening stock', 'Optional. Enter a starting balance in the product base unit. Choose its warehouse during review. It is added only when the SKU is new; importing an existing SKU never changes its stock.'],

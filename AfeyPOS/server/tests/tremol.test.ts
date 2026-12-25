@@ -89,7 +89,7 @@ beforeEach(() => {
   currentInfoCount = 0;
   clockOffsetSeconds = 0;
   g03ReceiptOpen = false;
-  g03HsClassByCode = { '0108.11.00': 'A' };
+  g03HsClassByCode = { '0108.11.00': 'A', '': 'A' };
   g03PostedTotals = { A: 0, B: 0, C: 0, D: 0, E: 0 };
 });
 
@@ -206,14 +206,26 @@ describe('Tremol ZFP Lab Server Direct API', () => {
     expect(names).not.toContain('CloseReceipt');
   });
 
-  it('blocks before opening a receipt when a product has no HS code', async () => {
+  it('signs a standard 16% class A item with the configured NO HS CODE option', async () => {
     mode = 'g03-legacy';
     currentInfoCount = 0;
     calls.length = 0;
     const invoice = g03Invoice();
     invoice.items[0] = { ...invoice.items[0]!, hsCode: '', hsName: '' };
     const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077' });
-    await expect(client.signG03Invoice(invoice)).rejects.toThrow(/needs a valid, G03-programmed HS code/);
+    await expect(client.signG03Invoice(invoice)).resolves.toMatchObject({ cuInvoiceNo: '2026122400000000001' });
+    expect(calls.find((call) => call.startsWith('SellPLUfromExtDB_HS('))).toContain('HSCode=,Quantity=1.000');
+  });
+
+  it('still blocks a non-A VAT class without an HS code before opening a receipt', async () => {
+    mode = 'g03-legacy';
+    currentInfoCount = 0;
+    calls.length = 0;
+    const invoice = g03Invoice();
+    invoice.items[0] = { ...invoice.items[0]!, hsCode: '', unitPrice: 108, taxCode: 'B', taxRate: 8, taxAmount: 8, total: 108 };
+    invoice.totals = { taxable: 100, tax: 8, total: 108, byTax: [{ code: 'B', rate: 8, taxable: 100, tax: 8 }] };
+    const client = new TremolZfpClient({ url: base, cuSerial: 'KRAMW011202207060077' });
+    await expect(client.signG03Invoice(invoice)).rejects.toThrow(/class B.*NO HS CODE/);
     expect(calls.map((call) => call.replace(/\(.*/, ''))).not.toContain('OpenReceipt');
   });
 
