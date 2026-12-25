@@ -27,6 +27,35 @@ router.post('/tims/reports/:type', requirePermission('integrations.manage'), asy
   res.json({ data: { type, result } });
 });
 
+/** HS choices come from the configured G03 itself (ReadHScodeNumber + ReadHScode), not a guessed local list. */
+router.get('/tims/hs-codes', requirePermission('products.read'), async (req, res) => {
+  const q = parse(z.object({ configId: objectId.optional() }), req.query);
+  const rows = await IntegrationConfig.find({
+    kind: 'tims', provider: 'etr', enabled: true,
+    'settings.connection': 'tremol_g03',
+  }).sort({ isDefault: -1, createdAt: 1 }).lean();
+  const allowed = rows.filter((cfg) => !req.auth!.branchIds.length || !cfg.branchIds?.length || cfg.branchIds.some((id: any) => req.auth!.branchIds.some((branch) => String(branch) === String(id))));
+  const cfg = q.configId ? allowed.find((item) => String(item._id) === String(q.configId)) : allowed[0];
+  if (!cfg) {
+    if (q.configId && rows.some((item) => String(item._id) === String(q.configId))) throw forbidden('You do not have access to this Tremol G03.');
+    if (q.configId) throw notFound('Enabled Tremol G03 configuration');
+    res.json({ data: { available: false, configId: null, configName: '', cuSerial: '', noHsCode: { code: '', name: 'NO HS CODE', vatRate: 0, exempt: false, available: false }, vatRates: null, codes: [] } });
+    return;
+  }
+  const { codes, vatRates } = await new EtrProgramTimsAdapter(cfg as any).readHSCodes();
+  const noHsRow = codes.find((item) => !item.code && !item.exempt);
+  res.json({ data: {
+    available: true,
+    configId: String(cfg._id), configName: cfg.name, cuSerial: cfg.settings?.cuSerial ?? '',
+    noHsCode: {
+      code: '', name: 'NO HS CODE', vatRate: noHsRow?.vatRate ?? vatRates.A, exempt: false,
+      available: Boolean(noHsRow && Math.abs(noHsRow.vatRate - vatRates.A) < 0.001),
+    },
+    vatRates,
+    codes: codes.filter((item) => /^\d{4}\.\d{2}\.\d{2}$/.test(item.code)),
+  } });
+});
+
 router.get('/fiscal/signing-devices', requirePermission('sales.create'), async (req, res) => {
   const q = parse(z.object({ tillId: objectId.optional() }), req.query);
   const till = q.tillId ? await Till.findById(q.tillId).lean() : null;

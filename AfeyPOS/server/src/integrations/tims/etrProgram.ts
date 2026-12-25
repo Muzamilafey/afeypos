@@ -1,6 +1,7 @@
 /**
  * KRA TIMS adapters reached through a manufacturer program on the shop computer.
- * The Tremol G03 path is enabled only for an enabled TIMS integration explicitly marked KRA-approved and
+ * Tremol G03 connection diagnostics are read-only and available during onboarding.
+ * Fiscal commands require an enabled integration explicitly marked KRA-approved and
  * configured with a G03 variant and CU serial. Generic ETR HTTP/folder settings
  * remain fail-closed because they do not define a KRA signing or transaction-lookup contract.
  */
@@ -14,21 +15,27 @@ import type { IntegrationConfig } from '../../models/index.js';
 type Config = InstanceType<typeof IntegrationConfig>;
 type RecoveryHandler = NonNullable<TremolConfig['onRecovery']>;
 
-const unavailable = () => new IntegrationError(
-  'TIMS fiscal requests are disabled. Enable the Tremol G03 configuration, provide its CU serial, and set the KRA approval flag to true. No device request was sent.',
-  501,
-  { code: 'TIMS_G03_NOT_APPROVED', retryable: false },
+const unavailable = (approvalRequired: boolean) => new IntegrationError(
+  approvalRequired
+    ? 'TIMS fiscal signing is disabled. Enable the Tremol G03 configuration, provide its CU serial, and set KRA approval to true only after the CU is approved. No fiscal command was sent.'
+    : 'Tremol G03 is not configured for read-only diagnostics. Enable the TIMS integration and provide its G03 profile and CU serial. No device request was sent.',
+  approvalRequired ? 403 : 501,
+  { code: approvalRequired ? 'TIMS_G03_NOT_APPROVED' : 'TIMS_G03_NOT_CONFIGURED', retryable: false },
   false,
 );
 
 /** Configuration-only check. It performs no filesystem, network, or device access. */
-export function isApprovedTremolG03Config(cfg: Config): boolean {
+export function isConfiguredTremolG03Config(cfg: Config): boolean {
   if (!cfg.enabled || cfg.kind !== 'tims' || cfg.provider !== 'etr') return false;
   const s = cfg.settings ?? {};
-  if (s.connection !== 'tremol_g03' || s.kraApproved !== true) return false;
+  if (s.connection !== 'tremol_g03') return false;
   if (!['G03_TYPE_B', 'G03_TYPE_C'].includes(String(s.deviceType ?? ''))) return false;
   if (!String(s.cuSerial ?? '').trim()) return false;
   return true;
+}
+
+export function isApprovedTremolG03Config(cfg: Config): boolean {
+  return isConfiguredTremolG03Config(cfg) && cfg.settings?.kraApproved === true;
 }
 
 export class EtrProgramTimsAdapter implements TimsAdapter {
@@ -56,8 +63,9 @@ export class EtrProgramTimsAdapter implements TimsAdapter {
     };
   }
 
-  private client() {
-    if (!isApprovedTremolG03Config(this.cfg)) throw unavailable();
+  private client(requireApproval = true) {
+    if (!isConfiguredTremolG03Config(this.cfg)) throw unavailable(false);
+    if (requireApproval && !isApprovedTremolG03Config(this.cfg)) throw unavailable(true);
     const s = this.cfg.settings ?? {};
     const secrets = openSecrets(this.cfg);
     // Older configs may not have a transport choice. Do not silently force COM3 in
@@ -91,12 +99,22 @@ export class EtrProgramTimsAdapter implements TimsAdapter {
   }
 
   async initialize(): Promise<TremolG03Health> {
-    return this.client().initializeG03();
+    // Connection/identity diagnostics are read-only and are needed during onboarding,
+    // before KRA production approval. Fiscal commands still require approval.
+    return this.client(false).initializeG03();
   }
 
   async testConnection(): Promise<string> {
     const health = await this.initialize();
-    return `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}${health.clockWarning ? '; device clock needs attention' : ''}`;
+    const model = health.model && health.model !== 'Tremol G03' ? ` ${health.model}` : '';
+    return `Tremol G03${model} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}${health.clockWarning ? '; device clock needs attention' : ''}`;
+  }
+
+  /** Returns the read-only G03 HS master list; never programs or changes the CU. */
+  async readHSCodes() {
+    // Reading the CU catalogue is read-only; it must be possible before approval so
+    // products can be assigned the exact CU HS entries before production is enabled.
+    return this.client(false).readHSCodes();
   }
 
   async submitInvoice(invoice: TimsInvoice): Promise<TimsSignature> {

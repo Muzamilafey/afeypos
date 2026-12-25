@@ -1,36 +1,41 @@
 # KRA TIMS control units
 
-AfeyPOS has a dedicated TIMS adapter, serializer, background queue, API routes, and fiscal monitor. TIMS stays separate from OSCU/VSCU and DigiTax eTIMS. The Tremol G03 adapter talks to a local ZFPLabServer Direct API and only marks a transaction signed after the G03 close reply supplies a real CU invoice number and QR value.
+AfeyPOS has a dedicated TIMS adapter, serializer, durable queue, API routes and fiscal monitor. TIMS stays separate from OSCU/VSCU and DigiTax eTIMS. The Tremol G03 adapter talks to the local ZFPLabServer Direct API and marks a transaction signed only after the G03 close reply supplies a nonzero CU invoice number and QR value.
 
 ## Tremol G03 with ZFPLabServer
 
-The shop PC installation inspected for this integration is ZFPLabServer 1.8.2 with Definitions 2205121054. Its local `XML` folder contains definitions for `SellPLUfromExtDB` and `SellPLUfromExtDB_HS`; it does not contain `SellPLUwithSpecifiedVAT`. The two supported item commands are selectable in the TIMS integration settings:
+The inspected Windows installation is ZFPLabServer **1.9.6.0**. Its `XML\\_ServerStartupSettings.xml` generation timestamp is **2509041522**, matching the supplied Kenya SDK package. The installed Definitions do not contain `SellPLUwithSpecifiedVAT`.
 
-- **SellPLUfromExtDB** sends an explicit G03 VAT class and rate. This is the default.
-- **SellPLUfromExtDB_HS** sends the HS code and relies on the HS-code tax mapping already programmed on the G03.
+AfeyPOS uses `SellPLUfromExtDB_HS`, the command shown in the old POS communication log and defined in the installed SDK. It sends item name, price, HS code, quantity and discount/addition percentage. It does not send a separate VAT group; the CU selects the class from its programmed HS table. The installed `SellPLUfromExtDB` definition only lists VAT class A, so it is not used for every product class.
 
-The legacy HS mode requires every item to carry a valid `XXXX.XX.XX` HS code. AfeyPOS compares the receipt VAT subtotals with the expected G03 groups before closing. A mismatch causes a receipt cancellation attempt and is never reported as fiscalized. Do not choose this mode until the matching HS entries and rates are programmed on the control unit.
+Before opening a receipt, AfeyPOS reads the live G03 HS table and checks the product HS code, configured rate and taxable/exempt state. It then reads the open receipt's group totals and compares them with the invoice before `CloseReceipt`. An item reply with `Res Code="0"` does not prove that the CU posted the item into the expected VAT class. A mismatch triggers cancellation and confirmation that the receipt is closed. An unconfirmed cancellation remains uncertain.
 
-### VAT mapping
+The reviewed SDK and user-supplied TSL workflow do not establish different G03 command sets for Type B and Type C. AfeyPOS stores the selected profile, but the selected profile is not CU-discovered identity. Both physical types require separate hardware acceptance tests.
 
-KRA tax types and G03 VAT group letters are different mappings. AfeyPOS reads the actual G03 rates and validates the rate expected for every sale line. If several G03 groups share a rate (for example C, D, and E all at 0%), set each KRA tax type to the exact G03 group confirmed by your Tremol/KRA setup in Administration → Integrations → TIMS → Configure. AfeyPOS does not program or change G03 VAT rates.
+### VAT and HS codes
 
-For the reported device setup, the observed rates are G03 A=16%, B=8%, C/D/E=0%. This makes standard 16% and 8% groups identifiable by rate; the exempt, zero-rated, and non-VAT KRA types still need their exact C/D/E mapping confirmed. A mismatched mapping blocks before a receipt is opened.
+The product's own VAT percentage selects the expected G03 rate; AfeyPOS reads the CU's actual values and does not program them. The customer-reported configuration is A=16%, B=8%, C/D/E=0%, but a saved screenshot is not live device verification. For 0% items, product tax treatment and the CU HS entry's exempt flag distinguish zero-rated, other/non-VAT and exempt items.
+
+Product import accepts blank or NO HS CODE; import does not fail just because the HS value is absent. Fiscal signing still requires a matching HS entry on the G03. Blank HS works only when the CU has a blank-code taxable row programmed at the product's rate, normally 16%. Use the product HS picker or bulk assignment to choose an entry read from the connected CU.
+
+For the reported error `expected A=...; CU readback A=0.00`, the CU did not add the line to class A. If the detail names `[HS missing]`, assign a CU-listed HS code or have the authorized provider program the blank-code row. If an HS is present, its device VAT rate and taxable/exempt flag must match the product. Do not resend earlier rejected invoices until each is checked in the device journal.
 
 ### Signed status and recovery
 
-An item command returning `Res Code="0"` only means the line was accepted. It does not prove the receipt was closed or signed. The old POS excerpt supplied for this work shows `SellPLUfromExtDB_HS` returning Code 0, but its reported `InvoiceNum` is nineteen zeroes and its QR value is blank. AfeyPOS treats that answer as uncertain, never signed.
+After `CloseReceipt`, AfeyPOS requires a nonzero 19-digit CU invoice number and a nonblank QR value. Missing or placeholder fields are not marked signed. A lost close response enters reconciliation. The electronic journal must be checked before any resend; the current Direct API adapter does not implement the SDK's multi-step EJ JSON data-read workflow as an automatic lookup.
 
-After `CloseReceipt`, AfeyPOS requires a nonzero 19-digit CU invoice number and a nonblank QR value. If the close response is lost, missing, or placeholder data, the sale goes to reconciliation. The G03 electronic journal must be checked before any retry because ZFPLabServer does not expose a verified direct invoice lookup in this integration.
+Credit notes use `OpenCreditNoteWithFreeCustomerData` and require the original 19-digit CU invoice number. Direct debit-note, void and return workflows are not enabled. A POS-only return is not treated as a fiscal credit note.
+
+`DailyReport` is the Z report and closes the fiscal day. `ReadEODAmounts` is used for a read-only totals query; AfeyPOS does not claim it prints an X report.
 
 ### Local connection
 
-The ZFPLabServer URL is local to the till computer (usually `http://127.0.0.1:4444`). Keep the configured device link unchanged when using the existing TCP connection (`192.168.1.146:8000`, KeepPortOpen enabled). The TCP password remains in the integration's protected secret storage. The read-only Test/Read serial actions do not open or fiscalize a receipt.
+The ZFPLabServer URL is local to the shop computer (usually `http://127.0.0.1:4444`). The supplied shop TCP setup is `192.168.1.146:8000` with KeepPortOpen enabled. Keep the existing protected CU password in the integration secret store. Test is successful only when actual read-only CU commands return valid status and identity data; the ZFP HTTP service being online is not enough.
 
-The installed definitions are vendor files and are not modified by AfeyPOS. Tremol documents ZFPLabServer as the Direct API translating requests through its server definitions and publishes its ZFPLAB libraries and version information at [Tremol ZFPLAB libraries](https://tremol.bg/en/support/zfplab/bg/2005141555).
+The last local read-only probe in this development session reached ZFPLabServer, but CU commands returned `ServSockConnectionFailed` / `Socket connect FAILED`. Physical Type B/Type C acceptance, live VAT/HS values, and an electronic-journal check are **NOT VERIFIED**. Restore the CU link and run Test before any controlled receipt.
+
+See [ETR-CONNECT-TREMOL-G03.md](./ETR-CONNECT-TREMOL-G03.md) for setup details. See [ETIMS.md](./ETIMS.md) for the separate OSCU/VSCU and DigiTax integrations.
 
 ## Other TIMS devices
 
-For another manufacturer/model, add a dedicated driver only after receiving its API/SDK and KRA approval evidence. Document the exact transport, authentication, request and response formats, status lookup, duplicate behavior, and credit-note support. Add hardware checks against the vendor test environment or physical device, including uncertain timeouts and duplicate prevention.
-
-See [ETIMS.md](./ETIMS.md) for the separate OSCU/VSCU and DigiTax implementations.
+Add another manufacturer/model only after receiving its API/SDK and approval evidence. Document exact transport, authentication, request and response formats, status lookup, duplicate behavior and supported credit-note behavior. Add physical hardware tests for uncertain timeouts and duplicate prevention.

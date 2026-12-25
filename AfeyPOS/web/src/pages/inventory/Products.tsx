@@ -10,6 +10,7 @@ import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Modal, MoneyInput, PageHeader, Select, useConfirm, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
+import { TremolHsCodePicker } from '../../components/TremolHsCodePicker';
 
 const FIELD_LABELS: Partial<Record<ProductField, string>> = {
   brand: 'Brand', dimensions: 'Dimensions', grade: 'Grade', specifications: 'Specifications', size: 'Size', color: 'Colour', material: 'Material', model: 'Model',
@@ -239,7 +240,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api<{ data: any[] }>('/categories').then((r) => r.data) });
   const [pct, setPct] = useState('');
   const [itemClsCd, setItemClsCd] = useState('');
-  const [timsHsCode, setTimsHsCode] = useState('');
+  const [timsHsCode, setTimsHsCode] = useState<string | undefined>();
   const [timsHsName, setTimsHsName] = useState('');
   const [preview, setPreview] = useState<any[] | null>(null);
   const run = async (body: Record<string, unknown>, label?: string) => {
@@ -286,9 +287,8 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         <Button size="sm" variant="secondary" onClick={() => run({ action: 'set-fiscal', sendToFiscal: false }, 'Selected products excluded from KRA fiscal requests')}>Exclude selected from KRA</Button>
       </div>}
       <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-ink-100 pt-3 dark:border-ink-800">
-        <Field className="w-40" label="TIMS HS code" hint="XXXX.XX.XX; blank clears it or uses NO HS CODE for class A"><Input maxLength={20} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value)} placeholder="0039.11.00" /></Field>
-        <Field className="min-w-48 flex-1" label="TIMS HS description" hint="Optional; maximum 20 characters"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} placeholder="G03 HS description" /></Field>
-        <Button size="sm" variant="secondary" disabled={Boolean(timsHsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(timsHsCode.trim())) || Boolean(!timsHsCode.trim() && timsHsName.trim())} onClick={() => run({ action: 'set-tims-hs', hsCode: timsHsCode.trim(), hsName: timsHsName.trim() }, timsHsCode.trim() ? 'TIMS HS code assigned' : 'TIMS HS code cleared')}>Apply to {ids.length} selected</Button>
+        <div className="min-w-64 flex-1"><TremolHsCodePicker value={timsHsCode} onChange={(choice) => { setTimsHsCode(choice?.code ?? ''); setTimsHsName(choice?.name ?? ''); }} /></div>
+        <Button size="sm" variant="secondary" disabled={timsHsCode === undefined} onClick={() => run({ action: 'set-tims-hs', hsCode: timsHsCode ?? '', hsName: timsHsName }, timsHsCode ? 'TIMS HS code assigned' : 'NO HS CODE assigned to selected products')}>Apply to {ids.length} selected</Button>
       </div>
       {preview && (
         <div className="mt-3">
@@ -420,12 +420,6 @@ export function ProductEditPage() {
                     <Select value={p.etims?.taxTyCd ?? ''} onChange={(e) => set('etims', { ...p.etims, taxTyCd: e.target.value })} placeholder="Automatic (from VAT rate)"
                       options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                   </Field>
-                  <Field label="TIMS tax category" hint="Separate mapping for the legacy TIMS control unit.">
-                    <Select value={p.tims?.taxCode ?? ''} onChange={(e) => set('tims', { ...p.tims, taxCode: e.target.value || undefined })} placeholder="Choose for zero-rated VAT"
-                      options={[{ value: 'A', label: 'A: VAT 16%' }, { value: 'B', label: 'B: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'E', label: 'E: exempt' }, { value: 'D', label: 'D: other/custom rate' }]} />
-                  </Field>
-                  <Field label="TIMS HS code" hint="Optional for standard 16% G03 class A (NO HS CODE); otherwise use an exact G03 code like 0039.11.00"><Input maxLength={20} value={p.tims?.hsCode ?? ''} onChange={(e) => set('tims', { ...p.tims, hsCode: e.target.value })} /></Field>
-                  <Field label="TIMS HS description" hint="Optional G03 label; 20 characters max"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
                   <Field label="DigiTax item type" hint="Raw material, finished product, or service without stock.">
                     <Select value={p.etims?.itemTyCd ?? (p.type === 'service' ? '3' : '2')} onChange={(e) => set('etims', { ...p.etims, itemTyCd: e.target.value })} options={[{ value: '1', label: 'Raw material' }, { value: '2', label: 'Finished product' }, { value: '3', label: 'Service (no stock)' }]} />
                   </Field>
@@ -442,6 +436,17 @@ export function ProductEditPage() {
             </div>
           </Card>
         )}
+        <Card title="Tremol G03 / TIMS item details">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="0% tax treatment" hint="Only used for 0% products; 16% and 8% follow the product VAT rate.">
+              <Select value={p.tims?.taxCode ?? ''} onChange={(e) => set('tims', { ...p.tims, taxCode: e.target.value || undefined })} placeholder="Choose only for 0% products"
+                options={[{ value: 'C', label: 'Zero-rated' }, { value: 'E', label: 'Exempt' }, { value: 'D', label: 'Other / non-VAT' }]} />
+            </Field>
+            <Field label="G03 HS description" hint="Optional; 20 characters maximum"><Input maxLength={20} value={p.tims?.hsName ?? ''} onChange={(e) => set('tims', { ...p.tims, hsName: e.target.value })} /></Field>
+            <div className="sm:col-span-2"><TremolHsCodePicker value={p.tims?.hsCode} onChange={(choice) => set('tims', { ...p.tims, hsCode: choice?.code ?? '', hsName: choice?.name ?? '' })} /></div>
+          </div>
+          <p className="mt-2 text-xs text-ink-500">This is independent of the eTIMS settings above. The G03 class comes from the product VAT percentage and its CU-programmed HS entry, not a saved KRA-to-G03 group mapping.</p>
+        </Card>
         {caps.modules.includes('onlineStore') && (
           <Card title="Online shop">
             <div className="space-y-3">

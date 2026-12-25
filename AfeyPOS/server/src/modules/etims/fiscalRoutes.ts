@@ -113,7 +113,8 @@ router.post('/fiscal/devices/:id/test', MANAGE, async (req, res) => {
       cuSerialNumber = health.cuSerialNumber;
       vatRates = health.vatRates;
       const rateSummary = (['A', 'B', 'C', 'D', 'E'] as const).map((group) => `${group} ${health.vatRates[group]}%`).join(', ');
-      const message = `Tremol G03 ${health.model ?? ''} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}; VAT groups ${rateSummary}${health.clockWarning ? '; device clock needs attention' : ''}`;
+      const model = health.model && health.model !== 'Tremol G03' ? ` ${health.model}` : '';
+      const message = `Tremol G03${model} is reachable${health.cuSerialNumber ? ` (CU ${health.cuSerialNumber})` : ''}; VAT groups ${rateSummary}${health.clockWarning ? '; device clock needs attention' : ''}`;
       cfg.settings = { ...(cfg.settings ?? {}), cuSerial: health.cuSerialNumber, lastDeviceVatRates: health.vatRates, ...(health.firmwareVersion ? { firmwareVersion: health.firmwareVersion } : {}), lastHandshakeAt: new Date().toISOString() };
       cfg.markModified('settings');
       await cfg.save();

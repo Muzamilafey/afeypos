@@ -745,13 +745,12 @@ router.post('/products-import', requirePermission('products.manage'), async (req
       if (openingStock > 0 && !Number.isInteger(openingStock) && !(allowFractional || existing?.allowFractional)) throw new Error('Fractional opening stock requires Allow fractional = Yes');
       const active = (r.active ?? '').toLowerCase();
       const hasTimsHsFields = Object.hasOwn(r, 'timsHsCode') || Object.hasOwn(r, 'timsHsName') || Object.hasOwn(r, 'hsCode') || Object.hasOwn(r, 'hsName');
-      const timsHsCode = (r.timsHsCode ?? r.hsCode ?? '').trim();
-      const timsHsName = (r.timsHsName ?? r.hsName ?? '').trim();
-      const importedVatRate = r.taxRatePercent === undefined || r.taxRatePercent === '' ? undefined : Number(r.taxRatePercent);
+      const requestedHsCode = (r.timsHsCode ?? r.hsCode ?? '').trim();
+      const timsHsCode = /^(?:NO\s*HS\s*CODE|NONE|N\/A)$/i.test(requestedHsCode) ? '' : requestedHsCode;
+      const requestedHsName = (r.timsHsName ?? r.hsName ?? '').trim();
+      const timsHsName = timsHsCode ? requestedHsName : '';
       if (timsHsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(timsHsCode)) throw new Error('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00');
-      if (timsHsName && !timsHsCode) throw new Error('Enter a TIMS HS code before its description, or leave both fields blank');
       if (timsHsName.length > 20) throw new Error('TIMS HS description can contain at most 20 characters');
-      if (!timsHsCode && importedVatRate !== undefined && Math.abs(importedVatRate - 16) > 0.001) throw new Error('A G03-programmed TIMS HS code is required for VAT rates other than standard 16% class A; blank is only for the device’s NO HS CODE option');
       const data: Record<string, unknown> = {
         name: r.name, barcodeFamily: productBarcodeFamily(r.name), type: ['stock', 'service', 'non_stock'].includes(type) ? type : 'stock', baseUnit,
         ...(units ? { units } : {}),

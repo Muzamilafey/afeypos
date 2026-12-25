@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { Types } from 'mongoose';
 import { CASHIER_PAGE_OPTIONS, PAYMENT_METHOD_OPTIONS, MODULES, PAYMENT_PROVIDER_INFO, RECEIPT_TEMPLATES, mergeCheckoutRules, mergeReceipt, PAYMENT_PROVIDERS, PERMISSIONS, TENANT_ROLES, type ModuleKey, type PaymentProviderKey } from '@afeypos/shared';
@@ -9,7 +10,7 @@ import { idParam, objectId, pagination, parse, positiveCents } from '../../http/
 import { requireModule, requirePermission, signedIn } from '../../http/auth.js';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import { audit, auditSignature, auditSigningText } from '../../lib/audit.js';
-import { hashPassword, pinLookupHash } from '../../lib/crypto.js';
+import { hashPassword, pinLookupHash, verifyPassword } from '../../lib/crypto.js';
 import { runAsPlatform } from '../../lib/context.js';
 import { documentCounterKey, documentYear, nextDocumentNumber } from '../../lib/numbering.js';
 import { env } from '../../config/env.js';
@@ -31,13 +32,16 @@ import { explainC2BError } from '../../integrations/mpesa/daraja.js';
 import { notify } from '../notifications/service.js';
 import { DEFAULT_TEMPLATES } from '../notifications/templates.js';
 import { receiptContext, renderReceiptHtml, renderReceiptText, sampleSale } from '../hardware/receipt.js';
-import { PaymentIntent, Sale, SaleReturn } from '../../models/index.js';
+import { PaymentIntent, Sale, SaleReturn, SalesDocument } from '../../models/index.js';
+import { withTransaction } from '../../db/connection.js';
 import { checkUserAccessChange, roleRoutes } from './roles.js';
 import { FISCAL_OPEN } from '../../integrations/fiscal/adapter.js';
 import { EtrProgramTimsAdapter } from '../../integrations/tims/etrProgram.js';
 import { logFiscal } from '../etims/fiscal.js';
 
 const showKeys = ['logo', 'tagline', 'address', 'phone', 'email', 'taxPin', 'cashier', 'till', 'branch', 'customer', 'sku', 'unitPrice', 'itemCount', 'taxSummary', 'savings', 'loyalty', 'barcode', 'qr', 'poweredBy'] as const;
+const salesHistoryClearBlockedStatuses = ['pending', 'processing', 'awaiting_confirmation', 'device_disconnected', 'requires_reconciliation', 'signed'];
+const salesHistoryPinLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many PIN attempts. Wait 15 minutes and try again.' } } });
 const receiptSchema = z.object({
   template: z.enum(RECEIPT_TEMPLATES),
   paper: z.enum(['80mm', '58mm']),
@@ -133,6 +137,55 @@ router.post('/settings/receipt-numbering/reset', requirePermission('settings.man
   const counter = await Counter.findOneAndUpdate({ key: documentCounterKey('sale', year) }, { $inc: { generation: 1 }, $set: { seq: 0, resetAt: new Date() } }, { upsert: true, new: true });
   await audit(req, { action: 'settings.receipt_numbering_reset', entity: 'Counter', entityId: counter!._id, details: { series: counter!.generation, nextReceipt: 1 } });
   res.json({ data: { series: counter!.generation, nextReceipt: 1 } });
+});
+
+function requireSalesHistoryAdmin(req: Request) {
+  if (!req.auth!.roles.some((r) => r === 'tenant_owner' || r === 'business_admin')) throw forbidden('Only owners and administrators can delete sales history');
+  if (req.auth!.branchIds.length) throw forbidden('Use an owner or administrator account with access to all branches to delete all sales history');
+}
+
+async function salesHistoryClearPreview() {
+  const [sales, returns, linkedDocuments] = await Promise.all([
+    Sale.countDocuments({}),
+    SaleReturn.countDocuments({}),
+    SalesDocument.countDocuments({ $or: [{ saleId: { $type: 'objectId' } }, { convertedSaleId: { $type: 'objectId' } }] }),
+  ]);
+  const [blockedSales, blockedReturns] = await Promise.all([
+    Sale.countDocuments({ $or: [{ 'etims.status': { $in: salesHistoryClearBlockedStatuses } }, { 'tims.status': { $in: salesHistoryClearBlockedStatuses } }] }),
+    SaleReturn.countDocuments({ $or: [{ 'etims.status': { $in: salesHistoryClearBlockedStatuses } }, { 'tims.status': { $in: salesHistoryClearBlockedStatuses } }] }),
+  ]);
+  return { sales, returns, linkedDocuments, fiscalRecordsToReconcile: blockedSales + blockedReturns };
+}
+
+router.get('/settings/sales-history/clear-preview', requirePermission('settings.manage'), async (req, res) => {
+  requireSalesHistoryAdmin(req);
+  res.json({ data: await salesHistoryClearPreview() });
+});
+
+router.post('/settings/sales-history/clear', requirePermission('settings.manage'), salesHistoryPinLimiter, async (req, res) => {
+  requireSalesHistoryAdmin(req);
+  const body = parse(z.object({ pin: z.string().regex(/^\d{4,8}$/), confirmation: z.literal('DELETE SALES HISTORY') }), req.body);
+  const admin = await User.findById(req.auth!.userId).select('+pinHash');
+  if (!admin?.pinHash) throw badRequest('Set your administrator PIN in Settings → Staff before deleting sales history');
+  if (!(await verifyPassword(body.pin, admin.pinHash))) throw forbidden('Incorrect administrator PIN');
+
+  let cleared = { sales: 0, returns: 0 };
+  await withTransaction(async () => {
+    const preview = await salesHistoryClearPreview();
+    if (preview.fiscalRecordsToReconcile) {
+      throw new AppError(409, 'SALES_HISTORY_FISCAL_RECORDS', preview.fiscalRecordsToReconcile + ' sales or returns still have a signed, queued, or uncertain TIMS/eTIMS status. Reconcile those first; their records cannot be removed safely.');
+    }
+    if (preview.linkedDocuments) {
+      throw new AppError(409, 'SALES_HISTORY_LINKED_DOCUMENTS', preview.linkedDocuments + ' sales orders or invoices are linked to sales. Resolve those document links before clearing sales history.');
+    }
+    const [returnDelete, saleDelete] = await Promise.all([SaleReturn.deleteMany({}), Sale.deleteMany({})]);
+    cleared = { sales: saleDelete.deletedCount ?? 0, returns: returnDelete.deletedCount ?? 0 };
+    await audit(req, {
+      action: 'settings.sales_history_deleted', entity: 'Sale',
+      details: { salesDeleted: cleared.sales, returnsDeleted: cleared.returns, fiscalRecordsPreserved: true, cashAndStockLedgersPreserved: true, zReportsPreserved: true },
+    });
+  });
+  res.json({ data: cleared });
 });
 
 /** Renders unsaved receipt settings on a sample sale (or a real one), exactly as it will print. */

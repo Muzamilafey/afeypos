@@ -24,7 +24,7 @@ export const COLUMNS = (showCost: boolean): SheetColumn[] => [
   ...(showCost ? [{ key: 'cost', header: 'Cost price', width: 13, money: true, note: 'What one unit costs you to buy (without VAT you can claim back).' }] : []),
   { key: 'retail', header: 'Selling price', width: 13, required: true, money: true, note: 'Price per unit at the till, including VAT.' },
   { key: 'taxRatePercent', header: 'VAT %', width: 8, note: '16, 8 or 0. Leave blank to use the business default.' },
-  { key: 'timsHsCode', header: 'TIMS HS code', width: 17, note: 'Optional for standard 16% G03 class A (NO HS CODE). For other VAT classes, enter the exact code programmed on the G03, format XXXX.XX.XX, e.g. 0039.11.00.' },
+  { key: 'timsHsCode', header: 'TIMS HS code', width: 17, note: 'Optional during import. Choose NO HS CODE or leave blank to clear it. Otherwise choose a code from the connected G03 list or enter its exact XXXX.XX.XX code. The G03 may still require a code when signing a sale.' },
   { key: 'timsHsName', header: 'TIMS HS description', width: 24, note: 'Optional G03 description, maximum 20 characters. Keep it consistent with the selected G03 HS code.' },
   { key: 'reorderLevel', header: 'Reorder level', width: 12, note: 'Optional. Shown in Stock alerts when stock falls to this.' },
   { key: 'active', header: 'Active', width: 9, note: 'Yes or No. Leave blank for Yes.' },
@@ -48,7 +48,7 @@ function keyFor(header: string, cols: SheetColumn[]): string | undefined {
 
 const loadExcel = async () => (await import('exceljs')).default;
 
-export async function buildTemplate(opts: { business: string; showCost: boolean; units: string[]; categories: string[]; brands: string[] }): Promise<Blob> {
+export async function buildTemplate(opts: { business: string; showCost: boolean; units: string[]; categories: string[]; brands: string[]; timsHsCodes?: string[] }): Promise<Blob> {
   const Excel = await loadExcel();
   const wb: Workbook = new Excel.Workbook();
   wb.creator = 'Afey POS';
@@ -90,6 +90,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   const listCols: Record<string, string[]> = {
     baseUnit: opts.units.length ? opts.units : ['pc', 'kg', 'g', 'l', 'ml', 'pkt', 'ctn'],
     category: opts.categories, brand: opts.brands, type: ['Stock item', 'Service', 'Non-stock'], allowFractional: ['Yes', 'No'], active: ['Yes', 'No'], taxRatePercent: ['16', '8', '0'],
+    timsHsCode: ['NO HS CODE', ...new Set((opts.timsHsCodes ?? []).filter(Boolean))],
   };
   const listRef: Record<string, string> = {};
   Object.entries(listCols).forEach(([key, values], i) => {
@@ -127,7 +128,7 @@ export async function buildTemplate(opts: { business: string; showCost: boolean;
   help.getRow(1).height = 28;
   const steps = [
     ['1. One row per product', 'Fill the "Products" sheet from row 4 down. Green headings (*) are required: product name, SKU and selling price.'],
-    ['2. TIMS HS codes', 'Use the exact HS code configured on the G03 in XXXX.XX.XX format. The code may be blank for standard 16% class A products that use the device’s NO HS CODE option. Descriptions are optional and limited to 20 characters.'],
+    ['2. TIMS HS codes', 'Optional during import: choose NO HS CODE or leave the cell blank. When a G03 is connected, its current codes appear in the dropdown; you may also enter an exact code in XXXX.XX.XX format. Whether a code is needed is checked against the device when signing a sale. Descriptions are optional and limited to 20 characters.'],
     ['2. Use the lists', 'Unit, type, fractional quantity, VAT, category and brand have dropdowns. A category or brand not in the list is created when you import.'],
     ['3. Pack conversions', 'Additional units use code=factor; separate packs with semicolons. Example: base unit kg, selling price 100, Additional units bag=50 gives a calculated price of KSh 5,000 per bag. Add @price only for a deliberate override, e.g. bag=50@4900.'],
     ['3. Opening stock', 'Optional. Enter a starting balance in the product base unit. Choose its warehouse during review. It is added only when the SKU is new; importing an existing SKU never changes its stock.'],

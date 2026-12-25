@@ -283,15 +283,16 @@ router.post('/catalog/bulk', requirePermission('products.manage'), async (req, r
     if (/^\d{10}$/.test(body.itemClsCd)) await Promise.all(products.map((p) => queueItemRegistration(p._id, req.capabilities!)));
     for (const p of products) out.push({ productId: String(p._id), name: p.name, result: /^\d{10}$/.test(body.itemClsCd) ? 'classification set' : 'saved for simulator; live KRA VSCU requires 10 digits' });
   } else if (body.action === 'set-tims-hs') {
-    if (body.hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(body.hsCode)) throw badRequest('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00; leave it blank to clear the code');
-    if (!body.hsCode && body.hsName) throw badRequest('Enter an HS code before its description, or leave both fields blank');
-    const update = body.hsCode
-      ? { $set: { 'tims.hsCode': body.hsCode, 'tims.hsName': body.hsName } }
+    const hsCode = /^(?:NO\s*HS\s*CODE|NONE|N\/A)$/i.test(body.hsCode) ? '' : body.hsCode;
+    if (hsCode && !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)) throw badRequest('TIMS HS code must use XXXX.XX.XX format, for example 0039.11.00; choose NO HS CODE or leave it blank to clear the code');
+    if (!hsCode && body.hsName) throw badRequest('Enter an HS code before its description, or leave both fields blank');
+    const update = hsCode
+      ? { $set: { 'tims.hsCode': hsCode, 'tims.hsName': body.hsName } }
       : { $unset: { 'tims.hsCode': 1, 'tims.hsName': 1 } };
     await Product.updateMany({ _id: { $in: ids } }, update);
     for (const p of products) {
-      await audit(req, { action: 'product.updated', entity: 'Product', entityId: p._id, details: { bulk: true, timsHsCode: body.hsCode || null, timsHsName: body.hsName || null } });
-      out.push({ productId: String(p._id), name: p.name, result: body.hsCode ? `HS ${body.hsCode} assigned` : 'TIMS HS code cleared' });
+      await audit(req, { action: 'product.updated', entity: 'Product', entityId: p._id, details: { bulk: true, timsHsCode: hsCode || null, timsHsName: hsCode ? body.hsName : null } });
+      out.push({ productId: String(p._id), name: p.name, result: hsCode ? `HS ${hsCode} assigned` : 'NO HS CODE assigned' });
     }
   } else if (body.action === 'set-fiscal') {
     if (!req.capabilities!.modules.includes('etims')) throw new AppError(403, 'MODULE_NOT_ENABLED', 'KRA eTIMS is not enabled for this business');

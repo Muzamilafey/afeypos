@@ -70,7 +70,8 @@ export function ImportProductsPage() {
         api<{ data: any[] }>('/categories').then((r) => r.data.map((c) => c.name)),
         api<{ data: any[] }>('/brands').then((r) => r.data.map((b) => b.name)).catch(() => []),
       ]);
-      const blob = await buildTemplate({ business: me!.tenant.name, showCost, units, categories: cats, brands });
+      const timsHsCodes = await api<{ data: { codes: { code: string }[] } }>('/tims/hs-codes').then((r) => r.data.codes.map((item) => item.code)).catch(() => []);
+      const blob = await buildTemplate({ business: me!.tenant.name, showCost, units, categories: cats, brands, timsHsCodes });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'Afey-POS-product-import.xlsx';
@@ -145,6 +146,10 @@ export function ImportProductsPage() {
   };
   const remove = (id: number) => {
     setLines((ls) => ls.filter((l) => l.id !== id));
+    setStale(true);
+  };
+  const setAllToNoHsCode = () => {
+    setLines((ls) => ls.map((l) => ({ ...l, values: { ...l.values, timsHsCode: '', timsHsName: '' } })));
     setStale(true);
   };
 
@@ -253,6 +258,7 @@ export function ImportProductsPage() {
             <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3 dark:border-ink-800">
               <Tabs value={filter} onChange={(k) => { setFilter(k); setPage(1); }} tabs={[{ key: 'all', label: `All (${counts.all})` }, { key: 'error', label: `Need fixing (${counts.error})` }, { key: 'create', label: `New (${counts.create})` }, { key: 'update', label: `Updates (${counts.update})` }, { key: 'photo', label: `No photo (${counts.all - counts.photo})` }]} />
               <div className="ml-auto flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={setAllToNoHsCode} disabled={Boolean(busy)} title="Clear HS code and description on every imported row">Set all to NO HS CODE</Button>
                 <Button variant="secondary" onClick={() => { photoFor.current = null; photoInput.current?.click(); }}><Icon name="image" className="h-4 w-4" />Add photos</Button>
                 <Button variant="secondary" onClick={() => check(lines)} loading={busy === 'check'} disabled={!stale}><Icon name="refresh" className="h-4 w-4" />Check again</Button>
                 <Button variant="ghost" onClick={() => { setStep('start'); setLines([]); setError(null); }}>Other file</Button>

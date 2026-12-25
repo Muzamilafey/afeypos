@@ -89,6 +89,25 @@ describe('products and units', () => {
     expect((await t.client.get('/products-export.csv')).text).toContain('0039.11.00');
     const invalid = await t.client.post('/products-import', { rows: [{ name: 'Bad', sku: 'HS2', retail: '100', timsHsCode: '3911' }] });
     expect(invalid.body.data.results[0].error).toMatch(/XXXX\.XX\.XX/);
+
+    // Import can leave HS classification blank, even for a non-standard VAT rate; the signing flow validates
+    // the actual G03 requirement later. A bulk NO HS CODE choice clears an existing product classification.
+    const noCode = await t.client.post('/products-import', { rows: [
+      { name: 'No HS product', sku: 'HS3', retail: '100', taxRatePercent: '8', timsHsCode: 'NO HS CODE' },
+      { name: 'Blank HS product', sku: 'HS4', retail: '100', taxRatePercent: '8', timsHsCode: '' },
+    ] });
+    expect(noCode.body.data.results[0].action).toBe('create');
+    const noCodeCommit = await t.client.post('/products-import', { rows: [
+      { name: 'No HS product', sku: 'HS3', retail: '100', taxRatePercent: '8', timsHsCode: 'NO HS CODE' },
+      { name: 'Blank HS product', sku: 'HS4', retail: '100', taxRatePercent: '8', timsHsCode: '' },
+    ], commit: true });
+    expect(noCodeCommit.body.data.committed).toBe(true);
+    const noCodeProduct = (await t.client.get('/products?q=No HS product')).body.data[0];
+    expect(noCodeProduct.tims?.hsCode).toBeFalsy();
+    expect((await t.client.get('/products?q=Blank HS product')).body.data[0].tims?.hsCode).toBeFalsy();
+    const clear = await t.client.post('/catalog/bulk', { action: 'set-tims-hs', productIds: [product._id], hsCode: 'NO HS CODE' });
+    expect(clear.body.data[0].result).toBe('NO HS CODE assigned');
+    expect((await t.client.get('/products/' + product._id)).body.data.tims?.hsCode).toBeFalsy();
   });
 });
 

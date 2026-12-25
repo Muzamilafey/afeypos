@@ -105,7 +105,7 @@ beforeAll(async () => {
     const ok = (data: Record<string, string> = {}) => res.end(xmlResult(data));
     if (call.name === 'ReadStatus') return ok({ Opened_Fiscal_Receipt: g03State.isOpen || g03State.initiallyOpen ? '1' : '0' });
     if (call.name === 'ReadCUnumbers') return ok({ SerialNumber: g03State.serial, PINnumber: 'P051234567X' });
-    if (call.name === 'ReadVersion') return ok({ Version: 'G03 3.4.1' });
+    if (call.name === 'ReadVersion') return ok({ Model: 'TREMOL G03', Version: 'G03 3.4.1' });
     if (call.name === 'ReadDateTime') return ok({ DateTime: deviceDateTime() });
     if (call.name === 'ReadCurrentReceiptInfo') {
       const data: Record<string, string> = { OptionIsReceiptOpened: g03State.isOpen || g03State.initiallyOpen ? '1' : '0' };
@@ -114,6 +114,20 @@ beforeAll(async () => {
       return ok(data);
     }
     if (call.name === 'ReadVATrates') return ok(Object.fromEntries(Object.entries(g03State.vatRates).map(([code, rate]) => [`VATrate${code}`, `${Number(rate).toFixed(2)}%`])));
+    if (call.name === 'ReadHScodeNumber') return ok({ HScodesNumber: String(Object.keys(g03State.hsClassByCode).length).padStart(4, '0') });
+    if (call.name === 'ReadHScode') {
+      const rows = Object.entries(g03State.hsClassByCode);
+      const [code, taxClass] = rows[Number(call.params.HS_Number) - 1] ?? ['', 'A'];
+      const taxRate = taxClass === 'A' ? 16 : taxClass === 'B' ? 8 : 0;
+      return ok({
+        HS_Number: String(call.params.HS_Number ?? '').padStart(4, '0'),
+        HS_Code: code!,
+        HS_Name: code === '3004.10.00' ? 'Medicine' : `Test ${taxClass}`,
+        OptionTaxable: taxClass === 'E' ? '1' : '0',
+        MesureUnit: 'PCS',
+        VAT_Rate: taxRate.toFixed(2),
+      });
+    }
     if (call.name === 'OpenReceipt' || call.name === 'OpenInvoiceWithFreeCustomerData' || call.name === 'OpenCreditNoteWithFreeCustomerData') {
       if (g03State.zReportRequired) return res.end(xmlResult({}, 40, { ste1: '30', ste2: '33', message: 'Z daily report is not zero' }));
       g03State.isOpen = true;
@@ -237,7 +251,7 @@ describe('Kenya Tremol G03 TIMS boundary and command pipeline', () => {
     resetG03State();
     const configId = await createG03Config(true, 'G03_TYPE_C');
     const test = await tenant.client.post(`/settings/integrations/${configId}/test`, {});
-    expect(test.body.data).toMatchObject({ ok: true, contacted: true, health: { model: 'G03 Type C', cuSerialNumber: g03State.serial } });
+    expect(test.body.data).toMatchObject({ ok: true, contacted: true, health: { model: 'TREMOL G03', configuredDeviceType: 'G03_TYPE_C', cuSerialNumber: g03State.serial } });
     expect(g03State.calls.map((call) => call.name)).toEqual(['settings', 'ReadStatus', 'ReadCUnumbers', 'ReadVersion', 'ReadDateTime', 'ReadCurrentReceiptInfo', 'ReadVATrates']);
     expect(g03State.calls.some((call) => call.name === 'OpenReceipt' || call.name === 'CloseReceipt')).toBe(false);
   });

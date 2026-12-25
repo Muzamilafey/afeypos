@@ -14,6 +14,13 @@ import type { TimsSignature } from '../tims/adapter.js';
 type TaxCode = 'A' | 'B' | 'C' | 'D' | 'E';
 type VatClass = '1' | '2' | '3' | '4' | '5';
 type G03VatClass = 'A' | 'B' | 'C' | 'D' | 'E';
+type G03HsCode = { number: number; code: string; name: string; exempt: boolean; unit: string; vatRate: number };
+
+// Adapter instances are created per request, so keep only this read-only device
+// configuration briefly across instances. The pre-close VAT readback remains the
+// final safety check if someone reprograms the CU while a sale is in progress.
+const G03_HS_CACHE_MS = 30_000;
+const g03HsCache = new Map<string, { at: number; value: { codes: G03HsCode[]; vatRates: Record<G03VatClass, number> } }>();
 
 export interface TremolConfig {
   url?: string;
@@ -126,7 +133,9 @@ export class TremolG03CommandError extends IntegrationError {
 export interface TremolG03Health {
   cuSerialNumber: string;
   fiscalMemoryNumber?: string;
+  /** Only populated when the CU itself reports a model; the selected form profile is not device identification. */
   model?: string;
+  configuredDeviceType?: 'G03_TYPE_B' | 'G03_TYPE_C';
   firmwareVersion?: string;
   deviceDateTime?: string;
   clockDriftSeconds?: number;
@@ -376,6 +385,51 @@ export class TremolZfpClient {
   async findDevice() { return withTremolSequenceLock(this.sequenceKey(), () => this.command('finddevice')); }
   async readLastReceiptNum() { return this.command('ReadLastReceiptNum'); }
   async readVatRates() { return this.command('ReadVATrates'); }
+  /** Reads the HS list programmed in the G03 using the supplied Kenya SDK commands. */
+  async readHSCodes() {
+    return withTremolSequenceLock(this.sequenceKey(), () => this.readHSCodesExclusive());
+  }
+
+  private async readHSCodesExclusive() {
+    const flags = await this.g03Status();
+    if (flags.openReceipt) throw new IntegrationError('Cannot read the G03 HS list while a receipt is open. Finish or reconcile that receipt first.', 409, { code: 'ERR_OPEN_RECEIPT' }, false);
+    const countAnswer = await this.command('ReadHScodeNumber');
+    const count = numberValue(attr(countAnswer.attrs, 'HScodesNumber'));
+    if (!Number.isInteger(count) || count < 0 || count > 9999) throw new IntegrationError('The G03 returned an invalid HS-code count from ReadHScodeNumber.', 502, countAnswer.attrs, false);
+    const codes: G03HsCode[] = [];
+    for (let number = 1; number <= count; number++) {
+      const answer = await this.command('ReadHScode', { HS_Number: number });
+      const code = String(attr(answer.attrs, 'HS_Code') ?? '').trim();
+      const name = String(attr(answer.attrs, 'HS_Name') ?? '').trim();
+      const exempt = attr(answer.attrs, 'OptionTaxable') === '1';
+      const vatRate = numberValue(attr(answer.attrs, 'VAT_Rate'));
+      // Preserve a programmed blank-code row: the old POS exposes this as
+      // "16: NO HS CODE". Empty, zero-rate unused rows are not useful choices.
+      if (!code && !(name || exempt || (Number.isFinite(vatRate) && vatRate > 0))) continue;
+      codes.push({ number, code, name, exempt, unit: String(attr(answer.attrs, 'MesureUnit') ?? '').trim(), vatRate });
+    }
+    const value = { codes, vatRates: await this.g03VatGroups() };
+    const cacheKey = `${this.sequenceKey()}|${this.cfg.cuSerial ?? ''}`;
+    g03HsCache.set(cacheKey, { at: Date.now(), value });
+    return value;
+  }
+
+  private async g03HSCodesForSale() {
+    const cacheKey = `${this.sequenceKey()}|${this.cfg.cuSerial ?? ''}`;
+    const cached = g03HsCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < G03_HS_CACHE_MS) return cached.value;
+    return this.readHSCodesExclusive();
+  }
+
+  private g03HsConfigurationSupportsInvoice(invoice: EtrInvoice, groups: G03VatClass[], codes: G03HsCode[]) {
+    return invoice.items.every((line, index) => {
+      const code = String(line.hsCode ?? '').trim();
+      if (!code) return groups[index] === 'A' && codes.some((hs) => !hs.code && !hs.exempt && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001);
+      if (!/^\d{4}\.\d{2}\.\d{2}$/.test(code)) return false;
+      const hs = codes.find((item) => item.code.toUpperCase() === code.toUpperCase());
+      return Boolean(hs && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001 && hs.exempt === (groups[index] === 'E'));
+    });
+  }
   async readPlu(plu: string) { return this.command('ReadPLUallData', { PLUNum: plu }); }
   async readPayments() { return this.command('ReadPayments'); }
   async readCurrentReceiptInfo() { return this.command('ReadCurrentReceiptInfo'); }
@@ -417,7 +471,8 @@ export class TremolZfpClient {
       const clockDriftSeconds = Number.isFinite(parsedDeviceDate) ? Math.round((parsedDeviceDate - Date.now()) / 1000) : undefined;
       return {
         cuSerialNumber,
-        model: this.cfg.deviceType?.replace('G03_TYPE_', 'G03 Type '),
+        model: attr(versionAnswer.attrs, 'Model'),
+        configuredDeviceType: this.cfg.deviceType,
         firmwareVersion: attr(versionAnswer.attrs, 'Version'),
         deviceDateTime,
         clockDriftSeconds,
@@ -609,17 +664,37 @@ export class TremolZfpClient {
     // product's own percentage and refuse to open if the CU's programmed rate differs.
     const deviceVatRates = await this.g03VatGroups();
     const deviceGroupByLine = invoice.items.map((line) => this.g03VatGroupFor(line, deviceVatRates));
+    let hsConfiguration = await this.g03HSCodesForSale();
+    // Refresh a cached list if it cannot support this invoice. This catches HS
+    // changes made directly on the CU and avoids reporting a stale preflight error.
+    if (!this.g03HsConfigurationSupportsInvoice(invoice, deviceGroupByLine, hsConfiguration.codes)) {
+      hsConfiguration = await this.readHSCodesExclusive();
+    }
     // TSL's configured list includes "16: NO HS CODE". A blank HSCode is valid
-    // for the standard 16% class A path; other classes must be identified by an
-    // HS code programmed on the CU so its HS-to-VAT table selects the right group.
+    // for class A only when the CU itself has a blank-code 16% taxable row.
     const invalidHsIndex = invoice.items.findIndex((line, index) => {
       const code = String(line.hsCode ?? '').trim();
-      return code ? !/^\d{4}\.\d{2}\.\d{2}$/.test(code) : deviceGroupByLine[index] !== 'A';
+      if (!code) return deviceGroupByLine[index] !== 'A' || !hsConfiguration.codes.some((hs) => !hs.code && !hs.exempt && Math.abs(hs.vatRate - Number(line.taxRate)) < 0.001);
+      if (!/^\d{4}\.\d{2}\.\d{2}$/.test(code)) return true;
+      const hs = hsConfiguration.codes.find((item) => item.code.toUpperCase() === code.toUpperCase());
+      if (!hs || Math.abs(hs.vatRate - Number(line.taxRate)) > 0.001) return true;
+      return hs.exempt !== (deviceGroupByLine[index] === 'E');
     });
     if (invalidHsIndex >= 0) {
       const invalidHs = invoice.items[invalidHsIndex]!;
       const group = deviceGroupByLine[invalidHsIndex];
-      throw new IntegrationError(`Tremol G03 needs a valid, G03-programmed HS code (XXXX.XX.XX) for ${invalidHs.name || 'this item'} in VAT class ${group}. Only standard 16% class A supports the configured NO HS CODE option. No invoice was opened.`, 422, { item: invalidHs.name, hsCode: invalidHs.hsCode ?? null, expectedG03Class: group }, false);
+      const hsCode = String(invalidHs.hsCode ?? '').trim();
+      const actualHs = hsConfiguration.codes.find((item) => item.code.toUpperCase() === hsCode.toUpperCase());
+      const explanation = !hsCode
+        ? `The CU has no blank-code taxable HS row programmed at ${Number(invalidHs.taxRate).toFixed(2)}%.`
+        : !/^\d{4}\.\d{2}\.\d{2}$/.test(hsCode)
+          ? `HS code ${hsCode} is not in XXXX.XX.XX format.`
+          : !actualHs
+            ? `HS code ${hsCode} is not programmed in this G03.`
+            : actualHs.exempt !== (group === 'E')
+              ? `HS code ${hsCode} is programmed as ${actualHs.exempt ? 'exempt' : 'taxable'}, which does not match this product's class ${group}.`
+              : `HS code ${hsCode} is programmed at ${actualHs.vatRate.toFixed(2)}% on the G03, but this product is ${Number(invalidHs.taxRate).toFixed(2)}%.`;
+      throw new IntegrationError(`Cannot send ${invalidHs.name || 'this item'} to the Tremol G03: ${explanation} Assign a matching G03 HS code or configure the CU's "NO HS CODE" row, then retry. The receipt was not opened.`, 422, { item: invalidHs.name, hsCode: hsCode || null, expectedG03Class: group, productVatRate: invalidHs.taxRate, programmedHs: actualHs ?? null }, false);
     }
     await this.openG03Invoice(invoice, buyerPin, traderInvNum);
     try {

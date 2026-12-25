@@ -12,6 +12,7 @@ import { money } from '../../lib/format';
 import { Badge, Button, Card, Checkbox, ErrorBox, Field, Input, MoneyInput, PageHeader, Select, useToast } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { EtimsItemClassPicker } from '../../components/EtimsItemClassPicker';
+import { TremolHsCodePicker } from '../../components/TremolHsCodePicker';
 
 const STEPS = ['Identify', 'Selling method', 'Units', 'Pricing', 'Barcodes & SKU', 'Inventory', 'Hardware & labels', 'Review'] as const;
 
@@ -87,7 +88,7 @@ export function ProductWizardPage() {
   const [originNationCd, setOriginNationCd] = useState('KE');
   const [etimsSend, setEtimsSend] = useState(true);
   const [timsTaxCode, setTimsTaxCode] = useState('');
-  const [timsHsCode, setTimsHsCode] = useState('');
+  const [timsHsCode, setTimsHsCode] = useState<string | undefined>();
   const [timsHsName, setTimsHsName] = useState('');
   const [labelCopies, setLabelCopies] = useState('1');
   const [labelPrice, setLabelPrice] = useState(true);
@@ -206,7 +207,7 @@ export function ProductWizardPage() {
         reorderLevel: Number(reorderLevel) || 0, reorderQty: Number(reorderQty) || 0, maxStock: Number(maxStock) || 0, binLocation: binLocation || undefined,
         supplierId: supplierId || null, plu: plu || null, scaleIds: scaleIds.length ? scaleIds : undefined, label: { copies: Number(labelCopies) || 1, showPrice: labelPrice }, online: online ? { enabled: true } : undefined,
         fiscal: caps.modules.includes('etims') ? { doNotSend: !etimsSend } : undefined,
-        tims: caps.modules.includes('etims') && etimsSend ? { ...(timsTaxCode ? { taxCode: timsTaxCode } : {}), ...(timsHsCode ? { hsCode: timsHsCode } : {}), ...(timsHsName ? { hsName: timsHsName } : {}) } : undefined,
+        tims: (timsTaxCode || timsHsCode || timsHsName) ? { ...(timsTaxCode ? { taxCode: timsTaxCode } : {}), ...(timsHsCode ? { hsCode: timsHsCode } : {}), ...(timsHsCode && timsHsName ? { hsName: timsHsName } : {}) } : undefined,
         etims: caps.modules.includes('etims') ? { ...(itemClsCd ? { itemClsCd } : {}), ...(digitaxItemClassCode ? { digitaxItemClassCode } : {}), ...(taxTyCd ? { taxTyCd } : {}), itemTyCd: type === 'service' && itemTyCd === '2' ? '3' : itemTyCd, ...(qtyUnitCd ? { qtyUnitCd } : {}), pkgUnitCd, originNationCd, doNotSend: !etimsSend } : undefined,
       };
       const wh = warehouseId || defaultWh?._id;
@@ -469,14 +470,20 @@ export function ProductWizardPage() {
                 <Field label="KRA tax type" hint="A 0% rate needs an explicit exempt, zero-rated or non-VAT category.">
                   <Select value={taxTyCd} onChange={(e) => setTaxTyCd(e.target.value)} placeholder="Automatic from VAT rate" options={[{ value: 'B', label: 'B: VAT 16%' }, { value: 'E', label: 'E: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'A', label: 'A: exempt' }, { value: 'D', label: 'D: non-VAT' }]} />
                 </Field>
-                <Field label="TIMS tax category" hint="Separate mapping for a TIMS control unit, where its vendor protocol requires one.">
-                  <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Automatic for 16% or 8%; choose zero rate" options={[{ value: 'A', label: 'A: VAT 16%' }, { value: 'B', label: 'B: VAT 8%' }, { value: 'C', label: 'C: zero-rated' }, { value: 'E', label: 'E: exempt' }, { value: 'D', label: 'D: other/custom rate' }]} />
-                </Field>
-                <Field label="TIMS HS code" hint="Optional for standard 16% class A (G03 NO HS CODE); otherwise enter an HS code programmed on the device, e.g. 0039.11.00"><Input maxLength={10} value={timsHsCode} onChange={(e) => setTimsHsCode(e.target.value.trim())} /></Field>
-                <Field label="TIMS HS description" hint="Required with the HS code for non-16% items; 20 characters max"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} /></Field>
               </> : <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">This product is excluded from KRA fiscal invoices. It remains on the customer sale and is omitted from fiscal requests; the checkout is not blocked.</p>}
             </div>
           )}
+          <div className="mt-4 max-w-2xl rounded-lg border border-ink-200 p-3 dark:border-ink-700">
+            <p className="mb-1 text-sm font-semibold">Tremol G03 / TIMS product settings</p>
+            <p className="mb-3 text-xs text-ink-500">Independent of eTIMS. The G03 VAT class is checked from this product's VAT percentage and the HS entry programmed on the control unit.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="0% tax treatment" hint="Only used for 0% products; 16% and 8% follow the product's own VAT rate.">
+                <Select value={timsTaxCode} onChange={(e) => setTimsTaxCode(e.target.value)} placeholder="Choose only for 0% products" options={[{ value: 'C', label: 'Zero-rated' }, { value: 'E', label: 'Exempt' }, { value: 'D', label: 'Other / non-VAT' }]} />
+              </Field>
+              <Field label="G03 HS description" hint="Optional; 20 characters maximum"><Input maxLength={20} value={timsHsName} onChange={(e) => setTimsHsName(e.target.value)} /></Field>
+              <div className="sm:col-span-2"><TremolHsCodePicker value={timsHsCode} onChange={(choice) => { setTimsHsCode(choice?.code ?? ''); setTimsHsName(choice?.name ?? ''); }} /></div>
+            </div>
+          </div>
           {plu && (labelScales.data ?? []).length > 0 && (
             <div className="mt-4">
               <div className="label">Label scales</div>

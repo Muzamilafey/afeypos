@@ -21,11 +21,23 @@ export function BusinessSettingsPage() {
   const { me, reload } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
+  const qc = useQueryClient();
   const [resettingReceipts, setResettingReceipts] = useState(false);
+  const [clearSalesOpen, setClearSalesOpen] = useState(false);
+  const [clearSalesPin, setClearSalesPin] = useState('');
+  const [clearSalesPhrase, setClearSalesPhrase] = useState('');
+  const [clearSalesBusy, setClearSalesBusy] = useState(false);
+  const [clearSalesError, setClearSalesError] = useState<unknown>(null);
   const q = useQuery({ queryKey: ['business-settings'], queryFn: () => api<{ data: any }>('/settings/business').then((r) => r.data) });
   const [f, setF] = useState<any>(null);
   const [tab, setTab] = useState('general');
   useEffect(() => { if (q.data) setF({ name: q.data.name, contact: q.data.contact ?? {}, settings: q.data.settings }); }, [q.data]);
+  const isAdmin = Boolean(me?.user.roles.some((r: string) => r === 'tenant_owner' || r === 'business_admin'));
+  const clearSalesPreview = useQuery({
+    queryKey: ['sales-history-clear-preview'],
+    queryFn: () => api<{ data: { sales: number; returns: number; linkedDocuments: number; fiscalRecordsToReconcile: number } }>('/settings/sales-history/clear-preview').then((r) => r.data),
+    enabled: isAdmin,
+  });
   if (!q.data || !f) return <Loading />;
   const s = f.settings;
   const setS = (k: string, v: any) => setF({ ...f, settings: { ...s, [k]: v } });
@@ -40,7 +52,6 @@ export function BusinessSettingsPage() {
     } catch (e) { toast.error(e); }
   };
   const enabled = new Set<ModuleKey>(me!.capabilities.modules);
-  const isAdmin = me!.user.roles.some((r) => r === 'tenant_owner' || r === 'business_admin');
   const resetReceiptNumbering = async () => {
     if (!(await confirm({ title: 'Start a new receipt series?', message: 'The next receipt will be number 1 in a new series. Existing receipt numbers stay unchanged, and the new series marker prevents duplicates.', confirmLabel: 'Start new series', danger: true }))) return;
     setResettingReceipts(true);
@@ -51,6 +62,25 @@ export function BusinessSettingsPage() {
       toast.error(e);
     } finally {
       setResettingReceipts(false);
+    }
+  };
+  const clearSalesHistory = async () => {
+    setClearSalesBusy(true);
+    setClearSalesError(null);
+    try {
+      const result = await api<{ data: { sales: number; returns: number } }>('/settings/sales-history/clear', {
+        method: 'POST', body: { pin: clearSalesPin, confirmation: clearSalesPhrase },
+      });
+      setClearSalesOpen(false);
+      setClearSalesPin('');
+      setClearSalesPhrase('');
+      await clearSalesPreview.refetch();
+      await qc.invalidateQueries();
+      toast.success('Deleted ' + result.data.sales + ' sales and ' + result.data.returns + ' returns from sales history');
+    } catch (e) {
+      setClearSalesError(e);
+    } finally {
+      setClearSalesBusy(false);
     }
   };
   const toggleModule = async (m: ModuleKey, on: boolean) => {
@@ -128,6 +158,11 @@ export function BusinessSettingsPage() {
         {isAdmin && <Card title="Receipt numbering" actions={<Button variant="secondary" loading={resettingReceipts} onClick={resetReceiptNumbering}>Start at 1 in a new series</Button>}>
           <p className="text-sm text-ink-600 dark:text-ink-300">Starts future receipt numbers at 1 while keeping earlier receipts unchanged. The system tracks the new series separately for safe syncing and records the reset in the audit trail.</p>
         </Card>}
+        {isAdmin && <Card title="Delete sales history" actions={<Button variant="danger" disabled={clearSalesPreview.isLoading || !clearSalesPreview.data || (!clearSalesPreview.data.sales && !clearSalesPreview.data.returns)} onClick={() => { setClearSalesError(null); setClearSalesOpen(true); }}>Delete all sales history</Button>}>
+          <p className="text-sm text-ink-600 dark:text-ink-300">Permanently removes local sale and return details from Sales history. Cash movements, printed Z reports, stock and accounting ledgers, fiscal journal references, and the audit trail are retained.</p>
+          {clearSalesPreview.data && <p className="mt-2 text-sm font-medium">{clearSalesPreview.data.sales} sales · {clearSalesPreview.data.returns} returns to remove{clearSalesPreview.data.linkedDocuments ? ' · ' + clearSalesPreview.data.linkedDocuments + ' linked sales documents' : ''}{clearSalesPreview.data.fiscalRecordsToReconcile ? ' · ' + clearSalesPreview.data.fiscalRecordsToReconcile + ' fiscal records must be reconciled first' : ''}</p>}
+          <ErrorBox error={clearSalesPreview.error} />
+        </Card>}
         </div>
       )}
       {tab === 'modules' && (
@@ -145,6 +180,18 @@ export function BusinessSettingsPage() {
       )}
       {tab === 'workstation' && <WorkstationSettings />}
       {tab === 'data' && <DataSettings />}
+      {isAdmin && <Modal open={clearSalesOpen} onClose={() => setClearSalesOpen(false)} title="Delete all sales history" variant="center" dismissable={!clearSalesBusy}>
+        <div className="space-y-3">
+          <p className="text-sm text-ink-600 dark:text-ink-300">This permanently deletes local sale and return detail records. Existing stock/cash/accounting ledgers and Z reports remain. Signed or unresolved TIMS/eTIMS records block deletion.</p>
+          <Field label="Type DELETE SALES HISTORY to confirm"><Input value={clearSalesPhrase} autoComplete="off" onChange={(e) => setClearSalesPhrase(e.target.value)} /></Field>
+          <Field label="Your administrator PIN"><Input type="password" inputMode="numeric" autoComplete="off" value={clearSalesPin} onChange={(e) => setClearSalesPin(e.target.value.replace(/\D/g, '').slice(0, 8))} /></Field>
+          <ErrorBox error={clearSalesError} />
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" disabled={clearSalesBusy} onClick={() => setClearSalesOpen(false)}>Cancel</Button>
+          <Button variant="danger" loading={clearSalesBusy} disabled={clearSalesPhrase !== 'DELETE SALES HISTORY' || clearSalesPin.length < 4} onClick={() => void clearSalesHistory()}>Delete permanently</Button>
+        </div>
+      </Modal>}
     </div>
   );
 }
